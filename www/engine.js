@@ -125,6 +125,22 @@ export function validateDrawing(cells, kind, balance = Infinity) {
   return '';
 }
 export function cellPosition(fish, cell) { return { x: fish.x + fish.facing * cell.x, y: fish.y + cell.y }; }
+// Search in the original distance and tie order. Columns repeat around the sea.
+function nearestWaterAnchor(x, y, cells, fits) {
+  const { minY, maxY } = bounds(cells);
+  const minDy = Math.ceil(-y - minY), maxDy = Math.ceil(MAX_FLOOR - y - maxY) - 1;
+  const half = Math.floor(WORLD_WIDTH / 2);
+  const last = half + Math.max(Math.abs(minDy), Math.abs(maxDy));
+  if (minDy > maxDy || !Number.isSafeInteger(last) || !Number.isFinite(x)) return;
+  for (let radius = Math.max(1, minDy, -maxDy); radius <= last; radius++) {
+    const end = Math.min(radius, WORLD_WIDTH - half - 1);
+    for (let dx = Math.max(-half, -radius); dx <= end; dx++) {
+      const dy = radius - Math.abs(dx);
+      if (-dy >= minDy && -dy <= maxDy && fits(x + dx, y - dy)) return [x + dx, y - dy];
+      if (dy && dy >= minDy && dy <= maxDy && fits(x + dx, y + dy)) return [x + dx, y + dy];
+    }
+  }
+}
 function ownersAt(occupants, x, y) {
   return occupants instanceof MovementGrid ? occupants.get(x, y) : occupants.get(key(x, y));
 }
@@ -446,15 +462,42 @@ export class World {
       occupied[byte] |= bit;
     }
     if (!conflict) return { moved: 0, waiting: 0 };
-    const groups = this.fishGroups(), occupants = this.fishOccupants(groups), scenery = this.sceneryMap(), resources = new Set(Object.values(this.data.chars).filter(c => ['food', 'seaweed'].includes(c.kind)).map(c => key(c.x, c.y))), processed = new Set();
+    const groups = this.fishGroups(), occupants = this.fishOccupants(groups), processed = new Set();
+    const blocked = new Set(this.sceneryMap().keys());
+    for (const cell of this.charValues()) {
+      if (cell.kind === 'food' || cell.kind === 'seaweed') blocked.add(key(cell.x, cell.y));
+    }
+    // Only remember failures against terrain and fixed obstacles for this repair pass.
+    const impossibleShapes = new Set();
     let moved = 0, waiting = 0;
     for (const unit of motionUnits(this, groups)) {
       const { fish, cells, members } = unit;
       const overlaps = cells.some(cell => { const p = cellPosition(fish, cell); return !this.waterAt(p.x, p.y) || rocks.has(key(p.x, p.y)) || [...(occupants.get(key(p.x, p.y)) || [])].some(id => processed.has(id)); });
       if (overlaps) {
-        const fits = (x, y) => { const next = { ...fish, x, y }; return this.canOccupy(next, cells, scenery, occupants) && cells.every(cell => { const p = cellPosition(next, cell); return !resources.has(key(p.x, p.y)); }); };
+        const offsets = cells.map(cell => [fish.facing * cell.x, cell.y]);
+        const integerGrid = Number.isSafeInteger(fish.x) && Number.isSafeInteger(fish.y) &&
+          offsets.every(([dx, dy]) => Number.isSafeInteger(dx) && Number.isSafeInteger(dy));
+        const footprint = integerGrid && new Set(offsets.map(([dx, dy]) => key(dx, dy)));
         let target;
-        for (let radius = 1; radius <= CONFIG.width + CONFIG.depth && !target; radius++) for (let dx = -radius; dx <= radius && !target; dx++) { const dy = radius - Math.abs(dx); for (const offset of dy ? [-dy, dy] : [0]) if (fits(fish.x + dx, fish.y + offset)) { target = [fish.x + dx, fish.y + offset]; break; } }
+        if (integerGrid) {
+          const shape = [...footprint].sort().join(';');
+          if (footprint.size === cells.length && !impossibleShapes.has(shape)) {
+            const pair = this.data.breeding[fish.id];
+            const staticFits = (x, y) => offsets.every(([dx, dy]) =>
+              this.waterAt(x + dx, y + dy) && !blocked.has(key(x + dx, y + dy)));
+            let hasWater = staticFits(fish.x, fish.y);
+            target = nearestWaterAnchor(fish.x, fish.y, cells, (x, y) => {
+              if (!staticFits(x, y)) return false;
+              hasWater = true;
+              return offsets.every(([dx, dy]) => !foreignOwner(occupants.get(key(x + dx, y + dy)), fish.id, pair));
+            });
+            if (!hasWater) impossibleShapes.add(shape);
+          }
+        } else {
+          // Old saves may have fractional coordinates. Keep their exact collision checks.
+          target = nearestWaterAnchor(fish.x, fish.y, cells, (x, y) =>
+            this.canOccupy({ ...fish, x, y }, cells, blocked, occupants));
+        }
         if (target) { this.updateFishOccupants(occupants, members, groups, true); [fish.x, fish.y] = target; fish.cx = fish.cy = 0; commitUnit(unit, Math.max(now, ...members.map(member => member.posAt + 1))); for (const member of members) retargetCapture(this.data, member.id, now); this.updateFishOccupants(occupants, members, groups); moved++; this.dirty = true; }
         else waiting++;
       }
@@ -476,14 +519,11 @@ export class World {
     const scenes = new Map(); for (const c of Object.values(this.data.chars)) if (c.kind === 'scene') { if (!scenes.has(c.entity)) scenes.set(c.entity, []); scenes.get(c.entity).push(c); }
     let waiting = 0;
     for (const s of Object.values(this.data.scenes).sort((a, b) => a.id.localeCompare(b.id))) {
-      const cells = scenes.get(s.id) || [], b = bounds(cells);
+      const cells = scenes.get(s.id) || [];
       if (s.id === CHAT_FLOOR) { for (const c of cells) occupied.add(key(s.x + c.x, s.y + c.y)); continue; }
       const fits = (x, y) => cells.every(c => this.waterAt(x + c.x, y + c.y) && !occupied.has(key(x + c.x, y + c.y)));
       if (!fits(s.x, s.y)) {
-        let target;
-        for (let radius = 1; radius <= CONFIG.width + CONFIG.depth && !target; radius++) for (let dx = -radius; dx <= radius && !target; dx++) {
-          const dy = radius - Math.abs(dx); for (const offset of dy ? [-dy, dy] : [0]) if (fits(s.x + dx, s.y + offset)) { target = [s.x + dx, s.y + offset]; break; }
-        }
+        const target = nearestWaterAnchor(s.x, s.y, cells, fits);
         if (target) { [s.x, s.y] = target; s.posAt = Math.max(now, s.posAt + 1); s.poseId = `merge-place:${s.id}:${s.posAt}`; this.dirty = true; } else waiting++;
       }
       for (const c of cells) occupied.add(key(s.x + c.x, s.y + c.y));

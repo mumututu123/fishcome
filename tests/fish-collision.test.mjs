@@ -99,3 +99,65 @@ test('出生候选位置已被第三条鱼占用时取消出生，不复制或�
   finishBreeding(world, record.ends, (cell, next, event) => { Object.assign(cell, next); cell.path.push(event); });
   assert.equal(record.status, 'cancelled'); assert.equal(world.counts().fish, 3); assert.equal(world.counts().characters, before);
 });
+
+test('无法安置的鱼保留原样，重试不遍历显然放不下的整片海', () => {
+  const world = new World(t);
+  const swimmer = fish(world, 30, 20, undefined, undefined, '00000000-0000-4000-8000-000000000001');
+  const waiting = fish(world, 50, 20, undefined, undefined, '00000000-0000-4000-8000-000000000002');
+  const body = world.fishCells(waiting);
+  body[1].y = CONFIG.depth;
+  world.data.fishes[waiting].x = 30;
+  const before = structuredClone(world.data.fishes[waiting]);
+  let waterChecks = 0;
+  const waterAt = world.waterAt.bind(world);
+  world.waterAt = (x, y) => { waterChecks++; return waterAt(x, y); };
+  for (let i = 1; i <= 3; i++) {
+    waterChecks = 0;
+    const result = world.reconcileGeometry(t + i * CONFIG.step);
+    assert.equal(result.fishWaiting, 1);
+    assert.equal(result.fishMoved, 0);
+    assert.deepEqual(world.data.fishes[waiting], before);
+    assert.equal(world.fishCells(swimmer).length, 2);
+    assert.equal(world.fishCells(waiting).length, 2);
+    assert(waterChecks < CONFIG.width, '超过水深的鱼不应扫描整片海');
+  }
+});
+
+test('拥挤时等待的鱼可以在另一轮用上刚腾出的跨接缝空位', () => {
+  const world = new World(t);
+  const first = fish(world, 11, 0, undefined, undefined, '00000000-0000-4000-8000-000000000001');
+  const broken = fish(world, 20, 0, [cell(0, 0), cell(1, 0), cell(2, 0)], undefined, '00000000-0000-4000-8000-000000000002');
+  const second = fish(world, 15, 0, undefined, undefined, '00000000-0000-4000-8000-000000000003');
+  world.fishCells(broken)[2].x = CONFIG.width;
+  world.data.fishes[broken].x = world.data.fishes[second].x = 11;
+  world.data.terrain.depths.fill(2);
+  for (let x = 0; x < CONFIG.width; x += 2) for (let y = 0; y < 2; y++) {
+    const id = 'barrier-' + x + '-' + y;
+    world.data.chars[id] = { id, kind: 'food', x, y };
+  }
+  assert.equal(world.reconcileGeometry(t + CONFIG.step).fishWaiting, 2);
+  assert.equal(world.data.fishes[first].x, 11);
+  assert.equal(world.data.fishes[second].x, 11);
+
+  delete world.data.chars['barrier-0-1'];
+  const result = world.reconcileGeometry(t + CONFIG.step * 2);
+  assert.equal(result.fishWaiting, 1);
+  assert.equal(result.fishMoved, 1);
+  assert.equal(world.data.fishes[second].y, 1);
+  assert([0, CONFIG.width - 1].includes(world.data.fishes[second].x));
+  assert.equal(world.fishCells(second).length, 2);
+  assert.equal(world.data.fishes[broken].x, 11);
+});
+
+test('旧存档中重叠的小数坐标鱼保留格内偏移，按原顺序选择最近的空位', () => {
+  const world = new World(t);
+  const first = fish(world, 20, 20, undefined, undefined, '00000000-0000-4000-8000-000000000001');
+  const second = fish(world, 30, 20, undefined, undefined, '00000000-0000-4000-8000-000000000002');
+  for (const id of [first, second]) Object.assign(world.data.fishes[id], { x: .5, y: .5 });
+  const result = world.reconcileGeometry(t + CONFIG.step);
+  assert.equal(result.fishMoved, 1);
+  assert.equal(result.fishWaiting, 0);
+  assert.equal(world.data.fishes[second].x, .5);
+  assert.equal(world.data.fishes[second].y, 1.5);
+  unique(world);
+});
