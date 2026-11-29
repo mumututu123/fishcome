@@ -318,15 +318,108 @@ async function exercise(browser, surface, touch = false) {
   } finally { stepMs = 500; await context.close(); }
 }
 
+async function checkTabReturn(context, surface, rate, awayMs) {
+  const page = await context.newPage();
+  const other = await context.newPage();
+  try {
+    await page.bringToFront();
+    if (surface === 'page') await page.addInitScript(() => {
+      Object.defineProperty(HTMLCanvasElement.prototype, 'transferControlToOffscreen', { value: undefined });
+    });
+    await seed(page);
+    await page.evaluate(rate => {
+      localStorage.removeItem('tide.scene3d');
+      if (rate) localStorage.setItem('tide.frameRate', String(rate));
+      else localStorage.removeItem('tide.frameRate');
+    }, rate);
+    const realm = await enterSea(page, surface);
+    const simulating = worker => worker.url().endsWith('/simulation-worker.js');
+    const worker = page.workers().find(simulating) || await page.waitForEvent('worker', simulating);
+    // Give each genuine simulation result its own display opportunity, as in a larger sea.
+    await worker.evaluate(() => {
+      const receive = self.onmessage;
+      self.onmessage = async event => {
+        if (event.data.kind === 'step') await new Promise(resolve => setTimeout(resolve, 35));
+        return receive(event);
+      };
+    });
+    const cdp = await context.newCDPSession(page);
+    await page.evaluate(async () => {
+      const { subscribeSimulationChanges } = await import('./simulation-changes.js');
+      window.committedTicks = [];
+      subscribeSimulationChanges((world, patch) => {
+        if (patch?.values?.tick) committedTicks.push(world.data.tick);
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          window.hiddenTick = committedTicks.at(-1);
+          window.returnedAt = undefined;
+        } else window.returnedAt = performance.timeOrigin + performance.now();
+      });
+    });
+    await page.waitForFunction(() => committedTicks.length >= 2);
+    if (surface === 'worker' && rate === null) {
+      await other.bringToFront();
+      // A hidden tab may keep running. Returning from that state should show
+      // the step that was already available when the player came back.
+      await page.waitForFunction(() => document.hidden && committedTicks.at(-1) >= hiddenTick + 1000, null, { polling: 100 });
+      await page.bringToFront();
+      const latest = await page.evaluate(() => committedTicks.at(-1));
+      const next = await waitForDraw(realm);
+      assert(next.tick >= latest, '后台正常运行时应接上已结算的最新鱼位');
+    }
+    await other.bringToFront();
+    assert(await page.evaluate(() => document.hidden), '切到其他标签后，海景应处于后台');
+    if (surface === 'page') {
+      // A completed hidden step can already be in memory before the tab freezes.
+      await page.waitForFunction(() => committedTicks.at(-1) > hiddenTick, null, { polling: 100 });
+    }
+    await cdp.send('Page.setWebLifecycleState', { state: 'frozen' });
+    await pause(awayMs);
+    await page.bringToFront();
+    await page.waitForFunction(() => Number.isFinite(window.returnedAt));
+    const { hiddenTick, returnedAt } = await page.evaluate(() => ({ hiddenTick, returnedAt }));
+    if (surface === 'worker' && rate === null) {
+      await page.waitForFunction(() => committedTicks.at(-1) > hiddenTick + 500 && committedTicks.at(-1) < returnedAt - 500);
+      await other.bringToFront();
+      await pause(120);
+      await page.bringToFront();
+    }
+    await page.waitForFunction(() => committedTicks.at(-1) >= window.returnedAt);
+    const ticks = await page.evaluate(() => committedTicks);
+    for (let i = 1; i < ticks.length; i++) assert.equal(ticks[i] - ticks[i - 1], stepMs, '后台的鱼群结算必须完整保留');
+    assert(returnedAt - hiddenTick > 4 * stepMs, '测试应产生多步需要补齐的进度');
+    await waitForDraw(realm);
+    const frames = await realm.evaluate(since => drawSamples.filter(row => row.at >= since), returnedAt);
+    const obsolete = frames.filter(row => row.tick > hiddenTick && row.tick <= returnedAt - stepMs);
+    assert.equal(obsolete.length, 0, '切回后画布不应播放离开期间的旧鱼位');
+    assert(frames.some(row => row.tick >= returnedAt - stepMs && row.atFishPosition !== undefined), '切回后应能看到当前鱼群');
+  } finally {
+    await other.close();
+    await page.close();
+  }
+}
+
 async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   origin = 'http://127.0.0.1:' + server.address().port;
-  const browser = await chromium.launch({ channel: 'chromium' });
+  // Playwright normally emulates focus in every tab. Connect to the isolated
+  // test browser's default context without overrides to exercise real tab switches.
+  const instance = await chromium.launchServer({ channel: 'chromium', args: ['--remote-debugging-port=0'] });
   try {
+    const prefix = '--user-data-dir=';
+    const profile = instance.process().spawnargs.find(arg => arg.startsWith(prefix)).slice(prefix.length);
+    const [port] = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+    const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { noDefaults: true });
+    const context = browser.contexts()[0];
+    await checkTabReturn(context, 'worker', null, 11400);
+    await checkTabReturn(context, 'worker', 30, 4200);
+    await checkTabReturn(context, 'page', 30, 4200);
+    await checkTabReturn(context, 'relief', null, 4200);
     await exercise(browser, 'worker');
     await exercise(browser, 'page', true);
     await exercise(browser, 'relief');
-  } finally { await browser.close(); }
+  } finally { await instance.close(); }
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => server.close());

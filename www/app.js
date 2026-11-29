@@ -34,7 +34,7 @@ import { WORLD_RULES, rulesCompatible } from './rules.js';
 import { assetPlatformLabel, classifyPeerCompatibility, detectUpdateSource, formatUpdateBytes, normalizeAssetSuffix, pickHigherVersionPeers } from './update.js';
 const $ = id => document.getElementById(id);
 const renderer = new Renderer($('sea'));
-const pageFrames = new SeaFrames(render);
+const pageFrames = new SeaFrames(render, { readTick: () => world.data.tick });
 const renderClient = new RenderClient(renderer, () => {
   pageFrames.setRate(renderClient.visible && !trackedFish ? null : renderer.frameRate);
   pageFrames.refresh();
@@ -2061,7 +2061,8 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('keyup', e => heldShortcuts.delete(e.code || e.key.toLowerCase()));
 window.addEventListener('blur', () => heldShortcuts.clear());
-function render(now) {
+function render(now, snap) {
+  if (snap) renderer.presentSwims(world);
   if (trackedFish) {
     const fish = renderer.fishPose(world, trackedFish, now);
     if (fish && followBounds) {
@@ -2081,8 +2082,27 @@ function render(now) {
     toast('立体海景绘制失败，当前使用平面海景');
     renderer.draw(world, now);
   }
-  if (renderer.viewport?.remaining) pageFrames.refresh();
+  if (renderer.viewport?.remaining) pageFrames.refresh(false);
 }
+let hiddenSea;
+function syncTabVisibility() {
+  const hidden = document.hidden, at = performance.timeOrigin + performance.now();
+  let resume;
+  if (hidden) hiddenSea = { world, tick: world.data.tick, at };
+  else if (hiddenSea) {
+    // Elapsed local time also works when the sea runs on a peer's clock.
+    const available = world.data.tick;
+    if (world === hiddenSea.world) {
+      const target = Math.max(available, hiddenSea.tick + (at - hiddenSea.at));
+      resume = { available, target, at, step: CONFIG.step };
+    }
+    hiddenSea = undefined;
+  }
+  pageFrames.setTab(hidden, resume);
+  renderClient.setTab(hidden, resume);
+}
+document.addEventListener('visibilitychange', syncTabVisibility);
+if (document.hidden) syncTabVisibility();
 window.addEventListener('resize', syncSeaView);
 setupFrameRateControls(CONFIG.step, rate => {
   renderer.frameRate = rate;

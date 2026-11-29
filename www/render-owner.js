@@ -6,7 +6,7 @@ import { RenderInbox } from './render-inbox.js';
 import { SeaFrames } from './frame-rate.js';
 
 let world, painter, generation, roster = [];
-const frames = new SeaFrames(paint);
+const frames = new SeaFrames(paint, { readTick: () => world?.data.tick });
 const paintedKeys = ['paintedCells', 'paintedFish', 'paintedFishOwners', 'paintedCoordinates'];
 const preparedFrames = Array.from({ length: 4 }, () => ({}));
 let slot = 0;
@@ -21,8 +21,9 @@ const inbox = new RenderInbox(({ changes, swims, roster: nextRoster, startedAt }
   frames.committed();
 }, changes => expandSimulationPatch(world.data, changes, roster, true));
 
-function paint(now) {
+function paint(now, snap) {
   if (!world) return;
+  if (snap) painter.presentSwims(world);
   const follow = painter.follow;
   if (follow) {
     const fish = painter.fishPose(world, follow.id, now);
@@ -42,7 +43,7 @@ function paint(now) {
     painter.imageGeneration = generation;
     postMessage({ ready: generation });
   }
-  if (painter.viewport?.remaining) frames.refresh();
+  if (painter.viewport?.remaining) frames.refresh(false);
 }
 
 function updateView({ dimensions, ...view }) {
@@ -64,9 +65,10 @@ onmessage = ({ data }) => {
     world.data = { ...world.data, ...data.base };
     roster = [];
     painter.cellIndex(world);
-    frames.refresh();
+    frames.refresh(false);
   }
   if (data.active !== undefined) frames.setActive(data.active);
+  if (data.tab) frames.setTab(data.tab.hidden, data.tab.resume);
   if (data.changes || data.swims || data.permit !== undefined) inbox.update(data);
   if (data.hit) {
     const [request, x, y, at] = data.hit;
