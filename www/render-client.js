@@ -12,6 +12,11 @@ export class RenderClient {
 
   get visible() { return this.worker && this.ready === this.generation && !this.renderer.scene3d; }
 
+  setTab(hidden, resume) {
+    this.tabHidden = hidden;
+    this.worker?.postMessage({ tab: { hidden, resume } });
+  }
+
   settings(follow) {
     const { width, height, dpr, camera, scale, cell, preview, selected, selectedCell, observedFish, frameRate } = this.renderer;
     return { dimensions: { width, height, dpr }, camera, scale, cell, preview, selected, selectedCell, observedFish, follow, frameRate };
@@ -35,7 +40,7 @@ export class RenderClient {
       }
     };
     worker.onerror = () => this.close();
-    worker.postMessage({ canvas, view, active: true }, [canvas]);
+    worker.postMessage({ canvas, view, active: true, tab: this.tabHidden && { hidden: true } }, [canvas]);
   }
 
   close() {
