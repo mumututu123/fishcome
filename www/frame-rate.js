@@ -21,7 +21,8 @@ export class SeaFrames {
       if (resume && this.resume) {
         const priorTarget = this.resume.target + (resume.at - this.resume.at);
         resume = { ...resume, target: Math.max(resume.target, priorTarget) };
-      } else this.settledTick = resume?.available;
+      }
+      this.settledTick ??= resume?.available;
       const tick = resume && this.readTick();
       this.resume = resume && (tick < resume.available || resume.target - tick >= resume.step) ? resume : undefined;
     }
@@ -103,6 +104,7 @@ export class SeaFrames {
       const snap = this.snap || Boolean(this.resume);
       this.snap = this.immediate = false;
       this.draw(now, snap);
+      this.settledTick = this.readTick?.();
     }
     if (this.rate !== null) this.schedule();
   };

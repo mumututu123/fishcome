@@ -370,6 +370,10 @@ async function checkTabReturn(context, surface, rate, awayMs) {
     }
     await other.bringToFront();
     assert(await page.evaluate(() => document.hidden), '切到其他标签后，海景应处于后台');
+    if (surface === 'page') {
+      // A completed hidden step can already be in memory before the tab freezes.
+      await page.waitForFunction(() => committedTicks.at(-1) > hiddenTick, null, { polling: 100 });
+    }
     await cdp.send('Page.setWebLifecycleState', { state: 'frozen' });
     await pause(awayMs);
     await page.bringToFront();
