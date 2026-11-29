@@ -1,8 +1,9 @@
 import { renderBase, renderEdits, renderMerge } from './render-view.js';
 
 export class RenderClient {
-  constructor(renderer) {
+  constructor(renderer, surfaceChanged) {
     this.renderer = renderer;
+    this.surfaceChanged = surfaceChanged;
     this.generation = 0;
     this.hitId = 0;
     this.offerId = 0;
@@ -12,8 +13,8 @@ export class RenderClient {
   get visible() { return this.worker && this.ready === this.generation && !this.renderer.scene3d; }
 
   settings(follow) {
-    const { width, height, dpr, camera, scale, cell, preview, selected, selectedCell, observedFish } = this.renderer;
-    return { dimensions: { width, height, dpr }, camera, scale, cell, preview, selected, selectedCell, observedFish, follow };
+    const { width, height, dpr, camera, scale, cell, preview, selected, selectedCell, observedFish, frameRate } = this.renderer;
+    return { dimensions: { width, height, dpr }, camera, scale, cell, preview, selected, selectedCell, observedFish, follow, frameRate };
   }
 
   open(view) {
@@ -27,7 +28,7 @@ export class RenderClient {
     const canvas = surface.transferControlToOffscreen();
     const worker = this.worker = new Worker(new URL('./render-owner.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
-      if (data.ready === this.generation) { this.ready = data.ready; this.display(); }
+      if (data.ready === this.generation) { this.ready = data.ready; this.display(); this.surfaceChanged(); }
       if (data.request) {
         this.hits.get(data.request)?.(data.hit);
         this.hits.delete(data.request);
@@ -45,6 +46,7 @@ export class RenderClient {
     for (const done of this.hits.values()) done(null);
     this.hits.clear();
     this.unavailable = true;
+    this.surfaceChanged();
   }
 
   display() {
@@ -61,38 +63,37 @@ export class RenderClient {
     this.worker.postMessage({ generation: this.generation, base: renderBase(world.data), swims, startedAt });
   }
 
-  publishView(view, active) {
-    const signature = JSON.stringify(view);
-    if (this.active === active && this.signature === signature) return;
-    this.signature = signature;
-    this.active = active;
-    this.worker.postMessage({ view, active });
-    this.display();
-  }
-
-  cameraChanged(tracked) {
-    if (this.worker && this.active) this.publishView(this.settings(tracked ? this.follow : undefined), true);
-  }
-
-  frame(world, follow) {
-    if (this.unavailable) return false;
-    const active = !this.renderer.scene3d;
+  sync(world, follow, started) {
+    const active = started && !this.renderer.scene3d;
     const view = this.settings(follow);
-    this.follow = follow;
-    if (active && !this.worker) {
+    if (active && !this.worker && !this.unavailable) {
       try { this.open(view); }
       catch { this.close(); }
-      if (!this.worker) { this.unavailable = true; return false; }
+      if (!this.worker) this.unavailable = true;
     }
-    if (!this.worker) return false;
-    if (this.active && !active) this.needsReset = true;
-    this.publishView(view, active);
-    if (active && (this.needsReset || this.world !== world || this.data !== world.data || this.pending && !this.pending.merge)) {
-      this.needsReset = false;
-      this.reset(world);
-      this.display();
+    // While following a fish both painters derive the camera from its displayed pose.
+    const signature = JSON.stringify(follow ? { ...view, camera: undefined } : view);
+    const changed = this.active !== active || this.signature !== signature;
+    if (changed) {
+      if (this.active && !active) this.needsReset = true;
+      this.signature = signature;
+      this.active = active;
+      this.worker?.postMessage({ view, active });
+      if (this.worker) this.display();
     }
-    return Boolean(this.visible);
+    const replacement = this.world !== world || this.data !== world.data;
+    if (active && this.worker) {
+      if (!this.generation || this.needsReset || replacement || this.pending && !this.pending.merge) {
+        this.needsReset = false;
+        this.reset(world);
+        this.display();
+        return true;
+      }
+    } else {
+      this.world = world;
+      this.data = world.data;
+    }
+    return changed || replacement;
   }
 
   offer(world, roster) {
