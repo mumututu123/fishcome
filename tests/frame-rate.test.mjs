@@ -89,3 +89,28 @@ test('伙伴时钟和本机不一致时，切回跳过积压步，伙伴暂停�
   display(2560);
   assert.equal(drawn.at(-1).tick, tick, '补算时操作镜头也应立即显示最新可用画面');
 });
+
+test('切回时绘制线程先接上页面已有的鱼位，已同步的低帧率画布保持个人节奏', () => {
+  let next, tick = 1000;
+  const draws = [];
+  const frames = new SeaFrames(() => draws.push(tick), {
+    readTick: () => tick,
+    request: callback => { next = callback; return 1; }
+  });
+  const resume = { available: 3000, target: 3100, at: performance.timeOrigin, step: 500 };
+  frames.setTab(false, resume);
+  next(0);
+  tick = 1500;
+  next(520);
+  assert.deepEqual(draws, [], '页面已有较新的确认结果，绘制线程不能先画旧位置');
+  tick = 3000;
+  next(540);
+  assert.deepEqual(draws, [3000]);
+  frames.setTab(false, resume);
+  frames.setRate(1);
+  next(600);
+  tick += 500;
+  frames.committed();
+  next(1100);
+  assert.deepEqual(draws, [3000, 3000], '后台保持同步时，切回一帧后应继续遵守每秒一帧');
+});

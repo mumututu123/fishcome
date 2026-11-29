@@ -2091,9 +2091,10 @@ function syncTabVisibility() {
   if (hidden) hiddenSea = { world, tick: world.data.tick, at };
   else if (hiddenSea) {
     // Elapsed local time also works when the sea runs on a peer's clock.
-    const elapsed = at - hiddenSea.at;
-    if (world === hiddenSea.world && elapsed >= CONFIG.step) {
-      resume = { available: world.data.tick, target: hiddenSea.tick + elapsed, at, step: CONFIG.step };
+    const available = world.data.tick;
+    if (world === hiddenSea.world) {
+      const target = Math.max(available, hiddenSea.tick + (at - hiddenSea.at));
+      resume = { available, target, at, step: CONFIG.step };
     }
     hiddenSea = undefined;
   }

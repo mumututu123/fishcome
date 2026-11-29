@@ -15,7 +15,8 @@ export class SeaFrames {
     if (this.pending !== null) cancelAnimationFrame(this.pending);
     this.pending = null;
     this.hidden = hidden;
-    this.resume = resume;
+    const tick = resume && this.readTick();
+    this.resume = resume && (tick < resume.available || resume.target - tick >= resume.step) ? resume : undefined;
     this.sampleTick = undefined;
     this.settledTick = resume?.available;
     this.snap = !hidden;
@@ -62,6 +63,7 @@ export class SeaFrames {
       return true;
     }
     if (this.immediate || tick === this.settledTick) return true;
+    if (tick < this.resume.available) return false;
 
     // A peer may itself have paused. Sample the progress it actually makes:
     // show its latest state at normal cadence, coalescing batches of old steps.
