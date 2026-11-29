@@ -373,8 +373,16 @@ async function checkTabReturn(context, surface, rate, awayMs) {
     await cdp.send('Page.setWebLifecycleState', { state: 'frozen' });
     await pause(awayMs);
     await page.bringToFront();
+    await page.waitForFunction(() => Number.isFinite(window.returnedAt));
+    const { hiddenTick, returnedAt } = await page.evaluate(() => ({ hiddenTick, returnedAt }));
+    if (surface === 'worker' && rate === null) {
+      await page.waitForFunction(() => committedTicks.at(-1) > hiddenTick + 500 && committedTicks.at(-1) < returnedAt - 500);
+      await other.bringToFront();
+      await pause(120);
+      await page.bringToFront();
+    }
     await page.waitForFunction(() => committedTicks.at(-1) >= window.returnedAt);
-    const { hiddenTick, returnedAt, ticks } = await page.evaluate(() => ({ hiddenTick, returnedAt, ticks: committedTicks }));
+    const ticks = await page.evaluate(() => committedTicks);
     for (let i = 1; i < ticks.length; i++) assert.equal(ticks[i] - ticks[i - 1], stepMs, '后台的鱼群结算必须完整保留');
     assert(returnedAt - hiddenTick > 4 * stepMs, '测试应产生多步需要补齐的进度');
     await waitForDraw(realm);

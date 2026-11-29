@@ -15,10 +15,17 @@ export class SeaFrames {
     if (this.pending !== null) cancelAnimationFrame(this.pending);
     this.pending = null;
     this.hidden = hidden;
-    const tick = resume && this.readTick();
-    this.resume = resume && (tick < resume.available || resume.target - tick >= resume.step) ? resume : undefined;
+    if (!hidden) {
+      // A second switch can interrupt the first catch-up. Keep its time
+      // reference instead of treating an intermediate fish position as live.
+      if (resume && this.resume) {
+        const priorTarget = this.resume.target + (resume.at - this.resume.at);
+        resume = { ...resume, target: Math.max(resume.target, priorTarget) };
+      } else this.settledTick = resume?.available;
+      const tick = resume && this.readTick();
+      this.resume = resume && (tick < resume.available || resume.target - tick >= resume.step) ? resume : undefined;
+    }
     this.sampleTick = undefined;
-    this.settledTick = resume?.available;
     this.snap = !hidden;
     this.deadline = 0;
     this.immediate = false;
