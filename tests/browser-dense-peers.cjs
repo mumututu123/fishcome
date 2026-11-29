@@ -8,7 +8,8 @@ const path = require('node:path');
 const { setTimeout: pause } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
 const { unpackZip, launcherName, withReleaseFixtures } = require('./release-fixtures.cjs');
-const { recordDraw, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, traceClockSkew } = require('./browser-refresh-budget.cjs');
+const { recordDraw, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, traceClockSkew,
+  ownerFrameBatch, stepDraws, cadenceWithinBudget } = require('./browser-refresh-budget.cjs');
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   profile: { type: 'string' }, source: { type: 'string' }, seconds: { type: 'string', default: '10' },
@@ -17,12 +18,13 @@ const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   'archive-rounds': { type: 'string', default: '0' }, 'plain-live': { type: 'string' },
   'forget-live-base': { type: 'boolean' }, 'switch-leader': { type: 'boolean' }, 'rebuild-viewport': { type: 'boolean' },
   'step-boundaries-only': { type: 'boolean' }, 'world-start': { type: 'string' }, 'headless-shell': { type: 'boolean' },
-  'trace-cpu': { type: 'boolean' }
+  'trace-cpu': { type: 'boolean' }, 'fps-a': { type: 'string' }, 'fps-b': { type: 'string' }
 } });
 if (values.help) {
   console.log('用法：node tests/browser-dense-peers.cjs [鱼数] [--seconds=35] [--full-updates=0|1] [--drop] [--profile=跟随端.cpuprofile]');
   console.log('默认使用仓库发行构建工具，临时构建两套启动器。也可用 TIDE_DENSE_LAUNCHER_A 和 TIDE_DENSE_LAUNCHER_B 指定两套隔离的启动器，另以 --source=对照工作区指定网页来源。');
   console.log('--drop 蓄意漏发一个已提交的半秒更新，检查后续能否继续同步。');
+  console.log('--fps-a=default --fps-b=30 从两端的海景控件分别选择帧率，可取 default 或 1 至 240 的整数。');
   console.log('--drop --drop-steps=3 连续漏发三步，检查下一次更新能否一起补全。');
   console.log('--backup=本地存档 使用真实存档和归档；--trace=本地跟踪文件 记录第一端呈现，第二端写入同名的 .B 文件；--report=汇总文件 保存验收数据；--refresh-budget 严格检查每次刷新不超过 20 毫秒（需 --trace）。');
   console.log('--archive-rounds=3 在观测期间连续生成并同步 3 个新归档包（需 --backup）。');
@@ -49,6 +51,13 @@ function shiftGameClock(offset) {
 }
 const count = backup ? Object.keys(backup.world.fishes).length : Number(positionals[0] || 120);
 const seconds = Number(values.seconds);
+const checkRates = ['fps-a', 'fps-b'].some(key => values[key] !== undefined);
+const rates = ['fps-a', 'fps-b'].map(key => {
+  if (values[key] === undefined || values[key] === 'default') return null;
+  const fps = Number(values[key]);
+  assert(Number.isInteger(fps) && fps >= 1 && fps <= 240, key + ' 应为 default 或 1 至 240 的整数');
+  return fps;
+});
 const expectedFull = values['full-updates'] === undefined ? undefined : Number(values['full-updates']);
 const archiveRounds = Number(values['archive-rounds']);
 const dropSteps = Number(values['drop-steps'] ?? 1);
@@ -380,8 +389,19 @@ for (const [object, method, name] of [
   };
 }
 if (${Boolean(values['rebuild-viewport'])}) renderer.applyMerge = () => {};
-(${recordDraw.toString()})(renderer, testData.frames, window.densePage, ${Boolean(values.trace)});
+(${recordDraw.toString()})(renderer, testData.frames, window.densePage, ${Boolean(values.trace)}, false, ${Boolean(checkRates && values.trace)});
 const ownerFrames = [];
+window.denseFlushFrames = () => new Promise(resolve => {
+  const worker = typeof renderClient !== 'undefined' && renderClient.worker;
+  if (!worker) { resolve(); return; }
+  function flushed(event) {
+    if (!event.data.denseFlushed) return;
+    worker.removeEventListener('message', flushed);
+    resolve();
+  }
+  worker.addEventListener('message', flushed);
+  worker.postMessage({ denseFlush: true });
+});
 if (typeof renderClient !== 'undefined') {
   const openRender = renderClient.open.bind(renderClient);
   renderClient.open = (...args) => {
@@ -396,7 +416,7 @@ let surveyFrames;
 window.denseSealFrames = () => { surveyFrames = capturedFrames().slice(); return surveyFrames.length; };
 window.denseReadFrames = offset => JSON.stringify(surveyFrames.slice(offset, offset + 256));
 window.denseSurvey = (includeFrames = true) => ({ ...testData, frames: includeFrames ? capturedFrames() : undefined,
-  offscreen: ownerFrames.length > 0, node: network?.node, leader: network && leader(), peers: network?.live().length,
+  offscreen: typeof renderClient !== 'undefined' && Boolean(renderClient.visible), node: network?.node, leader: network && leader(), peers: network?.live().length,
   simulationFailure: simulation.failure?.error?.message,
   page: window.densePage, timeOrigin: performance.timeOrigin,
   tick: world.data.tick, step: CONFIG.step, fish: Object.keys(world.data.fishes).length, rejected: network?.stats.rejected,
@@ -568,14 +588,14 @@ OrderedSteps.prototype.complete = async function (slot, result) {
 if (data.canvas) {
   painter = new Renderer(data.canvas, data.view.dimensions);
   ${clockShift ? '(' + shiftGameClock.toString() + ')(' + clockShift + ');' : ''}
-  const frames = { length: 0, batch: [], push(frame) {
-    this.length++;
-    this.batch.push(frame);
-    if (this.batch.length < 16) return;
-    postMessage({ denseOwnerFrames: this.batch });
-    this.batch = [];
-  } };
-  (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true);
+  const frames = (${ownerFrameBatch.toString()})(rows => postMessage({ denseOwnerFrames: rows }));
+  addEventListener('message', event => {
+    if (!event.data.denseFlush) return;
+    event.stopImmediatePropagation();
+    frames.flush();
+    postMessage({ denseFlushed: true });
+  }, { capture: true });
+  (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)});
 }`) });
       }
       if (pathname === '/simulation-worker.js') return route.fulfill({
@@ -692,7 +712,11 @@ async function main([urlA, urlB], assets) {
       await page.waitForFunction(() => window.tide);
       await page.evaluate(() => denseFrameSampleFish());
     }
-    await page.waitForFunction(() => window.tide && denseSurvey().frames.some(frame => frame.visible > 0), null, { polling: 50, timeout: 60000 });
+    await page.waitForFunction(async () => {
+      if (!window.tide) return false;
+      await denseFlushFrames();
+      return denseSurvey().frames.some(frame => frame.visible > 0);
+    }, null, { polling: 100, timeout: 60000 });
     return observationNow() - began;
   }));
   console.log(`app ready ${cold.join(', ')}`);
@@ -707,11 +731,43 @@ async function main([urlA, urlB], assets) {
   }, { count, real: Boolean(backup) }, { polling: 100, timeout: count < 200 ? 20000 : 95000 })));
   const joined = observationNow();
   await Promise.all([a, b].map(page => page.waitForFunction(() => denseJoinSettled(), null, { polling: 125, timeout: 45000 })));
+  const screenRates = checkRates && await Promise.all([a, b].map((page, index) => chooseFrameRate(page, rates[index])));
   const offscreen = await Promise.all([a,b].map(page => page.evaluate(() => denseSurvey().offscreen)));
   const stopTrace = values.trace && await Promise.all(browsers.map((browser, i) => startTrace(browser, values['step-boundaries-only'], values['trace-cpu'], offscreen[i])));
-  if (stopTrace) await pause(300);
+  if (stopTrace) await pause(Math.max(1000, ...rates.map(rate => rate && 2000 / rate)));
   const recent = observationNow();
-  await survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, browserVersion: browsers[0].version(), graphics });
+  await survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, browserVersion: browsers[0].version(), graphics });
+}
+
+async function chooseFrameRate(page, rate) {
+  const button = page.locator('#frameRateButton'), slider = page.locator('#frameRateSlider');
+  await button.click();
+  if (rate !== null) {
+    const preset = page.locator('#frameRatePanel [data-fps="' + rate + '"]');
+    if (await preset.count()) await preset.click();
+    else {
+      await slider.focus();
+      await slider.press(rate <= 120 ? 'Home' : 'End');
+      while (Number(await slider.inputValue()) !== rate) {
+        const current = Number(await slider.inputValue());
+        await slider.press(current < rate ? 'ArrowRight' : 'ArrowLeft');
+        assert.notEqual(Number(await slider.inputValue()), current, '滑杆未响应键盘调节');
+      }
+    }
+  }
+  const expected = rate ?? await page.evaluate(() => 1000 / denseSurvey(false).step);
+  assert.equal(Number(await slider.inputValue()), expected, '帧率读数与所选值不符');
+  await button.click();
+  return page.evaluate(async () => {
+    let previous = await new Promise(requestAnimationFrame);
+    const intervals = [];
+    for (let i = 0; i < 31; i++) {
+      const now = await new Promise(requestAnimationFrame);
+      intervals.push(now - previous);
+      previous = now;
+    }
+    return 1000 / intervals.sort((a, b) => a - b)[15];
+  });
 }
 
 async function seedBackup(pages) {
@@ -786,7 +842,7 @@ async function seedSynthetic(a, b) {
   return { joinedFish: fixture.joinedFish, archiveIds: [fixture.archiveId] };
 }
 
-async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, browserVersion, graphics }) {
+async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, browserVersion, graphics }) {
   const { firstLeads, tick: clockPhase, step } = await a.evaluate(() => {
     const { node, leader, tick, step } = denseSurvey();
     return { firstLeads: node === leader, tick, step };
@@ -808,15 +864,21 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
   try { await pause(seconds * 1000); }
   finally { clearTimeout(dropTimer); }
   const ended = observationNow(), sampled = event => event.at >= recent && event.at <= ended;
-  await Promise.all([a, b].map(page => page.waitForFunction(end => denseSurvey().frames.at(-1)?.at >= end, ended, { polling: 50, timeout: 10000 })));
+  await Promise.all([a, b].map(page => page.waitForFunction(async end => {
+    await denseFlushFrames();
+    return denseSurvey().frames.at(-1)?.at >= end;
+  }, ended, { polling: 50, timeout: 10000 })));
   if (stopTrace) await pause(step);
-  const frameCounts = await Promise.all([a,b].map(page => page.evaluate(() => denseSealFrames())));
+  const frameCounts = await Promise.all([a,b].map(page => page.evaluate(async () => {
+    await denseFlushFrames();
+    return denseSealFrames();
+  })));
   const closingTraces = stopTrace && Promise.all(stopTrace.map((stop, i) => {
     const { dir, name, ext } = path.parse(values.trace);
     return stop(i ? path.join(dir, name + '.B' + ext) : values.trace);
   }));
   async function captureCheckpoint() {
-    if (!values['refresh-budget']) return {};
+    if (!values['refresh-budget'] && !checkRates) return {};
     const states = await Promise.all([a, b].map(page => page.evaluate(() => {
       const { proofs, tick } = denseSurvey(false);
       return { proofs: proofs.length, tick };
@@ -927,7 +989,10 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
     for (const row of page.phases.filter(sampled)) (phases[row.phase] ||= []).push(row);
     const presentations = traces && readPresentations(traces[i].traceEvents, page, recent, ended, traces[i].clock);
     return { leader: page.node === page.leader, fish: page.fish, simulationFailure: page.simulationFailure, surface: page.surface,
-      traceClockOffsets: presentations?.clockOffsets,
+      traceClockOffsets: presentations?.clockOffsets, selectedFps: rates[i], effectiveTargetFps: rates[i] ?? 1000 / step,
+      ...(screenRates && { screenFps: screenRates[i] }),
+      drawnFps: frames.length * 1000 / (ended - recent),
+      ...(rates[i] === null && { stepDraws: stepDraws(page.frames, requests) }),
       ...frameSummary(page, presentations, recent, ended, coordinator.steps, requests),
       visible: stats(frames.map(event => event.visible)), noFish, rejected: page.rejected, saves: stats(page.saves.filter(sampled).map(event => event.ms)),
       phases: Object.fromEntries(Object.entries(phases).map(([name, rows]) => [name, { sync: stats(rows.map(row => row.sync)), total: stats(rows.map(row => row.total)) }])),
@@ -1009,7 +1074,8 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
   if (forgotten) assert(await forgotten && liveWire.missingBase === 1 && liveWire.plain > 0 && liveWire.compact > 0, '遗失版本后应先重放原分块再恢复紧凑发送');
   if (expectedFull !== undefined) assert.equal(fullUpdates, expectedFull, '测试区间的定期全量同步次数不符');
   assert(pages.every(page => page.peers === 1), '两端在观测结束时仍应直连');
-  assert(summaries.every(page => page.frames.n >= 20 && page.noFish === 0 && page.rejected === 0), '画面中断或接收拒绝');
+  assert(summaries.every(page => page.frames.n >= Math.min(20, Math.max(1, Math.floor(seconds * page.effectiveTargetFps) - 1)) &&
+    page.noFish === 0 && page.rejected === 0), '画面中断或接收拒绝');
   assert.deepEqual(errors, []);
   assert.equal(stepStages.requestToAuthority.missing, 0, '完成的生态请求缺少权威状态写入时间');
   assert(!archiveError && rounds.length === archiveRounds && rounds.every(round => sampled(round) && round.deliveredAt <= ended),
@@ -1019,13 +1085,39 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
   }
   assert(!checkpointError, checkpointError);
   if (commonCheckpoint) assert.deepEqual(commonCheckpoint[0], commonCheckpoint[1], '实际提交到两端的同一步完整世界不同');
+  if (checkRates) {
+    assert(commonCheckpoint, '两种帧率下须核对两端同一步完整世界');
+    for (const page of summaries) {
+      if (page.selectedFps === null && !archiveRounds && !values.drop) {
+        assert.deepEqual(page.stepDraws.missing, [], '默认帧率漏画结算步');
+        assert.deepEqual(page.stepDraws.repeated, [], '默认帧率在同一结算步重复绘制');
+      }
+      if (traces && page.selectedFps === null) assert.equal(page.framesBetweenSteps, 0, '默认端应显示已结算的鱼元坐标');
+      if (traces && page.selectedFps > 1000 / step && !backup) {
+        assert(page.framesBetweenSteps > 0, '高帧率端未实际显示过两步之间的鱼元位置');
+      }
+      if (page.selectedFps !== null) {
+        assert(page.drawnFps <= page.selectedFps * 1.05 + 1 / seconds, '实际绘制频率超过个人设置');
+        if (!backup && !archiveRounds) {
+          const available = Math.min(page.screenFps, page.selectedFps);
+          assert(page.drawnFps >= available * .9 - 1 / seconds, '实际绘制频率低于所选帧率与屏幕能力');
+        }
+      }
+    }
+  }
   if (values['refresh-budget']) assert(schedule.unpresented.length === 0 && confirmed.missing === 0 && confirmed.over20 === 0 &&
     commonCheckpoint && agreed.length === requests.length && matchedProofs === agreed.length &&
     stepComplete.n >= 9 && stepComplete.n === stepComplete.requested && stepComplete.over20 === 0 &&
     requests.slice(1).every((row, i) => row.tick - requests[i].tick === 500) && summaries.every(page => page.draw.over20 === 0 &&
-    [page.presented, page.visibleMotion].every(row => row.over20 === 0 && row.n >= 20 && row.startCovered && row.endCovered) &&
+    cadenceWithinBudget(page, page.selectedFps) &&
     page.requestToConfirmedFrame.over20 === 0 && page.requestToConfirmedFrame.requestsWithoutObservedFrame === 0),
-    '单步提交、实际呈现间隔或请求至同一步首张确认画面超过 20 毫秒');
+    '检查采样报告中的逐步提交、首帧及所选帧率的呈现间隔：' + JSON.stringify({
+      unpresented: schedule.unpresented, missingFirstFrame: confirmed.missing, firstFrameOver20: confirmed.over20,
+      slowestFirstFrameMs: confirmed.max, commitOver20: stepComplete.over20,
+      pages: summaries.map(page => ({ rate: page.selectedFps ?? '默认', drawOver20: page.draw.over20,
+        cadencePassed: cadenceWithinBudget(page, page.selectedFps), maxPresentationGapMs: page.presented.max,
+        maxMotionGapMs: page.visibleMotion.max }))
+    }));
 }
 
 async function switchLeader(pages, oldLeader, newLeader) {

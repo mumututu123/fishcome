@@ -31,6 +31,7 @@ export function observationCamera(fish, body, camera, rect, width, height, size)
 export { MONUMENT } from './engine.js';
 export class Renderer {
   scene3d = null;
+  frameRate = null;
   constructor(canvas, dimensions) {
     this.canvas = canvas;
     // Both sea views cover every pixel each frame. Let the browser present
@@ -131,7 +132,7 @@ export class Renderer {
     if (!fish || world !== this.cachedWorld) return fish;
     const direction = this.swims?.get(id);
     if (direction === undefined) return fish;
-    const progress = Math.max(0, (now - this.swimStart) / CONFIG.step);
+    const progress = this.swimProgress(now);
     if (progress >= 1) return fish;
     const poses = this.frameFish ||= new Map();
     let pose = poses.get(id);
@@ -142,6 +143,9 @@ export class Renderer {
     }
     pose.cx = fish.cx; pose.cy = fish.cy; pose.time = now;
     return swimPose(pose, fish, direction, progress);
+  }
+  swimProgress(now) {
+    return this.frameRate === null ? 1 : Math.max(0, (now - this.swimStart) / CONFIG.step);
   }
   cellIndex(world) {
     if (this.cachedWorld !== world) {
@@ -200,7 +204,7 @@ export class Renderer {
     const batchFish = !this.scene3d && this.dpr === 1 && Number.isInteger(size) && right - left < CONFIG.width / 2;
     const camera = this.camera, horizontalRange = (right - left) / 2;
     const fishes = world.data.fishes, rows = SimulationRows.current(fishes);
-    const coordinatesOnly = { x: 0, y: 0, facing: 1 }, progress = Math.max(0, (now - this.swimStart) / CONFIG.step);
+    const coordinatesOnly = { x: 0, y: 0, facing: 1 }, progress = this.swimProgress(now);
     const drawFish = (run, observed) => {
       const slot = rows?.at(run.id), frame = slot?.frame;
       const fish = frame ? frame.readPose(slot.index, coordinatesOnly) : slot ? slot.value : fishes[run.id];

@@ -2,6 +2,47 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readPresentations, frameSummary, bothDisplays, scheduledSteps, matchStepStarts, calibrateTraceClock, traceClockSkew } from './browser-refresh-budget.cjs';
 import { decodeGraphicsTrace, readGraphicsEvents } from './offscreen-presentation.cjs';
+import budget from './browser-refresh-budget.cjs';
+
+test('采样器封存不到一批的尾帧时保持原绘制顺序且不会重复上报', () => {
+  const batches = [], frames = budget.ownerFrameBatch(rows => batches.push(rows));
+  for (let i = 0; i < 19; i++) frames.push(i);
+  frames.flush();
+  frames.flush();
+  assert.equal(frames.length, 19);
+  assert.deepEqual(batches.flat(), Array.from({ length: 19 }, (_, i) => i));
+  assert.equal(batches.at(-1).length, 3);
+});
+
+test('默认海景逐步只有一帧，重复绘制和少一步分别计数', () => {
+  const requests = [500, 1000, 1500].map(tick => ({ tick, committed: true }));
+  const frames = [0, 500, 500, 1500, 2000].map(tick => ({ tick, visible: 1 }));
+  assert.deepEqual(budget.stepDraws(frames, requests), { expected: 3, missing: [1000], repeated: [500] });
+});
+
+test('画布读数对照同一结算步的鱼元位置，可以识别尚在两步之间的游动', () => {
+  const world = { data: { tick: 500, fishes: { f: { x: 15, y: 4, facing: -1 } } } };
+  const renderer = { draw() {}, width: 100, height: 100, paintedSize: 1, paintedFishOwners: ['f'],
+    paintedFish: [{ id: 'c', x: 1, y: 3 }], paintedCoordinates: [14, 7], screen(x, y) { return { x, y }; } };
+  const frames = [];
+  budget.recordDraw(renderer, frames, 'A', true, false, true);
+  renderer.draw(world);
+  renderer.paintedCoordinates[0] += 0.5;
+  renderer.draw(world);
+  assert.deepEqual(frames.map(row => row.intermediateFishCells), [0, 1]);
+});
+
+test('默认节奏严格核对逐步画面，高帧节奏还需连续达到 20 毫秒目标', () => {
+  const normal = { n: 50, over20: 0, startCovered: true, endCovered: true };
+  const page = { presented: { ...normal, over20: 50 }, visibleMotion: { ...normal, over20: 40 },
+    stepDraws: { expected: 20, missing: [], repeated: [] } };
+  assert.ok(budget.cadenceWithinBudget(page, null));
+  assert.ok(!budget.cadenceWithinBudget(page, 120));
+  page.stepDraws.missing = [1000];
+  assert.ok(!budget.cadenceWithinBudget(page, null));
+  page.presented = page.visibleMotion = normal;
+  assert.ok(budget.cadenceWithinBudget(page, 120));
+});
 
 test('连续多轮的图层跟踪可跨块读取，保留原始帧编号并拒绝截断', async () => {
   const event = { name: 'Graphics.Pipeline', args: { chrome_graphics_pipeline: { step: 'STEP_DRAW_AND_SWAP', display_trace_id: 0 }, text: '}"[\\' } };

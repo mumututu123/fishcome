@@ -12,6 +12,8 @@ import { DiagnosticLog, inspectFishOrigins, repairFishOriginIssues, diagnosticSu
 import { loadReplicaArchives, verifyChats, verifyLocalCheckpoint, verifyReplica } from './replica.js';
 import { Renderer, observationCamera } from './renderer.js';
 import { RenderClient } from './render-client.js';
+import { SeaFrames } from './frame-rate.js';
+import { setupFrameRateControls } from './frame-rate-controls.js';
 import { Creator } from './creator.js';
 import { restoreCheckpoint } from './lifecycle.js';
 import { CHAT_FLOOR, orderedChats, chatColor, mergeChatRecords } from './chat.js';
@@ -32,7 +34,11 @@ import { WORLD_RULES, rulesCompatible } from './rules.js';
 import { assetPlatformLabel, classifyPeerCompatibility, detectUpdateSource, formatUpdateBytes, normalizeAssetSuffix, pickHigherVersionPeers } from './update.js';
 const $ = id => document.getElementById(id);
 const renderer = new Renderer($('sea'));
-const renderClient = new RenderClient(renderer);
+const pageFrames = new SeaFrames(render);
+const renderClient = new RenderClient(renderer, () => {
+  pageFrames.setRate(renderClient.visible && !trackedFish ? null : renderer.frameRate);
+  pageFrames.refresh();
+});
 const simulation = new SimulationClient();
 simulation.displayStep = (world, roster) => renderClient.offer(world, roster);
 let displayedWorld, displayedFish, displayedScenes;
@@ -40,6 +46,10 @@ subscribeSimulationChanges((target, patch, origin, merge) => {
   const shownAt = performance.now();
   renderClient.changed(target, patch, origin, merge, performance.timeOrigin + shownAt);
   renderer.worldChanged(target, patch, origin, shownAt);
+  if (target === world && origin !== 'archive') {
+    if (!patch) queueMicrotask(syncSeaView);
+    pageFrames.committed();
+  }
 });
 subscribeSimulationChanges((target, patch) => {
   if (target !== displayedWorld) return;
@@ -236,8 +246,13 @@ function balance() {
   refreshDisplayedWorld();
   return world.wallet(identity.actor) - pendingCost();
 }
+function syncSeaView() {
+  const follow = trackedFish && followBounds ? { id: trackedFish, body: followBounds, rect: observationRect() } : undefined;
+  if (renderClient.sync(world, follow, started)) pageFrames.refresh();
+  pageFrames.setRate(renderClient.visible && !trackedFish ? null : renderer.frameRate);
+}
 function updateCameraLabels() {
-  renderClient.cameraChanged(trackedFish);
+  syncSeaView();
   $('depthLabel').textContent = `水深 ${Math.max(0, Math.round(renderer.camera.y))} 格 · ${renderer.camera.y < CONFIG.shallow ? '浅水区' : '深水区'}`;
   $('zoomLabel').textContent = Math.round(renderer.scale * 100) + '%';
   if (selected?.kind === 'fish') $('followFish').textContent = trackedFish === selected.id ? '停止跟随' : '跟随观察';
@@ -663,8 +678,8 @@ async function submit(payload) {
   } catch (e) { pending.delete(op.id); toast(e.message); }
   update();
 }
-function cancelMode() { mode = null; renderer.preview = null; $('modeBanner').hidden = true; $('sea').style.cursor = 'grab'; }
-function stopObserving() { selected = null; trackedFish = null; renderer.selected = null; renderer.observedFish = null; $('inspector').hidden = true; }
+function cancelMode() { mode = null; renderer.preview = null; $('modeBanner').hidden = true; $('sea').style.cursor = 'grab'; syncSeaView(); }
+function stopObserving() { selected = null; trackedFish = null; renderer.selected = null; renderer.observedFish = null; $('inspector').hidden = true; syncSeaView(); }
 function surfaceCamera() { const size = renderer.cell * renderer.scale; renderer.camera.y = (renderer.height / 2 - renderer.height * .27 + size / 2) / size; }
 function placement(kind, cells, gender, name) { trackedFish = null; mode = { kind, cells, ...(kind === 'fish' ? { gender, name } : {}) }; $('modeBanner').textContent = `在空水域点击投放${kind === 'fish' ? '「' + name + '」' : '造景'} · 消耗 ${cells.length} 鱼元 · Esc 取消`; $('modeBanner').hidden = false; $('sea').style.cursor = 'crosshair'; }
 function updateFoodBrush() {
@@ -755,6 +770,7 @@ function renderPedigree(catalog) {
   $('pedigreeCount').textContent = tree.nodes.length ? `${tree.nodes.length} 条鱼 · ${tree.generations} 代` : '暂无鱼谱'; viewport.scrollLeft = scroll.left; viewport.scrollTop = scroll.top;
 }
 function inspect(hit, show = true) {
+  if (show) queueMicrotask(syncSeaView);
   if (show || trackedFish && (hit.kind !== 'fish' || hit.id !== trackedFish)) trackedFish = null;
   selected = hit; if (hit.kind === 'monument') { renderer.observedFish = null; renderer.selected = null; $('inspector').hidden = true; historyDialog(); selected = null; return; }
   if (hit.kind === 'ecosystem') {
@@ -1205,6 +1221,7 @@ $('zoomIn').onclick = () => { renderer.zoom(renderer.scale + .15); updateCameraL
 const scene3dToggle = $('scene3dToggle'), scene3dPreference = 'tide.scene3d';
 function applyScene3d(scene) {
   renderer.scene3d = scene;
+  syncSeaView();
   scene3dToggle.setAttribute('aria-pressed', String(Boolean(scene)));
   try { if (scene) localStorage.setItem(scene3dPreference, '1'); else localStorage.removeItem(scene3dPreference); } catch {}
 }
@@ -1818,10 +1835,24 @@ $('moveScene').onclick = () => { if (!selected) return; mode = { kind: 'sceneMov
 $('rotateScene').onclick = () => selected && submit({ kind: 'sceneRotate', scene: selected.id, cost: 0 });
 $('scaleScene').onclick = () => selected && submit({ kind: 'sceneScale', scene: selected.id, factor: 2, cost: world.sceneCells(selected.id).length * 3 });
 $('shrinkScene').onclick = () => selected && submit({ kind: 'sceneScale', scene: selected.id, factor: .5, cost: 0 });
-$('deleteScene').onclick = () => { if (!selected) return; submit({ kind: 'sceneDelete', scene: selected.id, cost: 0 }); selected = null; renderer.selected = null; $('inspector').hidden = true; };
+$('deleteScene').onclick = () => { if (!selected) return; submit({ kind: 'sceneDelete', scene: selected.id, cost: 0 }); selected = null; renderer.selected = null; $('inspector').hidden = true; syncSeaView(); };
 $('sea').oncontextmenu = e => { e.preventDefault(); cancelMode(); };
 $('sea').addEventListener('pointerdown', e => { if (e.button !== 0) return; if (mode) { const p = renderer.point(e.clientX, e.clientY); if (mode.kind === 'food') { if (p.y !== 0) { toast('请在亮蓝色水面行点击投食'); return; } submit({ kind: 'food', ch: mode.ch, color: mode.color, x: p.x, y: 0, cost: 1 }); } else { const b = bounds(mode.cells), x = wrapX(p.x - b.minX), y = p.y - b.minY; submit({ kind: mode.kind, cells: mode.cells, ...(mode.kind === 'fish' ? { gender: mode.gender, name: mode.name } : {}), scene: mode.scene, x, y, cost: mode.kind === 'sceneMove' ? 0 : mode.cells.length }); cancelMode(); } return; } dragging = { startX: e.clientX, startY: e.clientY, x: renderer.camera.x, y: renderer.camera.y, moved: false }; $('sea').setPointerCapture(e.pointerId); });
-$('sea').addEventListener('pointermove', e => { if (mode) { const p = renderer.point(e.clientX, e.clientY), b = bounds(mode.cells || []); renderer.preview = { ...mode, x: mode.kind === 'food' ? p.x : wrapX(p.x - b.minX), y: mode.kind === 'food' ? 0 : p.y - b.minY }; if (mode.kind === 'fish') renderer.preview.valid = world.canOccupy({ id: '', x: renderer.preview.x, y: renderer.preview.y, facing: 1 }, mode.cells); } else if (dragging) { const s = renderer.cell * renderer.scale; renderer.camera.x = wrapX(dragging.x - (e.clientX - dragging.startX) / s); renderer.camera.y = Math.min(CONFIG.depth, Math.max(0, dragging.y - (e.clientY - dragging.startY) / s)); dragging.moved ||= Math.hypot(e.clientX - dragging.startX, e.clientY - dragging.startY) > 4; if (dragging.moved) trackedFish = null; updateCameraLabels(); } });
+$('sea').addEventListener('pointermove', e => {
+  if (mode) {
+    const p = renderer.point(e.clientX, e.clientY), b = bounds(mode.cells || []);
+    renderer.preview = { ...mode, x: mode.kind === 'food' ? p.x : wrapX(p.x - b.minX), y: mode.kind === 'food' ? 0 : p.y - b.minY };
+    if (mode.kind === 'fish') renderer.preview.valid = world.canOccupy({ id: '', x: renderer.preview.x, y: renderer.preview.y, facing: 1 }, mode.cells);
+    syncSeaView();
+  } else if (dragging) {
+    const s = renderer.cell * renderer.scale;
+    renderer.camera.x = wrapX(dragging.x - (e.clientX - dragging.startX) / s);
+    renderer.camera.y = Math.min(CONFIG.depth, Math.max(0, dragging.y - (e.clientY - dragging.startY) / s));
+    dragging.moved ||= Math.hypot(e.clientX - dragging.startX, e.clientY - dragging.startY) > 4;
+    if (dragging.moved) trackedFish = null;
+    updateCameraLabels();
+  }
+});
 let lastHit = 0;
 $('sea').addEventListener('pointerup', async e => {
   const click = dragging && !dragging.moved;
@@ -1831,7 +1862,7 @@ $('sea').addEventListener('pointerup', async e => {
   const target = world, hit = await renderClient.hit(e.clientX, e.clientY);
   if (request !== lastHit || world !== target) return;
   if (hit) inspect(hit);
-  else { selected = null; renderer.selected = null; $('inspector').hidden = true; }
+  else { selected = null; renderer.selected = null; $('inspector').hidden = true; syncSeaView(); }
 });
 $('sea').addEventListener('wheel', e => { e.preventDefault(); renderer.zoom(renderer.scale * (e.deltaY < 0 ? 1.1 : .9)); updateCameraLabels(); }, { passive: false });
 function renderDiagnosticsLogs() {
@@ -2031,18 +2062,16 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keyup', e => heldShortcuts.delete(e.code || e.key.toLowerCase()));
 window.addEventListener('blur', () => heldShortcuts.clear());
 function render(now) {
-  let follow;
   if (trackedFish) {
     const fish = renderer.fishPose(world, trackedFish, now);
     if (fish && followBounds) {
       const rect = observationRect();
       moveCameraToFish(fish, followBounds, rect);
-      follow = { id: trackedFish, body: followBounds, rect };
     }
-    else { trackedFish = null; toast('这条鱼已不再存活'); }
+    else { trackedFish = null; syncSeaView(); toast('这条鱼已不再存活'); }
   }
   try {
-    if (started && renderClient.frame(world, follow)) renderer.cellIndex(world).advance();
+    if (renderClient.visible) renderer.cellIndex(world).advance();
     else renderer.draw(world, now);
   }
   catch (error) {
@@ -2052,9 +2081,13 @@ function render(now) {
     toast('立体海景绘制失败，当前使用平面海景');
     renderer.draw(world, now);
   }
-  requestAnimationFrame(render);
+  if (renderer.viewport?.remaining) pageFrames.refresh();
 }
-render();
+window.addEventListener('resize', syncSeaView);
+setupFrameRateControls(CONFIG.step, rate => {
+  renderer.frameRate = rate;
+  syncSeaView();
+});
 if (new URLSearchParams(location.search).get('debug') === '1') openDiagnostics();
 start().catch(e => {
   $('startupNotice').hidden = true;
