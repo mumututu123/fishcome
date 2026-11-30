@@ -87,7 +87,8 @@ async function captureReplica() {
   if (!started) throw new Error('世界尚未启动，暂时无法同步');
   return (await saveInternal({ capture: true })).world;
 }
-let geometryRepair = false, fishRepairWaiting = 0;
+let geometryRepair = false;
+const geometryWaits = new WeakMap();
 let updateFrozen = false, updateRestarting = false, activeRestartTaskId = '', activeSavePromise = null, preparedUpdate = null, peerUpdateCandidate = '', activeUpdateTaskId = '', updatePollTimer = null, peerProbeBusy = false, updateStateSeq = 0;
 let updateForcePendingAck = false, updateForceDraftAck = false, updateForceReason = '';
 const availablePeerUpdates = new Map();
@@ -1141,16 +1142,20 @@ async function tick() {
       for (const id of pending.keys()) if (world.data.ops[id] || archiveStore.ids.ops.has(id)) pending.delete(id);
     }
   }
-  if (amLeader() && fishRepairWaiting && now - lastSave > 5000) geometryRepair = true;
+  if (amLeader() && now >= (geometryWaits.get(world)?.retryAt ?? Infinity)) geometryRepair = true;
   if (ordered.run(now)) return;
   if (amLeader() && !updateFrozen && !replacingCheckpoint) {
     const target = world;
     simulation.advance(target, now, () => target === world && amLeader() && !updateFrozen && !replacingCheckpoint && !archiveImports, {
       geometry: geometryRepair, chat: world.data.pendingChatGlyphs && now - lastSave > 5000,
       done(result) {
-        geometryRepair = false; fishRepairWaiting = result.fishWaiting;
-        if (result.fishWaiting) toast('世界空间不足，部分重叠鱼仍在等待空位');
-        else if (result.waiting) toast('世界空间不足，部分合流造景仍待安置');
+        geometryRepair = false;
+        const kind = result.fishWaiting ? 'fish' : result.waiting ? 'scenery' : null;
+        if (kind && geometryWaits.get(target)?.kind !== kind) {
+          toast(kind === 'fish' ? '世界空间不足，部分重叠鱼仍在等待空位' : '世界空间不足，部分合流造景仍待安置');
+        }
+        if (kind) geometryWaits.set(target, { kind, retryAt: result.fishWaiting ? Date.now() + 5000 : Infinity });
+        else geometryWaits.delete(target);
       }
     })
       .catch(error => {
