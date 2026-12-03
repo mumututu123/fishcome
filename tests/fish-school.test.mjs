@@ -23,3 +23,14 @@ test('单鱼查询与全海依次组队一致，保留单向可见、繁殖占�
     for (const p of [...points].reverse()) assert.equal(member(p), full.get(p.id));
   }
 });
+
+test('稠密同游请求的候选总数达到整群规模后使用顺序组队', () => {
+  const points = Array.from({ length: 500 }, (_, slot) => ({ id: String(slot), slot }));
+  const candidates = points.map(p => p.slot);
+  const school = new Map(points.map((p, i) => [p.id, String(i - i % 5)]));
+  let enumerated = 0;
+  const member = schoolMembership(points, () => { enumerated += candidates.length; return candidates; },
+    point => points.filter(p => p !== point), () => true, p => p.id, () => school);
+  for (const p of [...points].reverse()) assert.equal(member(p), school.get(p.id));
+  assert(enumerated <= points.length, '邻域高度重叠时不要为每条鱼重复构建全群候选表');
+});

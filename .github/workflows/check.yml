@@ -50,7 +50,7 @@ jobs:
         working-directory: source
         env:
           TIDE_TEST_LAUNCHER: "./dist/release/${{ matrix.target == 'windows' && '鱼来.exe' || 'fishcome' }}"
-        run: node tests/browser-startup-reconnect.cjs
+        run: node --test tests/browser-startup-reconnect.cjs tests/browser-chat-startup.cjs
       - name: Verify archive maintenance keeps background simulation running
         working-directory: source
         run: node tests/browser-archive-continuity.cjs

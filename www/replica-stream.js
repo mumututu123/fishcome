@@ -1,7 +1,7 @@
 import { worldTables } from './simulation-changes.js';
 import { CONFIG } from './engine.js';
 import { DAY, shanghaiDay } from './fish-status.js';
-import { decodeReplicaRowDelta, encodeReplicaRowDelta, replicaRowBase } from './replica-row-delta.js';
+import { coalesceStepFields, committedStepFields, decodeReplicaRowDelta, defineTravelRows, encodeReplicaRowDelta, replicaRowBase } from './replica-row-delta.js';
 
 // One record per line lets the receiver assemble tables without retaining the wire text.
 // A record may span several signed pages, including in the middle of a surrogate pair.
@@ -167,11 +167,18 @@ export async function fitsLegacyEnvelope(body, budget) {
 export function coalesceWorld(pending, next) {
   if (!pending || !next.delta) return next;
   const { swims, ...header } = next;
-  const world = { ...next.world };
-  for (const field of worldTables) {
-    if (field === 'roots' || field === 'bubbles' || field === 'contacts' || !pending.world[field]) continue;
-    world[field] = { ...pending.world[field], ...world[field] };
+  const step = pending.delta && coalesceStepFields(pending.world, next.world);
+  const world = {};
+  for (const field of new Set([...Object.keys(next.world), ...worldTables])) {
+    if (step?.poses && field === 'fishes') {
+      Object.defineProperty(world, field, { enumerable: true, get: () => step.poses.table() });
+    } else if (step?.trips && field === 'travel') {
+      defineTravelRows(world, step.trips);
+    } else if (worldTables.has(field) && field !== 'roots' && field !== 'bubbles' && field !== 'contacts' && pending.world[field]) {
+      world[field] = { ...pending.world[field], ...next.world[field] };
+    } else if (Object.hasOwn(next.world, field)) world[field] = next.world[field];
   }
+  if (step) committedStepFields.set(world, step);
   return { ...header, ...(Number.isFinite(pending.fromTick) && { fromTick: pending.fromTick }), delta: pending.delta, world };
 }
 
