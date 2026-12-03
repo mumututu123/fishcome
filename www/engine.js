@@ -354,7 +354,7 @@ export class World {
     const monument = this.monument, monumentWidth = Math.max(...monument.rows.map(row => Array.from(row).length));
     for (let y = monument.y; y < monument.y + monument.rows.length; y++) for (let x = monument.x; x < monument.x + monumentWidth; x++) occupied.add(key(x, y));
     for (const c of Object.values(this.data.chars)) {
-      if (c.kind === 'food') occupied.add(key(c.x, c.y));
+      if (c.kind === 'food' || c.kind === 'seaweed') occupied.add(key(c.x, c.y));
       else if (c.kind === 'scene' && !c.chat) { const s = this.data.scenes[c.entity]; if (s) occupied.add(key(s.x + c.x, s.y + c.y)); }
     }
     const result = buildChatFloor(this.data.chatSources, { ...CONFIG, floorAt: x => this.floorAt(x) }, occupied, hash);
@@ -515,7 +515,7 @@ export class World {
     if (!Object.keys(this.data.scenes).length) return { waiting: 0, fishWaiting: fishRepair.waiting, fishMoved: fishRepair.moved };
     const occupied = new Set(this.fishMap().keys());
     for (const r of Object.values(this.data.rocks || {})) occupied.add(key(r.x, r.y));
-    for (const c of Object.values(this.data.chars)) if (c.kind === 'food') occupied.add(key(c.x, c.y));
+    for (const c of Object.values(this.data.chars)) if (c.kind === 'food' || c.kind === 'seaweed') occupied.add(key(c.x, c.y));
     const scenes = new Map(); for (const c of Object.values(this.data.chars)) if (c.kind === 'scene') { if (!scenes.has(c.entity)) scenes.set(c.entity, []); scenes.get(c.entity).push(c); }
     let waiting = 0;
     for (const s of Object.values(this.data.scenes).sort((a, b) => a.id.localeCompare(b.id))) {

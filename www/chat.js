@@ -1,7 +1,10 @@
+import { graphemeSegments } from './graphemes.js';
+import { onlyFormatOrMarks } from './chat-marks.js';
+
 export const CHAT_FLOOR = 'chat-floor';
-const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'grapheme' });
 export function chatGlyphs(text) {
-  return [...segmenter.segment(text)].map(({ segment: ch }, index) => ({ ch, index })).filter(({ ch }) => !/^\s+$/u.test(ch) && !/[\p{Cc}\p{Cs}]/u.test(ch) && !/^[\p{Cf}\p{Mn}\p{Me}]+$/u.test(ch));
+  return [...graphemeSegments(text)].map(({ segment: ch }, index) => ({ ch, index })).filter(({ ch }) =>
+    !/^\s+$/u.test(ch) && !/[\p{Cc}\p{Cs}]/u.test(ch) && !onlyFormatOrMarks.test(ch));
 }
 export function validChatMessage(message) {
   const body = message?.body;

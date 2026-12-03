@@ -38,6 +38,17 @@ export class DailyDistance {
 }
 export const travelRow = row => row instanceof DailyDistance ? row.row() : row;
 
+export function defineTravelRows(world, trips) {
+  let table;
+  Object.defineProperty(world, 'travel', { enumerable: true, configurable: true, get: () => {
+    if (!table) {
+      table = {};
+      for (const id of Object.keys(trips)) table[id] = travelRow(trips[id]);
+    }
+    return table;
+  } });
+}
+
 // Ordinals are immutable for this confirmed roster. Copying a dense reference
 // array preserves old baselines while sparse travel updates touch only movers.
 class ConfirmedTravel {
@@ -209,6 +220,23 @@ export class FishPoseFrame {
   }
 }
 
+// Consecutive full-roster frames contain absolute pose columns. Compare the
+// latest columns with the earliest acknowledged poses, retaining the latest
+// token so that the next ordinary publication can still reference this one.
+export function coalesceStepFields(firstWorld, lastWorld) {
+  const first = committedStepFields.get(firstWorld), last = committedStepFields.get(lastWorld);
+  if (!first || !last) return;
+  // Bonds advance only once per second. An unchanged half-step can carry
+  // that same interval; the encoder still verifies its exact prior frame.
+  const fields = { bondFrame: last.bondFrame, bonds: last.bonds ?? (first.bondFrame === last.bondFrame ? first.bonds : undefined) };
+  if (!first.poses || !last.poses || first.poses.token !== last.previousFishes || first.poses.exceptions) return fields;
+  const current = last.poses;
+  const poses = new FishPoseFrame(null, current.roster, current.indices, current.columns, current.tick, current.exceptions);
+  poses.prior = first.poses.prior;
+  poses.token = current.token;
+  return { ...fields, poses, previousFishes: first.previousFishes, trips: { ...first.trips, ...last.trips } };
+}
+
 export function replicaRowBase(id, world, frames = false, previous) {
   const source = frames && committedStepFields.get(world), poses = source?.poses, trips = source?.trips, bonds = source?.bondFrame;
   const tables = fields.map(([field, table], i) => {
@@ -291,8 +319,8 @@ export function encodeReplicaRowDelta(body, base, frames = false, poseBytes = fa
   const poses = step?.poses;
   let bondRows;
   if (source?.bondFrame && source.bondFrame === base.tables[3]) bondRows = true;
-  else if (step?.bonds && step.bonds.prior === base.tables[3]) {
-    const { keys, intervals: { before, length, kept, added } } = step.bonds.changes;
+  else if (source?.bonds && source.bonds.prior === base.tables[3]) {
+    const { keys, intervals: { before, length, kept, added } } = source.bonds.changes;
     bondRows = { before, length, kept: Array.from(kept), added: Array.from(added), keys };
   }
   let fishIndices = poses?.indices;
