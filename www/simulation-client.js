@@ -7,21 +7,44 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 
 // The stored sea supplies the phase of the simulation clock. An independent
 // half-second interval can fire just before a step is due, then skip a whole turn.
-export function startSimulationClock(readTick, update) {
+export function startSimulationClock(readTick, update, { requestFrame } = {}) {
+  let frameWake;
+  function observeFrame(wake) {
+    const pending = frameWake;
+    frameWake = wake;
+    if (!pending) requestFrame(() => {
+      const run = frameWake;
+      frameWake = undefined;
+      run();
+    });
+  }
   function schedule(now) {
     const phase = (now - readTick()) % CONFIG.step;
     const delay = phase < 0 ? -phase : CONFIG.step - phase;
     const due = now + delay;
+    let triggered = false;
     function wake() {
+      if (triggered) return;
       const at = Date.now(), remaining = due - at;
       if (remaining > 0 && remaining <= CONFIG.step) {
         setTimeout(wake, remaining);
         return;
       }
+      triggered = true;
       schedule(at);
       update();
     }
     setTimeout(wake, delay);
+    if (requestFrame) {
+      // A foreground display pulse can arrive before a delayed timer. Keep the
+      // clock's deadline and use the timer when a hidden page has no pulses.
+      function onFrame() {
+        if (triggered) return;
+        if (Date.now() >= due) wake();
+        else observeFrame(onFrame);
+      }
+      setTimeout(() => { if (!triggered) observeFrame(onFrame); }, Math.max(0, delay - Math.ceil(1000 / 60)));
+    }
   }
   schedule(Date.now());
 }

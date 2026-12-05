@@ -2,12 +2,12 @@ import { BodyMembership } from './body-membership.js';
 import { BodyLayout } from './motion-hull.js';
 import { contactRoster } from './breeding.js';
 import { indexContactBodies } from './breeding-contacts.js';
-import { indexSchoolBodies } from './life.js';
+import { LIFE, indexSchoolBodies } from './life.js';
 import { World, CONFIG, indexEcologyCharacters } from './engine.js';
 import { shanghaiDay } from './fish-status.js';
 import { characterPositionFields, worldTables } from './simulation-changes.js';
 import { encodeFields, motionFields } from './simulation-delta.js';
-import { advanceBond } from './bond-interval.js';
+import { advanceBond, bondSecondsAt } from './bond-interval.js';
 import { renderEdits } from './render-view.js';
 import { digestJsonText, jsonDigest } from './step-digest.js';
 import { FishStepProof } from './fish-step-proof.js';
@@ -583,6 +583,13 @@ function trackWorld() {
     illnessSchedule,
     witherSchedule,
     readBonds: () => materializeBonds(raw(source.life.bonds)),
+    *familiarBondKeys() {
+      const table = raw(source.life.bonds), at = bondTimes.get(table);
+      for (const key in table) {
+        const row = raw(table[key]);
+        if (row && (at == null ? row.seconds : bondSecondsAt(row, at)) >= LIFE.familiar) yield key;
+      }
+    },
     readStories: () => raw(source.life.stories),
     activeBondSpans: at => publishedBonds?.at === at && publishedBonds.table === raw(source.life.bonds) ? publishedBonds : null,
     writeActiveBonds(table, keys, at, intervals) {
@@ -789,6 +796,7 @@ export class WorkerSimulation {
       this.world.data = this.tracker.attach(this.world.data);
       this.world.charValues = this.tracker.charValues;
       this.world.readBonds = this.tracker.readBonds;
+      this.world.familiarBondKeys = this.tracker.familiarBondKeys;
       this.world.readStories = this.tracker.readStories;
       this.world.activeBondSpans = this.tracker.activeBondSpans;
       this.world.writeActiveBonds = this.tracker.writeActiveBonds;

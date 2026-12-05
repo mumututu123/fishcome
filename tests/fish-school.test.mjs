@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schoolMembership } from '../www/fish-school.js';
+import { fishNeighbors, placeSchoolCenter, schoolBuckets } from '../www/life-neighbors.js';
 
 test('单鱼查询与全海依次组队一致，保留单向可见、繁殖占用、后来招募和不同查询顺序', () => {
   for (const count of [48, 640]) {
@@ -21,5 +22,56 @@ test('单鱼查询与全海依次组队一致，保留单向可见、繁殖占�
     }
     const member = schoolMembership(points, p => possible[p.slot], p => next[p.slot], eligible, p => p.id, () => full);
     for (const p of [...points].reverse()) assert.equal(member(p), full.get(p.id));
+  }
+});
+
+test('组队可复用同一个结果缓冲，最多选出四条可见且空闲的鱼', () => {
+  for (const fraction of [0, 0.125]) {
+    const ordered = [0, 999, 1, 998, 2, 3, 4, 5, 6].map((x, slot) => ({ slot, x: x + fraction, y: 20 }));
+    const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])) };
+    const buckets = schoolBuckets(geometry);
+    for (const p of ordered) placeSchoolCenter(buckets, p);
+    const neighbors = fishNeighbors(geometry, (_, q) => q.slot !== 1);
+    const free = new Uint8Array(ordered.length).fill(1), result = [];
+    free[3] = 0;
+    assert.equal(neighbors.sorted(ordered[0], true, free, result), result);
+    assert.deepEqual(result.map(p => p.slot), [2, 4, 5, 6]);
+    free.fill(0);
+    assert.equal(neighbors.sorted(ordered[0], true, free, result), result);
+    assert.deepEqual(result, []);
+    assert.equal(neighbors.sorted(ordered[0], true).length, 7);
+  }
+});
+
+test('半格队形选出四条近鱼后跳过无法入选的远桶', () => {
+  let farReads = 0;
+  const ordered = [2.5, 1.5, 3.5, 2, 3, 11].map((x, slot) => ({
+    slot, y: 22.5,
+    get x() { if (slot === 5) farReads++; return x; }
+  }));
+  const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])) };
+  const buckets = schoolBuckets(geometry);
+  for (const p of ordered) placeSchoolCenter(buckets, p);
+  farReads = 0;
+  const result = fishNeighbors(geometry).sorted(ordered[0], false, new Uint8Array(ordered.length).fill(1));
+  assert.deepEqual(result.map(p => p.slot), [3, 4, 1, 2]);
+  assert.equal(farReads, 0, '远桶里的鱼无法挤掉已经入选的四条近鱼');
+});
+
+test('跨接缝、等距和单向遮挡时，分圈选鱼与完整排序相同', () => {
+  const ordered = Array.from({ length: 113 }, (_, slot) => ({ slot,
+    x: (1000 + slot * 17 % 81 / 2 - 20) % 1000,
+    y: slot * 19 % 81 / 2
+  }));
+  const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])) };
+  const buckets = schoolBuckets(geometry);
+  for (const p of ordered) placeSchoolCenter(buckets, p);
+  const neighbors = fishNeighbors(geometry, (p, q) => (p.slot + q.slot * 2) % 5 !== 0);
+  for (const remaining of [3, 9, 17]) {
+    const free = Uint8Array.from(ordered, q => q.slot % remaining === 0);
+    for (const p of ordered) {
+      const expected = neighbors.sorted(p, true).filter(q => free[q.slot]).slice(0, 4);
+      assert.deepEqual(neighbors.sorted(p, true, free), expected, p.slot);
+    }
   }
 });

@@ -79,6 +79,48 @@ test('半秒时钟对齐存档步，提前醒来只等剩余时间，迟醒也�
   assert.equal(requested.at(-1), 500);
 });
 
+test('前台显示时钟可唤醒已到期的结算，晚到的计时器不会重复启动同一步', t => {
+  let now = 1000, frame;
+  const timers = [], updates = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), { requestFrame: run => { frame = run; } });
+  const arm = timers.find(timer => timer.at < 1500);
+  assert(arm, '结算前应有一次机会订阅显示时钟');
+  now = arm.at;
+  arm.run();
+  now = 1499;
+  frame();
+  assert.deepEqual(updates, []);
+  now = 1501;
+  frame();
+  now = 1520;
+  timers.find(timer => timer.at === 1500).run();
+  assert.deepEqual(updates, [1501]);
+  now = 2000;
+  timers.find(timer => timer.at === 2000).run();
+  assert.deepEqual(updates, [1501, 2000], '没有显示回调时仍由计时器推进');
+});
+
+test('页面长时间停发显示脉冲时，计时器继续结算且只保留一个待处理脉冲', t => {
+  let now = 1000, tick = now;
+  const timers = [], frames = [], steps = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => tick, () => steps.push(tick += CONFIG.step), { requestFrame: run => frames.push(run) });
+  while (true) {
+    timers.sort((a, b) => a.at - b.at);
+    const timer = timers.shift();
+    if (timer.at > 3000) break;
+    now = timer.at;
+    timer.run();
+  }
+  assert.deepEqual(steps, [1500, 2000, 2500, 3000]);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(steps.length, 4);
+});
+
 test('连续八步的在途投喂按提交顺序入海，每步只计算一次', async () => {
   const world = new World(start, root, { populate: false, ambient: false });
   const worker = new WorkerSimulation(), operations = [];
@@ -1017,6 +1059,8 @@ test('长时间相处仍逐秒保留旧存档的小数舍入和熟鱼故事，�
     if (i === 1) { oldTable = worker.world.data.life.bonds; oldRow = oldTable['a|c']; }
     if (i === 3) { oldRow.seconds = 999; oldTable['b|c'].seconds = 888; }
     assert.deepEqual(replica.life, world.data.life);
+    assert.deepEqual([...worker.world.familiarBondKeys()], Object.keys(world.data.life.bonds)
+      .filter(key => world.data.life.bonds[key].seconds >= LIFE.familiar));
     assert.deepEqual(worker.world.data.life.bonds[key], world.data.life.bonds[key]);
   }
   assert.equal(replica.life.stories['friend:a:b'].at, start + 45000);

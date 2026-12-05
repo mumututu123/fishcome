@@ -70,11 +70,49 @@ export function fishNeighbors(geometry, canSeeLine) {
     return sources.sort((a, b) => a - b);
   }
   const compare = (a, b) => distances[a] - distances[b] || ranks.get(ordered[a]) - ranks.get(ordered[b]);
-  function sorted(p, obstacle, available) {
+  function scanSchoolBin(p, obstacle, available, bx, by, visible) {
+    const col = bx < 0 ? bx + columns : bx >= columns ? bx - columns : bx;
+    const bin = rows[by]?.[col];
+    if (!bin) return visible;
+    const x = bx < 0 ? p.x + WORLD_WIDTH : bx >= columns ? p.x - WORLD_WIDTH : p.x;
+    for (const q of bin) {
+      if (q === p || !available[q.slot]) continue;
+      const distance = Math.max(Math.abs(x - q.x), Math.abs(p.y - q.y));
+      const rank = distance * 2 * stride + q.slot;
+      if (distance > 12 || visible === 4 && rank >= hits[3] || obstacle && !canSeeLine(p, q)) continue;
+      const last = Math.min(visible, 3);
+      let i = last;
+      while (i > 0 && hits[i - 1] > rank) { hits[i] = hits[i - 1]; i--; }
+      hits[i] = rank;
+      visible = last + 1;
+    }
+    return visible;
+  }
+  function schoolPartners(p, obstacle, available, out) {
+    const col = Math.floor(p.x / size), row = Math.floor(p.y / size);
+    const x = p.x - col * size, y = p.y - row * size;
+    const edge = Math.min(x, size - x, y, size - y);
+    let visible = scanSchoolBin(p, obstacle, available, col, row, 0);
+    // Visit the center, then one border of bins at a time. Every later bin is
+    // at least this far away. At equal distance its fish can still win by ID.
+    for (let ring = 1; (ring - 1) * size + edge <= 12; ring++) {
+      if (visible === 4 && Math.floor(hits[3] / stride) / 2 < (ring - 1) * size + edge) break;
+      for (let bx = col - ring; bx <= col + ring; bx++) {
+        visible = scanSchoolBin(p, obstacle, available, bx, row - ring, visible);
+        visible = scanSchoolBin(p, obstacle, available, bx, row + ring, visible);
+      }
+      for (let by = row - ring + 1; by < row + ring; by++) {
+        visible = scanSchoolBin(p, obstacle, available, col - ring, by, visible);
+        visible = scanSchoolBin(p, obstacle, available, col + ring, by, visible);
+      }
+    }
+    out.length = visible;
+    for (let i = 0; i < visible; i++) out[i] = ordered[hits[i] & (stride - 1)];
+    return out;
+  }
+  function sorted(p, obstacle, available, out = []) {
+    if (numericOrder && available) return schoolPartners(p, obstacle, available, out);
     const bins = collect(p, 12);
-    // School formation takes just four neighbors. The packed rank is unique,
-    // so a farther candidate cannot displace a confirmed visible companion.
-    const topFour = numericOrder && available;
     let visible = 0;
     for (const bin of bins) for (const q of bin) {
       const j = q.slot;
@@ -82,24 +120,17 @@ export function fishNeighbors(geometry, canSeeLine) {
       const distance = Math.max(horizontalDistance(p.x, q.x), Math.abs(q.y - p.y));
       if (distance > 12) continue;
       const rank = distance * 2 * stride + j;
-      if (topFour && visible === 4 && rank >= hits[3]) continue;
       if (obstacle && !canSeeLine(p, q)) continue;
-      if (topFour) {
-        const last = Math.min(visible, 3);
-        let i = last;
-        while (i > 0 && hits[i - 1] > rank) { hits[i] = hits[i - 1]; i--; }
-        hits[i] = rank;
-        visible = last + 1;
-      } else if (numericOrder) hits[visible++] = rank;
+      if (numericOrder) hits[visible++] = rank;
       else { hits[visible++] = j; distances[j] = distance; }
     }
-    const keys = hits.subarray(0, visible), out = new Array(available ? Math.min(4, visible) : visible);
+    out.length = available ? Math.min(4, visible) : visible;
     if (numericOrder) {
-      if (!topFour) keys.sort();
-      for (let i = 0; i < out.length; i++) out[i] = ordered[keys[i] & (stride - 1)];
+      if (visible > 1) hits.subarray(0, visible).sort();
+      for (let i = 0; i < out.length; i++) out[i] = ordered[hits[i] & (stride - 1)];
     } else {
-      keys.sort(compare);
-      for (let i = 0; i < out.length; i++) out[i] = ordered[keys[i]];
+      if (visible > 1) hits.subarray(0, visible).sort(compare);
+      for (let i = 0; i < out.length; i++) out[i] = ordered[hits[i]];
     }
     return out;
   }

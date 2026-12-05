@@ -1,11 +1,15 @@
 export const bondLimit = 4096;
 
+export function bondSecondsAt(row, at) {
+  return row.at === at ? row.seconds : Math.min(3600, row.seconds + (at - row.at) / 1000);
+}
+
 // A row records the start of uninterrupted one-second observations. Only the
 // canonical writer can extend it. Pauses, time jumps and edits close the span.
 export function advanceBond(row, at) {
   if (row.at === at) return row;
   const seconds = (at - row.at) / 1000;
-  return { a: row.a, b: row.b, seconds: Math.min(3600, row.seconds + seconds),
+  return { a: row.a, b: row.b, seconds: bondSecondsAt(row, at),
     at, lastNear: at, run: Math.min(120, row.run + seconds) };
 }
 

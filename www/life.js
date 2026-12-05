@@ -272,9 +272,10 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     const school = new Map();
     if (now % 60000 >= 18000) return school;
     const available = Uint8Array.from(ordered, p => !world.breedingState(p.id));
+    const companions = [], { sorted } = neighborhood();
     for (const p of ordered) {
       if (!available[p.slot]) continue;
-      const companions = neighborhood().sorted(p, nearObstacle[p.slot], available);
+      sorted(p, nearObstacle[p.slot], available, companions);
       if (companions.length < 2) continue;
       const motion = leaderMotion(p);
       school.set(p.id, motion); available[p.slot] = 0;
@@ -292,6 +293,21 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     membership ??= schoolMembership(ordered, q => neighborhood().schoolSources(q, nearObstacle),
       q => neighbors.get(q.id), q => !world.breedingState(q.id), leaderMotion, () => school ??= makeSchool());
     return membership(p);
+  }
+  let familiarFish;
+  function knowsFish(id) {
+    if (!familiarFish) {
+      familiarFish = new Set();
+      const bonds = world.data.life.bonds;
+      const keys = world.familiarBondKeys?.() ?? Object.keys(bonds).filter(key => bonds[key]?.seconds >= LIFE.familiar);
+      // Movement looks up the actual dictionary key. Include each split so
+      // old IDs containing a pipe still reach the exact check in idleMotion.
+      for (const key of keys) for (let i = key.indexOf('|'); i >= 0; i = key.indexOf('|', i + 1)) {
+        familiarFish.add(key.slice(0, i));
+        familiarFish.add(key.slice(i + 1));
+      }
+    }
+    return familiarFish.has(id);
   }
   const memories = new Map();
   for (const [id, home] of Object.entries(world.data.life?.haunts || {})) {
@@ -348,7 +364,8 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return name;
   }
-  return { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor, get school() { return school ??= makeSchool(); },
+  return { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
+    knowsFish: sharedLayout && knowsFish, get school() { return school ??= makeSchool(); },
     weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
 }
 export function updateLife(world, now, context) {
@@ -477,10 +494,16 @@ export function swimPattern(fish, now) {
   }
   return pattern;
 }
-export function idleMotion(world, fish, now, context, center) {
+function writeDirection(direction, dx, dy) {
+  if (!direction) return { dx, dy };
+  direction.dx = dx;
+  direction.dy = dy;
+  return direction;
+}
+export function idleMotion(world, fish, now, context, center, direction) {
   if (now - fish.lastFed >= 86400000) {
     const { dx, dy } = swimPattern(fish, now);
-    return { dx, dy };
+    return writeDirection(direction, dx, dy);
   }
   const life = state(world, now);
   const breeding = world.breedingState(fish.id);
@@ -488,22 +511,25 @@ export function idleMotion(world, fish, now, context, center) {
   const body = context.points.get(fish.id), point = body || center;
   // Leave water between bodies before following friends or a school. Center
   // distance alone makes larger fish keep trying to swim into each other.
-  const gap = q => Math.max(Math.abs(deltaX(q.x, point.x)) - (point.halfWidth || 0) - (q.halfWidth || 0), Math.abs(q.y - point.y) - (point.halfHeight || 0) - (q.halfHeight || 0));
   const crowded = !breeding && context.crowdedNeighbor(body);
-  if (crowded) return { dx: Math.sign(deltaX(point.x, crowded.x)), dy: Math.sign(point.y - crowded.y) };
+  if (crowded) return writeDirection(direction, Math.sign(deltaX(point.x, crowded.x)), Math.sign(point.y - crowded.y));
   const school = body && (context.schoolFor ? context.schoolFor(body) : context.school.get(fish.id)); if (school) return school;
   let neighbors;
-  if (now % 180000 < 45000) for (const q of neighbors = context.neighbors.get(fish.id) || []) {
+  if (now % 180000 < 45000 && (!context.knowsFish || context.knowsFish(fish.id))) for (const q of neighbors = context.neighbors.get(fish.id) || []) {
     const pair = fish.id < q.id ? fish.id + '|' + q.id : q.id + '|' + fish.id;
     if (!(life.bonds[pair]?.seconds >= LIFE.familiar)) continue;
     const motion = hash(`companion:${pair}:${Math.floor(now / 12000)}`);
-    return { dx: motion % 2 ? 1 : -1, dy: [0, 0, -1, 1][Math.floor(motion / 2) % 4] };
+    return writeDirection(direction, motion % 2 ? 1 : -1, [0, 0, -1, 1][Math.floor(motion / 2) % 4]);
   }
   const pattern = swimPattern(fish, now), { trait, phase } = pattern, spot = context.scenes.get(fish.id);
   let { dx, dy } = pattern;
   if ((trait === 'quiet' || trait === 'social') && phase % 3 !== 0) neighbors ??= context.neighbors.get(fish.id) || [];
   if (trait === 'quiet') { if (phase % 3 !== 0 && neighbors.length) { dx = -Math.sign(deltaX(neighbors[0].x, point.x)); dy = -Math.sign(neighbors[0].y - point.y); } else if (phase % 3 === 0) dx = dy = 0; }
-  if (trait === 'social' && phase % 3 !== 0 && neighbors.length && gap(neighbors[0]) > 4) { dx = Math.sign(deltaX(neighbors[0].x, point.x)); dy = Math.sign(neighbors[0].y - point.y); }
+  if (trait === 'social' && phase % 3 !== 0 && neighbors.length) {
+    const q = neighbors[0], x = deltaX(q.x, point.x), y = q.y - point.y;
+    const gap = Math.max(Math.abs(x) - (point.halfWidth || 0) - (q.halfWidth || 0), Math.abs(y) - (point.halfHeight || 0) - (q.halfHeight || 0));
+    if (gap > 4) { dx = Math.sign(x); dy = Math.sign(y); }
+  }
   if (trait === 'deep' && phase % 3 !== 0) dy = Math.sign(world.floorAt(point.x) - 10 - point.y);
   if (trait === 'curious' && spot && phase % 3 !== 0) { const near = distance(point, spot) <= 5; dx = near ? [1, 0, -1, 0][phase % 4] : Math.sign(deltaX(spot.x, point.x)); dy = near ? [0, 1, 0, -1][phase % 4] : Math.sign(spot.y - point.y); }
   const place = life.places[fish.id];
@@ -513,7 +539,7 @@ export function idleMotion(world, fish, now, context, center) {
   if (home?.displaced !== undefined && !home.visited && phase % 8 < 2) { dx = Math.sign(deltaX(home.x, point.x)); dy = Math.sign(home.y - point.y); }
   if (context.weather.type === 'current' && phase % 3 === 0) dx = context.weather.direction;
   if (context.weather.type === 'light' && phase % 3 === 0) dy = Math.sign(lightDepth(context.weather) - point.y);
-  return { dx, dy };
+  return writeDirection(direction, dx, dy);
 }
 export function spawnPlankton(world, now) {
   const life = state(world, now), weather = weatherAt(world.data, now);

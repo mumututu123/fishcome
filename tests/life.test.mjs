@@ -138,6 +138,44 @@ test('避让时隔着环形边界的鱼与同侧鱼相距相同，按标识选�
   const blocked = lifeContext(w, t, w.sceneryMap(), groups);
   assert.equal(blocked.crowdedNeighbor(blocked.points.get('center')).id, 'second');
 });
+test('游动可复用方向结果，避让和饥饿漂游仍与独立调用一致', () => {
+  const w = world(), groups = new Map();
+  for (const [id, x] of [['right', 1], ['left', 999]]) {
+    w.data.fishes[id] = { id, x, y: 20, facing: 1, lastFed: t, created: t };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const ctx = lifeContext(w, t, new Map(), groups), reused = {};
+  for (const fish of Object.values(w.data.fishes)) {
+    const expected = idleMotion(w, fish, t, ctx);
+    assert.equal(idleMotion(w, fish, t, ctx, undefined, reused), reused);
+    assert.deepEqual(reused, expected);
+    assert.notEqual(idleMotion(w, fish, t, ctx), expected);
+  }
+  const hungry = { ...w.data.fishes.left, lastFed: t - 86400000 };
+  const expected = idleMotion(w, hungry, t);
+  assert.equal(idleMotion(w, hungry, t, undefined, undefined, reused), reused);
+  assert.deepEqual(reused, expected);
+});
+test('无熟鱼可跟随时跳过近邻排序，达到相处阈值的一步仍按距离选择', () => {
+  const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 30000;
+  const id = Array.from({ length: 30 }, (_, i) => 'fish-' + i).find(id => personality(id) === 'deep');
+  for (const [key, x] of [[id, 1], ['friend', 993]]) {
+    w.data.fishes[key] = { id: key, x, y: 20, facing: 1, lastFed: at, created: at };
+    groups.set(key, [cell(0, 0)]);
+  }
+  const fish = w.data.fishes[id], layout = w.bodyLayout(groups), scenery = new Map();
+  const [a, b] = [id, 'friend'].sort(), key = a + '|' + b;
+  w.data.life.bonds[key] = { a, b, seconds: LIFE.familiar - 1, at, lastNear: at, run: 1 };
+  for (const seconds of [LIFE.familiar - 1, LIFE.familiar]) {
+    w.data.life.bonds[key].seconds = seconds;
+    const expected = idleMotion(w, fish, at, lifeContext(w, at, scenery, groups));
+    const working = lifeContext(w, at, scenery, groups, layout), get = working.neighbors.get;
+    let searches = 0;
+    working.neighbors.get = function (id) { searches++; return get.call(this, id); };
+    assert.deepEqual(idleMotion(w, fish, at, working), expected);
+    assert.equal(searches, seconds >= LIFE.familiar ? 1 : 0);
+  }
+});
 test('自然步移动和重建鱼群分区后，已打开的观察仍保留原来的鱼位与邻居', () => {
   const w = world(), groups = new Map();
   for (const [id, x] of [['center', 1], ['near', 999], ['far', 90]]) {
