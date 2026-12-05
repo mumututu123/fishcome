@@ -15,6 +15,22 @@ test('默认海景和跟随镜头显示刚结算的鱼位，指定帧率能看�
   assert.equal(painter.fishPose(world, 'a', 720).x, 10.5);
 });
 
+test('补发同一步的重叠鱼修复后立即显示修正坐标，其余鱼继续原来的游动', () => {
+  const world = { data: { fishes: {
+    moved: { id: 'moved', x: 11, y: 12, facing: 1 },
+    swimming: { id: 'swimming', x: 21, y: 12, facing: 1 }
+  } } };
+  const painter = Object.assign(Object.create(Renderer.prototype), { cachedWorld: world, frameRate: 30 });
+  const directions = [];
+  directions[5] = ['moved', 'swimming'];
+  painter.presentSwims(world, directions, 470);
+  assert.equal(painter.fishPose(world, 'moved', 720).x, 10.5);
+  const repaired = world.data.fishes.moved = { ...world.data.fishes.moved, x: 8, y: 10 };
+  painter.worldChanged(world, { values: {}, tables: { fishes: { set: [['moved', repaired]], remove: [] } } });
+  assert.deepEqual(painter.fishPose(world, 'moved', 720), repaired);
+  assert.equal(painter.fishPose(world, 'swimming', 720).x, 20.5);
+});
+
 test('静止时仅结算唤醒默认海景，低帧率下镜头变化仍合并到最近一次刷新', () => {
   let pending = null;
   const drawn = [];
