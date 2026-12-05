@@ -1,4 +1,4 @@
-import { World } from './engine.js';
+import { CONFIG, World } from './engine.js';
 import { Renderer, observationCamera } from './renderer.js';
 import { applyResult } from './simulation-client.js';
 import { expandSimulationPatch } from './simulation-delta.js';
@@ -6,7 +6,7 @@ import { RenderInbox } from './render-inbox.js';
 import { SeaFrames } from './frame-rate.js';
 
 let world, painter, generation, roster = [];
-const frames = new SeaFrames(paint, { readTick: () => world?.data.tick });
+const frames = new SeaFrames(paint, { readTick: () => world?.data.tick, step: CONFIG.step });
 const paintedKeys = ['paintedCells', 'paintedFish', 'paintedFishOwners', 'paintedCoordinates'];
 const preparedFrames = Array.from({ length: 4 }, () => ({}));
 let slot = 0;
@@ -18,7 +18,9 @@ const inbox = new RenderInbox(({ changes, swims, roster: nextRoster, startedAt }
     painter.worldChanged(world, patch, undefined, startedAt - performance.timeOrigin);
   }
   if (swims) painter.presentSwims(world, swims, startedAt - performance.timeOrigin);
-  frames.committed();
+  // Coalesce the inbox's accepted updates, then submit the new canvas content
+  // without waiting for the next animation callback.
+  if (frames.committed()) queueMicrotask(frames.presentCommitted);
 }, changes => expandSimulationPatch(world.data, changes, roster, true));
 
 function paint(now, snap) {

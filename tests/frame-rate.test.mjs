@@ -72,6 +72,96 @@ test('指定30帧在不同刷新率下累计准确，长暂停后只绘制当前
   }
 });
 
+test('新结算刚错过30帧档的一次绘制时，可以提前使用下一帧且不增加帧数', () => {
+  let next, tick = 0;
+  const drawn = [];
+  const frames = new SeaFrames(now => drawn.push({ tick, now }), {
+    step: 500,
+    readTick: () => tick,
+    request: callback => { next = callback; return 1; }
+  });
+  frames.setRate(30);
+  for (let frame = 0; frame < 1600; frame++) {
+    const now = frame * 6.25;
+    if (frame % 80 === 17) {
+      tick += 500;
+      frames.committed();
+      frames.committed();
+      next(now);
+      assert.deepEqual(drawn.at(-1), { tick, now }, '新鱼位应在接下来的浏览器刷新机会就开始呈现');
+    } else next(now);
+  }
+  assert.equal(drawn.length, 300, '提前绘制应使用同一个个人帧率时点');
+  const longestGap = Math.max(...drawn.slice(1).map((frame, i) => frame.now - drawn[i].now));
+  assert(longestGap <= 1000 / 30 + 20, '提前的新鱼位不能让后续画面明显停住');
+});
+
+test('连续快到的多个结算步不会透支之后的个人帧率时点', () => {
+  let next, tick = 0;
+  const drawn = [];
+  const frames = new SeaFrames(now => drawn.push(now), {
+    step: 500,
+    readTick: () => tick,
+    request: callback => { next = callback; return 1; }
+  });
+  frames.setRate(30);
+  for (let frame = 0; frame < 320; frame++) {
+    if (frame > 0 && frame < 80) {
+      tick += 500;
+      frames.committed();
+    }
+    next(frame * 6.25);
+  }
+  assert.equal(drawn.length, 60);
+  assert(drawn.filter(now => now < 500).length <= 16);
+  assert(drawn.filter(now => now >= 500).length >= 44);
+});
+
+test('较慢的个人帧率继续按自己的时点读取最新结算', () => {
+  let next, tick = 0;
+  const drawn = [];
+  const frames = new SeaFrames(now => drawn.push({ tick, now }), {
+    step: 500,
+    readTick: () => tick,
+    request: callback => { next = callback; return 1; }
+  });
+  frames.setRate(1);
+  next(0);
+  tick = 500;
+  frames.committed();
+  next(510);
+  tick = 1000;
+  frames.committed();
+  next(1010);
+  assert.deepEqual(drawn, [{ tick: 0, now: 0 }, { tick: 1000, now: 1010 }]);
+});
+
+test('确认的鱼位可在同一绘制任务中提交，原本排队的刷新不重复绘制', () => {
+  for (const rate of [null, 30]) {
+    let pending, tick = 0;
+    const drawn = [];
+    const frames = new SeaFrames(now => drawn.push({ tick, now }), {
+      step: 500,
+      readTick: () => tick,
+      request: callback => { assert.equal(pending, undefined); pending = callback; return 1; }
+    });
+    const refresh = now => { const callback = pending; pending = undefined; callback?.(now); };
+    frames.setRate(rate);
+    frames.refresh();
+    refresh(0);
+    tick = 500;
+    frames.committed();
+    tick = 1000;
+    frames.committed();
+    frames.presentCommitted(20);
+    assert.deepEqual(drawn.at(-1), { tick: 1000, now: 20 });
+    refresh(25);
+    frames.committed();
+    frames.presentCommitted(26);
+    assert.equal(drawn.length, 2);
+  }
+});
+
 test('伙伴时钟和本机不一致时，切回跳过积压步，伙伴暂停或缓慢推进时仍展示最新鱼位', () => {
   let next, tick = 10000;
   const drawn = [];
