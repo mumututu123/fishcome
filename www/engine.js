@@ -469,37 +469,56 @@ export class World {
     }
     // Only remember failures against terrain and fixed obstacles for this repair pass.
     const impossibleShapes = new Set();
+    const findRepairAnchor = (fish, cells) => {
+      const offsets = cells.map(cell => [fish.facing * cell.x, cell.y]);
+      const integerGrid = Number.isSafeInteger(fish.x) && Number.isSafeInteger(fish.y) &&
+        offsets.every(([dx, dy]) => Number.isSafeInteger(dx) && Number.isSafeInteger(dy));
+      if (!integerGrid) {
+        // Old saves may have fractional coordinates. Keep their exact collision checks.
+        return nearestWaterAnchor(fish.x, fish.y, cells, (x, y) =>
+          this.canOccupy({ ...fish, x, y }, cells, blocked, occupants));
+      }
+
+      const footprint = new Set(offsets.map(([dx, dy]) => key(dx, dy)));
+      const shape = [...footprint].sort().join(';');
+      if (footprint.size !== cells.length || impossibleShapes.has(shape)) return;
+
+      const pair = this.data.breeding[fish.id];
+      const fitsWithoutFish = (x, y) => offsets.every(([dx, dy]) =>
+        this.waterAt(x + dx, y + dy) && !blocked.has(key(x + dx, y + dy)));
+      // The search skips the current position, but it still counts when ruling out this shape.
+      let hasRoomWithoutFish = fitsWithoutFish(fish.x, fish.y);
+      const target = nearestWaterAnchor(fish.x, fish.y, cells, (x, y) => {
+        if (!fitsWithoutFish(x, y)) return false;
+        hasRoomWithoutFish = true;
+        return offsets.every(([dx, dy]) => !foreignOwner(occupants.get(key(x + dx, y + dy)), fish.id, pair));
+      });
+      if (!hasRoomWithoutFish) impossibleShapes.add(shape);
+      return target;
+    };
+
     let moved = 0, waiting = 0;
     for (const unit of motionUnits(this, groups)) {
       const { fish, cells, members } = unit;
-      const overlaps = cells.some(cell => { const p = cellPosition(fish, cell); return !this.waterAt(p.x, p.y) || rocks.has(key(p.x, p.y)) || [...(occupants.get(key(p.x, p.y)) || [])].some(id => processed.has(id)); });
+      const overlaps = cells.some(cell => {
+        const { x, y } = cellPosition(fish, cell);
+        return !this.waterAt(x, y) || rocks.has(key(x, y)) ||
+          [...(occupants.get(key(x, y)) || [])].some(id => processed.has(id));
+      });
       if (overlaps) {
-        const offsets = cells.map(cell => [fish.facing * cell.x, cell.y]);
-        const integerGrid = Number.isSafeInteger(fish.x) && Number.isSafeInteger(fish.y) &&
-          offsets.every(([dx, dy]) => Number.isSafeInteger(dx) && Number.isSafeInteger(dy));
-        const footprint = integerGrid && new Set(offsets.map(([dx, dy]) => key(dx, dy)));
-        let target;
-        if (integerGrid) {
-          const shape = [...footprint].sort().join(';');
-          if (footprint.size === cells.length && !impossibleShapes.has(shape)) {
-            const pair = this.data.breeding[fish.id];
-            const staticFits = (x, y) => offsets.every(([dx, dy]) =>
-              this.waterAt(x + dx, y + dy) && !blocked.has(key(x + dx, y + dy)));
-            let hasWater = staticFits(fish.x, fish.y);
-            target = nearestWaterAnchor(fish.x, fish.y, cells, (x, y) => {
-              if (!staticFits(x, y)) return false;
-              hasWater = true;
-              return offsets.every(([dx, dy]) => !foreignOwner(occupants.get(key(x + dx, y + dy)), fish.id, pair));
-            });
-            if (!hasWater) impossibleShapes.add(shape);
-          }
+        const target = findRepairAnchor(fish, cells);
+        if (target) {
+          this.updateFishOccupants(occupants, members, groups, true);
+          [fish.x, fish.y] = target;
+          fish.cx = fish.cy = 0;
+          commitUnit(unit, Math.max(now, ...members.map(member => member.posAt + 1)));
+          for (const member of members) retargetCapture(this.data, member.id, now);
+          this.updateFishOccupants(occupants, members, groups);
+          moved++;
+          this.dirty = true;
         } else {
-          // Old saves may have fractional coordinates. Keep their exact collision checks.
-          target = nearestWaterAnchor(fish.x, fish.y, cells, (x, y) =>
-            this.canOccupy({ ...fish, x, y }, cells, blocked, occupants));
+          waiting++;
         }
-        if (target) { this.updateFishOccupants(occupants, members, groups, true); [fish.x, fish.y] = target; fish.cx = fish.cy = 0; commitUnit(unit, Math.max(now, ...members.map(member => member.posAt + 1))); for (const member of members) retargetCapture(this.data, member.id, now); this.updateFishOccupants(occupants, members, groups); moved++; this.dirty = true; }
-        else waiting++;
       }
       for (const member of members) processed.add(member.id);
     }
