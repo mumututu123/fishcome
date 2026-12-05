@@ -14,7 +14,7 @@ const { recordDraw, frameSummary, startTrace, readPresentations, bothDisplays, s
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   profile: { type: 'string' }, source: { type: 'string' }, seconds: { type: 'string', default: '10' },
   'full-updates': { type: 'string' }, drop: { type: 'boolean' }, 'drop-steps': { type: 'string' }, help: { type: 'boolean' },
-  backup: { type: 'string' }, trace: { type: 'string' }, report: { type: 'string' }, 'refresh-budget': { type: 'boolean' },
+  backup: { type: 'string' }, trace: { type: 'string' }, report: { type: 'string' }, 'refresh-budget': { type: 'boolean' }, 'commit-budget': { type: 'boolean' },
   'archive-rounds': { type: 'string', default: '0' }, 'plain-live': { type: 'string' },
   'forget-live-base': { type: 'boolean' }, 'switch-leader': { type: 'boolean' }, 'rebuild-viewport': { type: 'boolean' },
   'step-boundaries-only': { type: 'boolean' }, 'world-start': { type: 'string' }, 'headless-shell': { type: 'boolean' },
@@ -28,6 +28,7 @@ if (values.help) {
   console.log('--mesh 使用三套独立浏览器身份，加载重叠鱼群并逐步核对鱼位，画面分别使用默认、1 和 30 帧。');
   console.log('--drop --drop-steps=3 连续漏发三步，检查下一次更新能否一起补全。');
   console.log('--backup=本地存档 使用真实存档和归档；--trace=本地跟踪文件 记录第一端呈现，第二端写入同名的 .B 文件；--report=汇总文件 保存验收数据；--refresh-budget 严格检查每次刷新不超过 20 毫秒（需 --trace）。');
+  console.log('--commit-budget 各端从本地结算确认起，逐步检查 20 毫秒内的真实首次呈现（需 --trace）。');
   console.log('--archive-rounds=3 在观测期间连续生成并同步 3 个新归档包（需 --backup）。');
   console.log('--plain-live=A|B|both 模拟不支持紧凑发送的端；--forget-live-base 模拟跟随端遗失上一版本；--switch-leader 在观测后切换协调端。');
   console.log('--rebuild-viewport 用接收端旧的整表画面索引方式对照。');
@@ -68,7 +69,8 @@ assert(positionals.length < 2 && Number.isSafeInteger(count) && count >= 2 && co
 assert(Number.isSafeInteger(seconds) && seconds >= 6 && seconds <= 90);
 assert(expectedFull === undefined || Number.isSafeInteger(expectedFull) && expectedFull >= 0);
 assert(!backup || !positionals.length, '使用真实存档时，鱼数从存档读取');
-assert(!values['refresh-budget'] || values.trace, '严格验收需要记录浏览器呈现');
+const strictBudget = values['refresh-budget'] || values['commit-budget'];
+assert(!strictBudget || values.trace, '严格验收需要记录浏览器呈现');
 assert(!values['trace-cpu'] || values.trace, '采集生态线程调用栈需要指定 --trace');
 assert(Number.isSafeInteger(archiveRounds) && archiveRounds >= 0 && archiveRounds <= seconds / 2 && (!archiveRounds || backup), '归档轮次须为非负整数，每轮至少预留两秒，写新归档需要真实存档');
 assert(!values['plain-live'] || ['A', 'B', 'both'].includes(values['plain-live']), '--plain-live 应为 A、B 或 both');
@@ -359,6 +361,11 @@ save = async (...args) => {
 };
 window.denseCommitted = (target, patch, at) => {
   if (target !== world || !Number.isFinite(patch?.values.tick)) return;
+  if (${Boolean(values.trace)}) {
+    const name = 'tide.commit.' + window.densePage + '.' + patch.values.tick;
+    performance.mark(name);
+    performance.clearMarks(name);
+  }
   const request = testData.stepRequests.at(-1);
   if (request?.tick === patch.values.tick && request.authority === undefined) request.authority = at - request.startAt;
   (amLeader() ? testData.steps : testData.applied).push({ tick: patch.values.tick, at });
@@ -973,7 +980,7 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
     return stop(i ? path.join(dir, name + '.B' + ext) : values.trace);
   }));
   async function captureCheckpoint() {
-    if (!values['refresh-budget'] && !checkRates) return {};
+    if (!strictBudget && !checkRates) return {};
     const states = await Promise.all([a, b].map(page => page.evaluate(() => {
       const { proofs, tick } = denseSurvey(false);
       return { proofs: proofs.length, tick };
@@ -1200,15 +1207,17 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
       }
     }
   }
-  if (values['refresh-budget']) assert(schedule.unpresented.length === 0 && confirmed.missing === 0 && confirmed.over20 === 0 &&
+  if (strictBudget) assert(schedule.unpresented.length === 0 && confirmed.missing === 0 &&
     commonCheckpoint && agreed.length === requests.length && matchedProofs === agreed.length &&
-    stepComplete.n >= 9 && stepComplete.n === stepComplete.requested && stepComplete.over20 === 0 &&
+    stepComplete.n >= 9 && stepComplete.n === stepComplete.requested &&
     requests.slice(1).every((row, i) => row.tick - requests[i].tick === 500) && summaries.every(page => page.draw.over20 === 0 &&
-    cadenceWithinBudget(page, page.selectedFps) &&
-    page.requestToConfirmedFrame.over20 === 0 && page.requestToConfirmedFrame.requestsWithoutObservedFrame === 0),
+    cadenceWithinBudget(page, page.selectedFps) && page.requestToConfirmedFrame.requestsWithoutObservedFrame === 0) &&
+    (!values['refresh-budget'] || confirmed.over20 === 0 && stepComplete.over20 === 0 && summaries.every(page => page.requestToConfirmedFrame.over20 === 0)) &&
+    (!values['commit-budget'] || confirmed.afterCommit.missing === 0 && confirmed.afterCommit.over20 === 0),
     '检查采样报告中的逐步提交、首帧及所选帧率的呈现间隔：' + JSON.stringify({
       unpresented: schedule.unpresented, missingFirstFrame: confirmed.missing, firstFrameOver20: confirmed.over20,
       slowestFirstFrameMs: confirmed.max, commitOver20: stepComplete.over20,
+      afterCommit: confirmed.afterCommit,
       pages: summaries.map(page => ({ rate: page.selectedFps ?? '默认', drawOver20: page.draw.over20,
         cadencePassed: cadenceWithinBudget(page, page.selectedFps), maxPresentationGapMs: page.presented.max,
         maxMotionGapMs: page.visibleMotion.max }))

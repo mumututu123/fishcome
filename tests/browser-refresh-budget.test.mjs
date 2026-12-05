@@ -248,3 +248,21 @@ test('同一步取较迟呈现的一端，任一端缺帧都算缺失', () => {
   assert.equal(result.afterFirstDraw.host.max, 20);
   assert.equal(result.afterFirstDraw.peer.max, 16);
 });
+
+test('两端各从本地结算确认计时，拒绝先画后确认或缺少确认的画面', () => {
+  const requests = [500, 1000, 1500].map(tick => ({ tick, committed: true, traceAt: tick * 1000 }));
+  for (const [node, marks] of [['host', [8, 10, 11]], ['peer', [17, 24]]]) {
+    const events = marks.map((delay, i) => ({ name: `tide.commit.${node}.${requests[i].tick}`,
+      ts: requests[i].traceAt + delay * 1000, args: { data: { callTime: requests[i].traceAt + delay * 1000 } } }));
+    const page = { page: node, node, leader: 'host', frames: [], steps: [] };
+    const trace = readPresentations(events, page, 0, 2000);
+    trace.rows = requests.map(({ tick, traceAt }) => ({ tick, at: tick + 36, traceTs: traceAt + 36000,
+      drawStartTs: traceAt + 23000, drawEndTs: traceAt + 25000, poses: ['鱼', 1, 2] }));
+    frameSummary(page, trace, 0, 2000, [], requests);
+  }
+  const result = bothDisplays(requests);
+  assert.equal(result.max, 36);
+  assert.equal(result.afterCommit.max, 28);
+  assert.equal(result.afterCommit.n, 1);
+  assert.equal(result.afterCommit.missing, 2);
+});

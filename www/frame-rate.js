@@ -1,14 +1,16 @@
 // The browser supplies display opportunities. A committed step wakes the default
 // view; an explicit rate keeps its own phase even when it does not divide the display rate.
 export class SeaFrames {
-  constructor(draw, { readTick, request = callback => requestAnimationFrame(callback) } = {}) {
+  constructor(draw, { readTick, step, request = callback => requestAnimationFrame(callback) } = {}) {
     this.draw = draw;
     this.request = request;
     this.readTick = readTick;
+    this.step = step;
     this.rate = null;
     this.active = true;
     this.pending = null;
     this.deadline = 0;
+    this.lead = 0;
   }
 
   setTab(hidden, resume) {
@@ -27,8 +29,10 @@ export class SeaFrames {
       this.resume = resume && (tick < resume.available || resume.target - tick >= resume.step) ? resume : undefined;
     }
     this.sampleTick = undefined;
+    this.freshStep = false;
     this.snap = !hidden;
     this.deadline = 0;
+    this.lead = 0;
     this.immediate = false;
     this.refresh(false);
   }
@@ -43,11 +47,16 @@ export class SeaFrames {
     if (this.rate === rate) return;
     this.rate = rate;
     this.deadline = 0;
+    this.lead = 0;
+    this.freshStep = false;
     this.refresh();
   }
 
   committed() {
+    const followsSteps = this.rate === null || this.rate * this.step >= 1000;
+    if (followsSteps && !this.resume && this.readTick?.() > this.settledTick) this.freshStep = true;
     if (this.rate === null || this.resume) this.refresh(false);
+    return this.freshStep;
   }
 
   refresh(immediate = true) {
@@ -92,20 +101,32 @@ export class SeaFrames {
     this.pending = null;
     if (this.hidden || !this.active) return;
     if (this.resume && !this.readyAfterReturn(now)) { this.schedule(); return; }
+    this.drawDue(now);
+    if (this.rate !== null) this.schedule();
+  };
+
+  presentCommitted = (now = performance.now()) => {
+    if (this.freshStep && !this.hidden && this.active && !this.resume) this.drawDue(now);
+  };
+
+  drawDue(now) {
+    const interval = this.rate === null ? 0 : 1000 / this.rate;
     // Animation timestamps are rounded by the browser.
-    const due = this.rate !== null && now + 0.1 >= this.deadline;
-    if (this.dirty || due) {
+    const due = interval && now + 0.1 >= this.deadline - this.lead;
+    const early = interval && this.freshStep && this.deadline - now < interval;
+    if (this.dirty || due || early) {
       this.dirty = false;
-      if (due) {
-        const interval = 1000 / this.rate;
-        const missed = Math.floor((now + 0.1 - this.deadline) / interval);
+      if (due || early) {
+        // Use the scheduled frame once and return to its phase over the next few draws.
+        this.lead = Math.max(0, this.deadline - now - interval / 4);
+        const missed = Math.max(0, Math.floor((now + 0.1 - this.deadline) / interval));
         this.deadline = this.deadline ? this.deadline + (missed + 1) * interval : now + interval;
       }
+      this.freshStep = false;
       const snap = this.snap || Boolean(this.resume);
       this.snap = this.immediate = false;
       this.draw(now, snap);
       this.settledTick = this.readTick?.();
     }
-    if (this.rate !== null) this.schedule();
-  };
+  }
 }
