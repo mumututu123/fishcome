@@ -99,6 +99,12 @@ export class Renderer {
     }
     if (!patch.workerChanges && patch.tables?.chars) this.fishRuns = this.characters = undefined;
     if (Object.hasOwn(patch.values || {}, 'tick')) this.presentSwims(world, patch.swims, startedAt);
+    else if (this.swims && patch.tables?.fishes) {
+      const { frame, remove } = patch.tables.fishes;
+      if (frame) for (const id of frame.ids) this.swims.delete(id);
+      else for (const [id] of patch.tables.fishes.set) this.swims.delete(id);
+      for (const id of remove) this.swims.delete(id);
+    }
     if (this.viewport?.data === world.data && !this.indexInvalid) {
       this.viewport.update(patch.tables || {});
       this.indexedTick = world.data.tick;

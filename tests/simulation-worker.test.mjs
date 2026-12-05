@@ -749,6 +749,38 @@ test('后台接替先安置重叠鱼，再移动，并传回同一份几何修�
   } finally { client.close(); }
 });
 
+test('合流修复与补算重叠时，伙伴依次接受每一个确认鱼位', async () => {
+  const owner = new World(start, root, { populate: false });
+  const [first, second] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
+  for (const [id, x] of [[first, 30], [second, 34]]) {
+    const cells = [0, 1].map(x => ({ x, y: 0, ch: 'o', color: '#acaabc' }));
+    assert(owner.apply({ id, actor: id, cells, t: start, cost: 2, x, y: 20, kind: 'fish' }).ok);
+  }
+  owner.data.fishes[second].x = 30;
+  // A restored or newly merged fish may already have a more recent pose than the world clock.
+  owner.data.fishes[second].posAt = start + CONFIG.step * 2;
+  const follower = new World(start, root, { populate: false });
+  follower.merge(owner.serialize());
+  const cuts = [];
+  const stop = subscribeSimulationChanges((world, patch) => {
+    if (world === owner && patch) cuts.push(owner.serialize());
+  });
+  const client = new SimulationClient(() => localWorker());
+  try {
+    await client.advance(owner, start + CONFIG.step * 4, () => true, { geometry: true });
+    assert.equal(cuts.length, 5, '应有一次修复和四次补算');
+    let previous = follower.data.fishes[second].posAt;
+    for (const cut of cuts) {
+      const pose = cut.fishes[second];
+      assert(pose.posAt > previous, `结算 ${cut.tick} 的鱼位必须比上一份更新`);
+      previous = pose.posAt;
+      follower.merge(cut);
+      assert.deepEqual(follower.data.fishes[second], pose);
+      for (const occupants of follower.fishOccupants().values()) assert.equal(occupants.size, 1);
+    }
+  } finally { stop(); client.close(); }
+});
+
 test('后台出生完整保留新鱼、鱼元转移和家谱，并移除亲鱼当前配对', async () => {
   const a = new World(start, root, { populate: false, ambient: false });
   const ids = [];

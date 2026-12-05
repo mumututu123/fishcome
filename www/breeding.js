@@ -142,7 +142,10 @@ export function finishBreeding(world, now, transition) {
     world.data.fishes[id].name = record.baby.name;
     world.data.travel[id] = { since: now, days: {} };
     recordStory(world, 'birth', id, now, { parents: record.baby.parents });
-    father.cx = father.cy = mother.cx = mother.cy = 0; father.posAt = mother.posAt = now;
+    for (const fish of [father, mother]) {
+      fish.cx = fish.cy = 0;
+      fish.posAt = nextPoseAt(fish, now);
+    }
     world.foodRevision++; world.dirty = true;
   }
 }
@@ -339,12 +342,18 @@ export function motionUnits(world, groups) {
   }
   return units;
 }
-export function commitUnit(unit, now) {
-  if (unit.record) {
+export function nextPoseAt(fish, tick) {
+  return fish.posAt >= tick ? fish.posAt + 1 : tick;
+}
+export function commitUnit(unit, tick) {
+  const { record } = unit;
+  let posAt = record?.at >= tick ? record.at + 1 : tick;
+  for (const fish of unit.members) posAt = Math.max(posAt, nextPoseAt(fish, tick));
+  if (record) {
     unit.members.forEach((fish, index) => { const offset = unit.offsets[index]; fish.x = wrapX(unit.fish.x + unit.fish.facing * offset.x); fish.y = unit.fish.y + offset.y; fish.facing = unit.fish.facing * offset.facing; });
-    unit.record.pose = { male: pose(unit.members[0]), female: pose(unit.members[1]) }; unit.record.motion = { cx: unit.fish.cx, cy: unit.fish.cy }; unit.record.at = now;
+    record.pose = { male: pose(unit.members[0]), female: pose(unit.members[1]) }; record.motion = { cx: unit.fish.cx, cy: unit.fish.cy }; record.at = posAt;
   }
-  for (const fish of unit.members) { fish.x = wrapX(fish.x); fish.posAt = now; }
+  for (const fish of unit.members) { fish.x = wrapX(fish.x); fish.posAt = posAt; }
 }
 export function mergeBreeding(world, other, archived = {}) {
   world.data.breeding ||= {};
