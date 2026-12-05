@@ -142,7 +142,10 @@ export function finishBreeding(world, now, transition) {
     world.data.fishes[id].name = record.baby.name;
     world.data.travel[id] = { since: now, days: {} };
     recordStory(world, 'birth', id, now, { parents: record.baby.parents });
-    father.cx = father.cy = mother.cx = mother.cy = 0; father.posAt = mother.posAt = now;
+    for (const fish of [father, mother]) {
+      fish.cx = fish.cy = 0;
+      fish.posAt = nextPoseAt(fish, now);
+    }
     world.foodRevision++; world.dirty = true;
   }
 }

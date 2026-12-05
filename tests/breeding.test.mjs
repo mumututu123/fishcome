@@ -236,6 +236,17 @@ test('归属优先继承鱼元数量，再比较分裂后的父母字数，最�
   assert.equal(chooseOwner(record, 1, 2, 10, 2), record.female);
   const chosen = chooseOwner(record, 2, 2, 4, 4); assert([record.male, record.female].includes(chosen)); assert.equal(chooseOwner(clone(record), 2, 2, 4, 4), chosen);
 });
+test('出生结算早于合流修正时，双亲的已确认位置顺序仍继续前进', () => {
+  const { world, male, female } = pair(), record = bind(world);
+  const repairedAt = record.ends + CONFIG.step;
+  for (const id of [male, female]) world.data.fishes[id].posAt = repairedAt;
+  world.data.tick = record.ends - CONFIG.step;
+  world.step(record.ends);
+
+  assert.equal(record.status, 'born');
+  for (const id of [male, female]) assert(world.data.fishes[id].posAt > repairedAt);
+});
+
 test('出生后父母过小、父母断裂或小鱼不连通时取消出生，鱼元不减少', () => {
   const cases = [pair([cell(0, 0), cell(1, 0)], [cell(0, 0), cell(1, 0)], 22, 20), pair([0, 1, 2, 3, 4].map(x => cell(x, 0)), [0, 1, 2].map(y => cell(0, y)), 22, 17), pair([0, 1, 2, 3, 4, 5, 6].map(x => cell(x, 0)), [cell(0, 0), cell(6, 0), ...[0, 1, 2, 3, 4, 5, 6].map(x => cell(x, 1))], 20, 21)];
   for (const { world } of cases) { const record = bind(world); assert(record); const before = clone(world.data.chars); finishBreeding(world, record.ends, transition); assert.equal(record.status, 'cancelled'); assert.equal(world.counts().fish, 2); assert.deepEqual(world.data.chars, before); }
