@@ -36,14 +36,14 @@ export function startSimulationClock(readTick, update, { requestFrame } = {}) {
     }
     setTimeout(wake, delay);
     if (requestFrame) {
-      // A foreground display pulse can arrive before a delayed timer. Keep the
-      // clock's deadline and use the timer when a hidden page has no pulses.
+      // Arm two display intervals ahead so a timer delayed by one interval
+      // can still subscribe to the pulse at the deadline.
       function onFrame() {
         if (triggered) return;
         if (Date.now() >= due) wake();
         else observeFrame(onFrame);
       }
-      setTimeout(() => { if (!triggered) observeFrame(onFrame); }, Math.max(0, delay - Math.ceil(1000 / 60)));
+      setTimeout(() => { if (!triggered) observeFrame(onFrame); }, Math.max(0, delay - 2 * Math.ceil(1000 / 60)));
     }
   }
   schedule(Date.now());

@@ -1,3 +1,4 @@
+import { gzip, gzipPicture } from './network-gzip.js';
 import { signer, verifyEnvelope, readSignedFrame } from './storage.js';
 import { normalizeInvite, decodeInvite } from './invite.js';
 import { changesSince, coalesceWorld, fitsLegacyEnvelope, LIVE_FRAME_UNITS, PAGE_UNITS, ReplicaTransfers } from './replica-stream.js';
@@ -95,7 +96,8 @@ export class Network {
     const size = parts.reduce((sum, part) => sum + part.byteLength, 0);
     if (size > MAX_RAW) throw new Error('世界快照过大');
     if (size > 2048 && typeof CompressionStream !== 'undefined') {
-      const bytes = new Uint8Array(await new Response(new Blob(parts).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+      const compress = message.kind === 'picture' ? gzipPicture : gzip;
+      const bytes = new Uint8Array(await compress(new Blob(parts)));
       const result = new Uint8Array(bytes.length + 1);
       result[0] = 1; result.set(bytes, 1); return result;
     }

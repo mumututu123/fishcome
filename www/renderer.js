@@ -12,6 +12,17 @@ import { ViewportCells } from './viewport.js';
 import { FishSprites, finishSprite, fishRuns, spriteCanvas } from './fish-sprites.js';
 import { SimulationRows } from './simulation-rows.js';
 const FONT = "'Microsoft YaHei',Consolas,monospace";
+const snapshotSize = Math.min(6, 6000 / CONFIG.width);
+
+function snapshotDataUrl(blob) {
+  if (!blob) throw new Error('无法生成世界合影');
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
 
 function swimPose(out, fish, direction, progress) {
   const dx = direction % 3 - 1, dy = Math.floor(direction / 3) - 1;
@@ -32,11 +43,12 @@ export { MONUMENT } from './engine.js';
 export class Renderer {
   scene3d = null;
   frameRate = null;
-  constructor(canvas, dimensions) {
+  constructor(canvas, dimensions, rasterOptions) {
     this.canvas = canvas;
+    this.glyphContextOptions = rasterOptions;
     // Both sea views cover every pixel each frame. Let the browser present
     // this surface directly when the graphics driver supports it.
-    this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.ctx = canvas.getContext('2d', rasterOptions ?? { alpha: false, desynchronized: true });
     this.camera = { x: 380, y: 23 }; this.scale = 1; this.cell = 18;
     this.pointer = { x: 0, y: 0 }; this.preview = null; this.selected = null; this.world = null;
     this.resize(dimensions);
@@ -54,7 +66,7 @@ export class Renderer {
     if (!sprite) {
       const canvas = spriteCanvas();
       canvas.width = canvas.height = Math.ceil(size + pad * 2);
-      const g = canvas.getContext('2d');
+      const g = canvas.getContext('2d', this.glyphContextOptions);
       g.fillStyle = color;
       g.font = `${Math.max(3, size * .85)}px ${FONT}`;
       g.textAlign = 'center';
@@ -346,19 +358,29 @@ export class Renderer {
     if (live?.kind === 'scene' && live.entity === painted.entity && this.world.data.scenes[live.entity]) return { kind: 'scene', id: live.entity, cell: live.id };
     return this.eventHit(x, y);
   }
-  *paintSnapshot(world, canvas) {
-    const size = Math.min(6, 6000 / CONFIG.width);
-    canvas.width = Math.ceil(CONFIG.width * size); canvas.height = Math.ceil(CONFIG.depth * size); const ctx = canvas.getContext('2d'); this.background(ctx, canvas.width, canvas.height, { x: CONFIG.width / 2, y: CONFIG.depth / 2 }, size, world);
-    const legend = activeLegend(world.data, world.data.tick); if (legend) for (const c of legendGeometry(world.data, legend, world.data.tick, world.sceneryMap())) if (legend.kind === 'ship' || world.waterAt(c.x, c.y)) this.glyph(ctx, c.ch, c.role === 'beam' ? '#a8e5ff' : '#91b3a4', c.x * size, c.y * size, size);
+  beginSnapshot(world, canvas) {
+    const size = snapshotSize;
+    canvas.width = Math.ceil(CONFIG.width * size);
+    canvas.height = Math.ceil(CONFIG.depth * size);
+    const ctx = canvas.getContext('2d');
+    this.background(ctx, canvas.width, canvas.height, { x: CONFIG.width / 2, y: CONFIG.depth / 2 }, size, world);
+    return (ch, color, x, y) => this.glyph(ctx, ch, color, x, y, size);
+  }
+  *snapshotGlyphs(world, draw) {
+    const size = snapshotSize;
+    const legend = activeLegend(world.data, world.data.tick); if (legend) for (const c of legendGeometry(world.data, legend, world.data.tick, world.sceneryMap())) if (legend.kind === 'ship' || world.waterAt(c.x, c.y)) draw(c.ch, c.role === 'beam' ? '#a8e5ff' : '#91b3a4', c.x * size, c.y * size);
     let visited = 0;
-    for (const c of Object.values(world.data.rocks || {})) { if (++visited % 256 === 0) yield; this.glyph(ctx, '岩', '#7c838b', c.x * size, c.y * size, size); }
-    for (const p of Object.values(world.data.population?.predators || {})) for (const c of predatorCells(p)) this.glyph(ctx, c.ch, c.color, c.x * size, c.y * size, size);
-    for (const c of Object.values(world.data.population?.eruption?.particles || {})) { const hot = world.data.tick < c.born + POPULATION.cooling; this.glyph(ctx, hot ? '浆' : '岩', hot ? '#ff493b' : '#7c838b', c.x * size, c.y * size, size); }
+    for (const c of Object.values(world.data.rocks || {})) { if (++visited % 256 === 0) yield; draw('岩', '#7c838b', c.x * size, c.y * size); }
+    for (const p of Object.values(world.data.population?.predators || {})) for (const c of predatorCells(p)) draw(c.ch, c.color, c.x * size, c.y * size);
+    for (const c of Object.values(world.data.population?.eruption?.particles || {})) { const hot = world.data.tick < c.born + POPULATION.cooling; draw(hot ? '浆' : '岩', hot ? '#ff493b' : '#7c838b', c.x * size, c.y * size); }
     for (const id in world.data.chars) {
       if (++visited % 256 === 0) yield;
       const c = world.data.chars[id]; if (!c) continue;
-      let p; if (c.kind === 'scene') { const s = world.data.scenes[c.entity]; if (s) p = { x: s.x + c.x, y: s.y + c.y }; } else if (c.kind === 'fish') { const f = world.data.fishes[c.entity]; if (f) p = cellPosition(f, c); } else if (c.kind === 'food' || c.kind === 'seaweed') p = c; if (p) this.glyph(ctx, c.ch, c.color, wrapX(p.x) * size, p.y * size, size); }
-    for (const bubble of Object.values(world.data.bubbles || {})) { const state = bubbleState(bubble, world.data.tick); if (!state) continue; for (let y = 0; y < state.size; y++) for (let x = 0; x < state.size; x++) this.glyph(ctx, bubbleGlyph(bubble), BUBBLE_COLOR, wrapX(state.x + x) * size, (state.y + y) * size, size); }
+      let p; if (c.kind === 'scene') { const s = world.data.scenes[c.entity]; if (s) p = { x: s.x + c.x, y: s.y + c.y }; } else if (c.kind === 'fish') { const f = world.data.fishes[c.entity]; if (f) p = cellPosition(f, c); } else if (c.kind === 'food' || c.kind === 'seaweed') p = c; if (p) draw(c.ch, c.color, wrapX(p.x) * size, p.y * size); }
+    for (const bubble of Object.values(world.data.bubbles || {})) { const state = bubbleState(bubble, world.data.tick); if (!state) continue; for (let y = 0; y < state.size; y++) for (let x = 0; x < state.size; x++) draw(bubbleGlyph(bubble), BUBBLE_COLOR, wrapX(state.x + x) * size, (state.y + y) * size); }
+  }
+  *paintSnapshot(world, canvas) {
+    yield* this.snapshotGlyphs(world, this.beginSnapshot(world, canvas));
   }
   snapshot(world) {
     const canvas = document.createElement('canvas');
@@ -367,6 +389,7 @@ export class Renderer {
     return canvas.toDataURL('image/webp', .82);
   }
   async snapshotAsync(world) {
+    if (typeof Worker === 'function' && typeof OffscreenCanvas === 'function') return this.snapshotInWorker(world);
     const canvas = document.createElement('canvas');
     let start = performance.now();
     for (const _ of this.paintSnapshot(world, canvas)) {
@@ -375,12 +398,36 @@ export class Renderer {
       start = performance.now();
     }
     const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', .82));
-    if (!blob) throw new Error('无法生成世界合影');
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(blob);
+    return snapshotDataUrl(blob);
+  }
+  async snapshotInWorker(world) {
+    const worker = new Worker(new URL('./snapshot-worker.js', import.meta.url), { type: 'module' });
+    let closed = false;
+    const picture = new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.blob);
+      worker.onerror = worker.onmessageerror = event => reject(new Error(event.message || '无法生成世界合影'));
     });
+    const sendGlyphs = async () => {
+      worker.postMessage({ depths: Array.from({ length: CONFIG.width }, (_, x) => world.floorAt(x)) });
+      let glyphs = [], start = performance.now();
+      const draw = (ch, color, x, y) => { glyphs.push(ch, color, x, y); };
+      for (const _ of this.snapshotGlyphs(world, draw)) {
+        if (performance.now() - start < 1 && glyphs.length < 4096) continue;
+        worker.postMessage({ glyphs });
+        glyphs = [];
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (closed) return;
+        start = performance.now();
+      }
+      if (glyphs.length) worker.postMessage({ glyphs });
+      worker.postMessage({ finish: true });
+    };
+    try {
+      const [blob] = await Promise.all([picture, sendGlyphs()]);
+      return snapshotDataUrl(blob);
+    } finally {
+      closed = true;
+      worker.terminate();
+    }
   }
 }

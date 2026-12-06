@@ -102,6 +102,20 @@ test('前台显示时钟可唤醒已到期的结算，晚到的计时器不会�
   assert.deepEqual(updates, [1501, 2000], '没有显示回调时仍由计时器推进');
 });
 
+test('预订显示回调的计时器晚一帧时，仍能赶上到期的显示脉冲', t => {
+  let now = 1000, frame;
+  const timers = [], updates = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay + 16 }));
+  startSimulationClock(() => 1000, () => updates.push(now), { requestFrame: run => { frame = run; } });
+  now = 1498;
+  for (const timer of timers.filter(timer => timer.at <= now)) timer.run();
+  assert(frame, '浏览器准备下一个显示脉冲时，回调应已订阅');
+  now = 1500;
+  frame();
+  assert.deepEqual(updates, [1500]);
+});
+
 test('页面长时间停发显示脉冲时，计时器继续结算且只保留一个待处理脉冲', t => {
   let now = 1000, tick = now;
   const timers = [], frames = [], steps = [];
