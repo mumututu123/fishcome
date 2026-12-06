@@ -156,6 +156,28 @@ test('游动可复用方向结果，避让和饥饿漂游仍与独立调用一�
   assert.equal(idleMotion(w, hungry, t, undefined, undefined, reused), reused);
   assert.deepEqual(reused, expected);
 });
+test('成批游动直接读取已选的避让方向，饥饿和正在配对的鱼沿用原决策', () => {
+  const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 80000;
+  const placements = [['right', 1], ['left', 999], ['hungry', 3], ['alone', 120]];
+  for (const [id, x] of placements) {
+    w.data.fishes[id] = { id, x, y: 20, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), ordinal = new Map(roster.map((f, i) => [f.id, i]));
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => ordinal.get(id);
+  const layout = w.bodyLayout(groups), scenery = new Map();
+  const context = lifeContext(w, at, scenery, groups, layout);
+  for (const point of context.points.values()) context.crowdedNeighbor(point);
+  w.data.fishes.hungry.lastFed = at - CONFIG.hunger;
+  const working = lifeContext(w, at, scenery, groups, layout);
+  const avoid = working.packedAvoidance(roster.length);
+  for (const fish of roster.slice(0, 2)) assert.deepEqual(avoid(ordinal.get(fish.id)), idleMotion(w, fish, at, working));
+  assert.equal(avoid(ordinal.get('hungry')), undefined);
+  assert.equal(avoid(ordinal.get('alone')), undefined);
+  w.data.breeding = { pair: { id: 'pair', status: 'active', male: 'left', female: 'right' } };
+  assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(roster.length), undefined);
+});
 test('无熟鱼可跟随时跳过近邻排序，达到相处阈值的一步仍按距离选择', () => {
   const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 30000;
   const id = Array.from({ length: 30 }, (_, i) => 'fish-' + i).find(id => personality(id) === 'deep');

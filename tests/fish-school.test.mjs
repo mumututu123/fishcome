@@ -75,3 +75,43 @@ test('跨接缝、等距和单向遮挡时，分圈选鱼与完整排序相同',
     }
   }
 });
+
+test('密集避让一次读取每条鱼的横坐标，旧坐标和遮挡仍按原距离与顺序选择', () => {
+  const generation = slot => ({ slot, x: (1000 + slot * 17 % 109 / 2 - 22) % 1000,
+    y: slot * 31 % 45 / 2, halfWidth: (slot * 3 % 27) / 2, halfHeight: (slot * 7 % 11) / 2 });
+  for (const fraction of [0, 0.125]) {
+    let reads = 0;
+    const points = Array.from({ length: 173 }, (_, slot) => {
+      const p = generation(slot);
+      return { ...p, get x() { reads++; return p.x + fraction; } };
+    });
+    const visible = (p, q) => (p.slot + q.slot * 2) % 3 === 0;
+    const geometry = { ordered: points, ranks: new Map(points.map(p => [p, p.slot])), denseCrowd: true };
+    const buckets = schoolBuckets(geometry);
+    for (const p of points) placeSchoolCenter(buckets, p);
+    const neighbors = fishNeighbors(geometry, visible);
+    const radius = p => Math.min(12, 2 + 13 + Math.max(p.halfWidth, p.halfHeight));
+    function reference(p, blocked) {
+      let best, gap = 2;
+      const x = p.x;
+      for (const q of points) {
+        if (p === q) continue;
+        let dx = Math.abs(q.x - x);
+        dx = Math.min(dx, 1000 - dx);
+        const dy = Math.abs(q.y - p.y);
+        if (dx > 12 || dy > 12) continue;
+        const next = Math.max(dx - p.halfWidth - q.halfWidth, dy - p.halfHeight - q.halfHeight);
+        if (next > gap || next === gap && best || blocked && !visible(p, q)) continue;
+        best = q;
+        gap = next;
+      }
+      return best;
+    }
+    const unblocked = points.map(p => reference(p, false));
+    const blocked = points.map(p => reference(p, true));
+    reads = 0;
+    assert.deepEqual(points.map(p => neighbors.crowded(p, radius(p), false)), unblocked);
+    if (!fraction) assert.equal(reads, points.length);
+    assert.deepEqual(points.map(p => neighbors.crowded(p, radius(p), true)), blocked);
+  }
+});

@@ -42,6 +42,7 @@ export function activeBreeding(data, id) {
   return index.byFish.get(id);
 }
 function activeRecords(data) { return data.breeding ? [...activeIndex(data.breeding).records.values()] : []; }
+export function hasActiveBreeding(data) { return !!data.breeding && activeIndex(data.breeding).records.size > 0; }
 export function breedingForBroadcast(table, full) {
   const index = activeIndex(table), pending = index.pendingTerminal;
   // Start tracking the next packet before signing or sending this one.

@@ -66,6 +66,55 @@ int adjacent_pairs(const int *owners, const byte *sex, const byte *walls, const 
   return pairs ? (int)(out - pairs) : 0;
 }
 static int wrap(int x, int width) { return (unsigned)x < (unsigned)width ? x : (x % width + width) % width; }
+
+typedef struct { int x, y, half_width, half_height; } Center;
+static int max(int a, int b) { return a > b ? a : b; }
+static int min(int a, int b) { return a < b ? a : b; }
+static int absolute(int x) { return x >= 0 ? x : -x; }
+
+// These coordinates are twice the sea coordinates, so half-cell distances
+// and their ties are exact. Rank is the immutable order of the center rows.
+void nearest_bodies(const Center *fish, int count, int width, int height, int bin, int widest,
+                    int *heads, int *links, int *nearest, int *gaps) {
+  const int columns = width / bin, rows = height / bin + 1;
+  for (int i = 0; i < rows * columns; i++) heads[i] = -1;
+  for (int i = count - 1; i >= 0; i--) {
+    const int key = fish[i].y / bin * columns + fish[i].x / bin;
+    links[i] = heads[key];
+    heads[key] = i;
+    nearest[i] = -1;
+    gaps[i] = 4;
+  }
+  for (int i = 0; i < count; i++) {
+    const Center p = fish[i];
+    const int reach = min(24, 4 + widest + max(p.half_width, p.half_height));
+    const int left = p.x - reach;
+    const int first = left < 0 ? (left + width) / bin - columns : left / bin;
+    const int last = (p.x + reach) / bin;
+    const int top = max(0, p.y - reach) / bin, bottom = min(height, p.y + reach) / bin;
+    for (int y = top; y <= bottom; y++) for (int x = first; x <= last; x++) {
+      int column = x, center = p.x;
+      if (column < 0) { column += columns; center += width; }
+      else if (column >= columns) { column -= columns; center -= width; }
+      for (int j = heads[y * columns + column]; j >= 0; j = links[j]) {
+        if (j <= i) continue;
+        const Center q = fish[j];
+        const int dx = absolute(q.x - center), dy = absolute(q.y - p.y);
+        if (dx > 24 || dy > 24) continue;
+        const int gap = max(dx - p.half_width - q.half_width, dy - p.half_height - q.half_height);
+        if (gap <= gaps[i] && (gap < gaps[i] || nearest[i] < 0 || j < nearest[i])) {
+          nearest[i] = j;
+          gaps[i] = gap;
+        }
+        if (gap <= gaps[j] && (gap < gaps[j] || nearest[j] < 0 || i < nearest[j])) {
+          nearest[j] = i;
+          gaps[j] = gap;
+        }
+      }
+    }
+  }
+}
+
 // The first unobstructed contact follows the glyph order chosen by the breeding rules.
 int canonical_midpoint(const byte *walls, int width, const int *male, int nm, int mx, int my, int mf,
                        const int *female, int nf, int fx, int fy, int ff) {

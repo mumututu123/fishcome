@@ -174,7 +174,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   const sameDirections = runs && oldRuns.schedule === schedule && oldRuns.next === schedule.next && oldRuns.phase === phase;
   const list = packed && [], byOrder = packed && [];
   const midpoint = { x: 0, y: 0 }, idleDirection = { dx: 0, dy: 0 };
-  let start = 0, count = 0, rank = 0, allWander = true, travelDay;
+  let start = 0, count = 0, rank = 0, allWander = true, travelDay, escape;
 
   function publishPose(fish, ordinal, rank) {
     const { x, y, facing, cx, cy } = fish;
@@ -218,7 +218,9 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     const sight = foodsNear && (!nearFood || swimmer.slot === undefined || nearFood[swimmer.slot]) ? foodsNear : null;
     const planned = freeIntents && now - fish.lastFed >= CONFIG.hunger && swimmer.intended;
     const wander = !sight && planned;
-    const direction = wander || chooseDirection(world, id, fish, cells, null, swimmer.hull.bounds, now, ambient, sight, canEat, planned, midpoint, idleDirection);
+    if (!sight && !wander && escape === undefined) escape = ambient.packedAvoidance(batch.poseIndex.length) || false;
+    const direction = wander || !sight && escape && escape(swimmer.ordinal) ||
+      chooseDirection(world, id, fish, cells, null, swimmer.hull.bounds, now, ambient, sight, canEat, planned, midpoint, idleDirection);
     const avoid = avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3];
     if (prepare) packed.put(row, swimmer, direction, avoid, previous);
     else packed.aim(row, direction, avoid);

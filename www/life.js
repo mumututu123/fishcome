@@ -1,6 +1,7 @@
 import { bounds, hash } from './engine.js';
 import { fishNeighbors, placeSchoolCenter, schoolBuckets } from './life-neighbors.js';
 import { schoolMembership } from './fish-school.js';
+import { hasActiveBreeding } from './breeding.js';
 import { advanceBond, bondLimit, compareBondIntervals } from './bond-interval.js';
 import { WORLD_WIDTH, wrapX, deltaX, worldKey } from './geography.js';
 import { EVENTS, activeEvent, updateEvents, validEvent, eventSchedule, eventNarration, eventMotion } from './random-events.js';
@@ -364,9 +365,23 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return name;
   }
+  const event = activeEvent(world.data, now);
+  function packedAvoidance(count) {
+    if (!sharedLayout || event?.kind === 'meeting' || event?.kind === 'parade' || hasActiveBreeding(world.data)) return;
+    const nearest = neighborhood().packedCrowd();
+    if (!nearest) return;
+    const codes = new Uint8Array(count);
+    for (const { fish, point, ordinal } of geometry.centers) {
+      if (ordinal === undefined || fish.id !== point.id || now - fish.lastFed >= 86400000) continue;
+      const other = ordered[nearest[point.slot]];
+      if (!other || nearObstacle[point.slot] && !clearLine(point, other, blockedRows)) continue;
+      const dx = Math.sign(deltaX(point.x, other.x)), dy = Math.sign(point.y - other.y);
+      codes[ordinal] = (dy + 1) * 3 + dx + 2;
+    }
+    return ordinal => directions[codes[ordinal] - 1];
+  }
   return { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
-    knowsFish: sharedLayout && knowsFish, get school() { return school ??= makeSchool(); },
-    weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
+    knowsFish: sharedLayout && knowsFish, packedAvoidance, get school() { return school ??= makeSchool(); }, weather: weatherAt(world.data, now), event };
 }
 export function updateLife(world, now, context) {
   const life = state(world, now), elapsed = now - life.at;
