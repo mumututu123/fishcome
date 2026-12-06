@@ -168,10 +168,9 @@ func (u *updater) source(ctx context.Context, kind, input string) (updateSource,
 const maxUpdateBytes = 64 << 20
 const maxExtractBytes = 128 << 20
 
-func (src updateSource) download(ctx context.Context, progress func(int64, int64)) ([]byte, error) {
+func newSafeDownloadClient(target *url.URL, isPeer, loopback bool, timeout time.Duration, label string) (*http.Client, func()) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	defer tr.CloseIdleConnections()
-	if src.kind == "peer" || src.loopback {
+	if isPeer || loopback {
 		tr.Proxy = nil
 	} else {
 		tr.Proxy = func(req *http.Request) (*url.URL, error) {
@@ -203,20 +202,30 @@ func (src updateSource) download(ctx context.Context, progress func(int64, int64
 			return nil, err
 		}
 	}
-	client := http.Client{Transport: tr, Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		switch {
-		case src.kind == "peer":
-			return http.ErrUseLastResponse
-		case len(via) > 5:
-			return errors.New("更新包下载重定向次数过多")
-		case src.loopback && req.URL.Scheme == "http" && req.URL.Host == src.url.Host && req.URL.User == nil:
-			return nil
-		case !src.loopback && req.URL.Scheme == "https" && (req.URL.Port() == "" || req.URL.Port() == "443") && req.URL.User == nil && githubDownloadHost(req.URL.Hostname()):
-			return nil
-		default:
-			return errors.New("更新包下载重定向地址无效")
-		}
-	}}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			switch {
+			case isPeer:
+				return http.ErrUseLastResponse
+			case len(via) > 5:
+				return errors.New(label + "下载重定向次数过多")
+			case loopback && req.URL.Scheme == "http" && req.URL.Host == target.Host && req.URL.User == nil:
+				return nil
+			case !loopback && req.URL.Scheme == "https" && (req.URL.Port() == "" || req.URL.Port() == "443") && req.URL.User == nil && githubDownloadHost(req.URL.Hostname()):
+				return nil
+			default:
+				return errors.New(label + "下载重定向地址无效")
+			}
+		},
+	}
+	return client, tr.CloseIdleConnections
+}
+
+func (src updateSource) download(ctx context.Context, progress func(int64, int64)) ([]byte, error) {
+	client, cleanup := newSafeDownloadClient(src.url, src.kind == "peer", src.loopback, 2*time.Minute, "更新包")
+	defer cleanup()
 	req, err := http.NewRequestWithContext(ctx, "GET", src.url.String(), nil)
 	if err != nil {
 		return nil, err
