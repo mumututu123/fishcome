@@ -401,13 +401,14 @@ export class ReplicaTransfers {
     let state = this.incoming.get(key);
     if (!state) {
       if (direct && index > 0) { await acknowledge(0); return false; }
-      if (this.incoming.size >= 16 || !live && index > 16) throw new Error('世界分块接收队列已满');
+      if (this.incoming.size >= 16) throw new Error('世界分块接收队列已满');
       state = { kind, actor: message.actor, next: 0, pending: new Map(), reader: new ReplicaReader(frame) };
       this.incoming.set(key, state);
     }
-    // A live edge has one update in flight, but decompressing and verifying
-    // its pages can finish out of order. The shared byte budget below still applies.
-    if (state.kind !== kind || state.actor !== message.actor || state.reader.frame !== frame || !live && index > state.next + 16 ||
+    // Direct handshakes wait for each acknowledgement. Pages on other streams
+    // can arrive over different paths or finish verification out of order.
+    // Those streams share the same receive memory limit below.
+    if (state.kind !== kind || state.actor !== message.actor || state.reader.frame !== frame || direct && index > state.next + 16 ||
         state.endIndex !== undefined && (index > state.endIndex || last && index !== state.endIndex)) throw new Error('世界分块版本不一致');
     if (last) state.endIndex = index;
     if (index < state.next || state.pending.has(index)) {

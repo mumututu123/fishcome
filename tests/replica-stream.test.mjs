@@ -134,6 +134,23 @@ test('广播跨路径乱序时只交付一次完整版本，拒绝缺失数据�
   assert.throws(() => new ReplicaReader().append('["header",{}]\n["table","__proto__"]\n', true));
 });
 
+test('三端转发的合流和全量快照允许超过十六页的乱序，仍仅装入一次', async t => {
+  const received = [], streams = new ReplicaTransfers({ onMessage: msg => received.push(msg) });
+  t.after(() => streams.stop());
+  const body = { world: { tick: 500, life: { story: '鱼'.repeat(PAGE_UNITS * 24) } } };
+  const pages = [...replicaPages(body)];
+  for (const [kind, first] of [['merge', 0], ['world', pages.length - 1]]) {
+    const id = crypto.randomUUID();
+    const deliver = index => streams.receive({ kind: 'replicaPage', actor: 'original', from: 'origin',
+      body: { kind, id, index, ...pages[index] } }, { node: index % 2 ? 'relay' : 'origin' });
+    await deliver(first);
+    if (first === 0) await deliver(pages.length - 1);
+    assert.equal(received.some(msg => msg.kind === kind), false);
+    for (let i = 0; i < pages.length; i++) await deliver(i);
+    assert.deepEqual(received.filter(msg => msg.kind === kind).map(msg => msg.body), [body]);
+  }
+});
+
 test('握手中断后在新连接继续上一已确认块，接收方重启后从头恢复', async t => {
   for (const restart of [false, true]) {
     const applied = [], indices = [];
