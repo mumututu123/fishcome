@@ -121,6 +121,24 @@ test('食肉鱼真实嘴部接触才捕食，30分钟个体冷却和10分钟全�
   advance(w, now + 3000); assert(w.data.fishes[blocked]); assert.equal(p.x, 500);
   assert(predatorCells(p).every(c => !w.fishMap().has(key(c.x, c.y))));
 });
+test('附近全是未成年的鱼时，捕食无需扫描其位置', () => {
+  const w = world(201);
+  for (const fish of w.fishValues()) fish.created = now - 1000;
+  w.data.population.predators[0] = { id: '0', x: 500, y: 60, facing: 1, created: born, lastBite: 0, cx: 0, cy: 0 };
+  const movementGrid = w.movementGrid.bind(w);
+  let scans = 0;
+  w.movementGrid = (...args) => {
+    const grid = movementGrid(...args);
+    const ownersNear = grid.ownersNear.bind(grid);
+    grid.ownersNear = (...query) => { scans++; return ownersNear(...query); };
+    return grid;
+  };
+  advance(w, now + 500);
+  assert.equal(scans, 0);
+  w.fishValues()[0].created = born;
+  advance(w, now + 1000);
+  assert(scans > 0, '成年鱼达到捕食条件时仍应查找附近目标');
+});
 test('捕食保留同一鱼体的鱼元顺序，以及环绕和旧坐标的视距', () => {
   const base = world(201);
   for (const f of base.fishValues()) f.y -= 8;

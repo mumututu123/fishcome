@@ -365,23 +365,24 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return name;
   }
-  const event = activeEvent(world.data, now);
-  function packedAvoidance(count) {
+  function packedAvoidance() {
+    const event = context.event;
     if (!sharedLayout || event?.kind === 'meeting' || event?.kind === 'parade' || hasActiveBreeding(world.data)) return;
     const nearest = neighborhood().packedCrowd();
     if (!nearest) return;
-    const codes = new Uint8Array(count);
-    for (const { fish, point, ordinal } of geometry.centers) {
-      if (ordinal === undefined || fish.id !== point.id || now - fish.lastFed >= 86400000) continue;
+    return (id, fish) => {
+      if (fish.id !== id || now - fish.lastFed >= 86400000) return;
+      const point = points.get(id);
+      if (!point) return;
       const other = ordered[nearest[point.slot]];
-      if (!other || nearObstacle[point.slot] && !clearLine(point, other, blockedRows)) continue;
+      if (!other || nearObstacle[point.slot] && !clearLine(point, other, blockedRows)) return;
       const dx = Math.sign(deltaX(point.x, other.x)), dy = Math.sign(point.y - other.y);
-      codes[ordinal] = (dy + 1) * 3 + dx + 2;
-    }
-    return ordinal => directions[codes[ordinal] - 1];
+      return directions[(dy + 1) * 3 + dx + 1];
+    };
   }
-  return { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
-    knowsFish: sharedLayout && knowsFish, packedAvoidance, get school() { return school ??= makeSchool(); }, weather: weatherAt(world.data, now), event };
+  const context = { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
+    knowsFish: sharedLayout && knowsFish, packedAvoidance, get school() { return school ??= makeSchool(); }, weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
+  return context;
 }
 export function updateLife(world, now, context) {
   const life = state(world, now), elapsed = now - life.at;

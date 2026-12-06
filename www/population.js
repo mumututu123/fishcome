@@ -118,7 +118,7 @@ function updatePredators(world, now, dt, transition) {
     const targets = [];
     if (ready) {
       prey ??= fishes.filter(f => now - f.created >= POPULATION.juvenile && (groups.get(f.id)?.length || Infinity) <= POPULATION.preySize);
-      const nearby = !occupants.unsafeHorizontal && occupants.ownersNear([mouth], POPULATION.sight);
+      const nearby = prey.length && !occupants.unsafeHorizontal && occupants.ownersNear([mouth], POPULATION.sight);
       for (const f of prey) {
         if ((nearby && !nearby[occupants.slots.get(f.id)]) || !world.data.fishes[f.id]) continue;
         for (const cell of groups.get(f.id) || []) {

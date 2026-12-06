@@ -171,12 +171,53 @@ test('成批游动直接读取已选的避让方向，饥饿和正在配对的�
   for (const point of context.points.values()) context.crowdedNeighbor(point);
   w.data.fishes.hungry.lastFed = at - CONFIG.hunger;
   const working = lifeContext(w, at, scenery, groups, layout);
-  const avoid = working.packedAvoidance(roster.length);
-  for (const fish of roster.slice(0, 2)) assert.deepEqual(avoid(ordinal.get(fish.id)), idleMotion(w, fish, at, working));
-  assert.equal(avoid(ordinal.get('hungry')), undefined);
-  assert.equal(avoid(ordinal.get('alone')), undefined);
+  const avoid = working.packedAvoidance();
+  for (const fish of roster.slice(0, 2)) assert.deepEqual(avoid(fish.id, fish), idleMotion(w, fish, at, working));
+  assert.equal(avoid('hungry', w.data.fishes.hungry), undefined);
+  assert.equal(avoid('alone', w.data.fishes.alone), undefined);
   w.data.breeding = { pair: { id: 'pair', status: 'active', male: 'left', female: 'right' } };
-  assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(roster.length), undefined);
+  assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(), undefined);
+});
+test('同一步新开的临时会议优先于成批避让', () => {
+  const w = world(), groups = new Map();
+  const fishes = ['first', 'second', 'third'];
+  for (const [ordinal, id] of fishes.entries()) {
+    w.data.fishes[id] = { id, x: 20 + ordinal, y: 20, facing: 1, lastFed: t, created: t };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => fishes.indexOf(id);
+  const scenery = new Map();
+  const warm = lifeContext(w, t, scenery, groups, layout);
+  for (const point of warm.points.values()) warm.crowdedNeighbor(point);
+  const current = lifeContext(w, t, scenery, groups, layout);
+  assert.deepEqual(current.packedAvoidance()('first', roster[0]), { dx: -1, dy: 0 });
+  // updateLife can open an event after this context was constructed.
+  current.event = { kind: 'meeting', started: t, fishes };
+  assert.deepEqual(idleMotion(w, roster[0], t, current), { dx: 0, dy: 0 });
+  assert.equal(current.packedAvoidance(), undefined);
+});
+test('成批避让只读取实际查询的鱼的觅食信息', () => {
+  const w = world(), groups = new Map();
+  let reads = 0;
+  for (const [ordinal, id] of ['first', 'second', 'third'].entries()) {
+    w.data.fishes[id] = { id, x: 20 + ordinal, y: 20, facing: 1, created: t,
+      get lastFed() { reads++; return t; } };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  const scenery = new Map(), layout = w.bodyLayout(groups);
+  const warm = lifeContext(w, t, scenery, groups, layout);
+  for (const point of warm.points.values()) warm.crowdedNeighbor(point);
+  const current = lifeContext(w, t, scenery, groups, layout);
+  reads = 0;
+  const avoid = current.packedAvoidance();
+  assert.equal(reads, 0, '建立避让索引时无需读取所有鱼的觅食情况');
+  assert.deepEqual(avoid(roster[0].id, roster[0]), { dx: -1, dy: 0 });
+  assert.equal(reads, 1);
 });
 test('无熟鱼可跟随时跳过近邻排序，达到相处阈值的一步仍按距离选择', () => {
   const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 30000;

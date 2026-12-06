@@ -218,8 +218,8 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     const sight = foodsNear && (!nearFood || swimmer.slot === undefined || nearFood[swimmer.slot]) ? foodsNear : null;
     const planned = freeIntents && now - fish.lastFed >= CONFIG.hunger && swimmer.intended;
     const wander = !sight && planned;
-    if (!sight && !wander && escape === undefined) escape = ambient.packedAvoidance(batch.poseIndex.length) || false;
-    const direction = wander || !sight && escape && escape(swimmer.ordinal) ||
+    if (!sight && !wander && escape === undefined) escape = ambient.packedAvoidance() || false;
+    const direction = wander || !sight && escape && escape(id, fish) ||
       chooseDirection(world, id, fish, cells, null, swimmer.hull.bounds, now, ambient, sight, canEat, planned, midpoint, idleDirection);
     const avoid = avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3];
     if (prepare) packed.put(row, swimmer, direction, avoid, previous);
