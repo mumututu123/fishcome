@@ -8,7 +8,7 @@ const path = require('node:path');
 const { setTimeout: pause } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
 const { unpackZip, launcherName, withReleaseFixtures } = require('./release-fixtures.cjs');
-const { recordDraw, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, traceClockSkew,
+const { recordDraw, fishPositionWitness, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, traceClockSkew,
   ownerFrameBatch, stepDraws, cadenceWithinBudget } = require('./browser-refresh-budget.cjs');
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
@@ -138,6 +138,9 @@ replicaPages = function* (body, frame) {
 `;
 const instrument = `
 const testData = { frames: [], steps: [], stepRequests: [], applied: [], sends: [], receives: [], merges: [], worldMerges: [], repairs: [], saves: [], liveBytes: [] };
+const takePositionWitness = ${strictBudget ? '(' + fishPositionWitness.toString() + ')' : 'null'};
+let currentPoseWitness;
+if (takePositionWitness) testData.poseWitnesses = [];
 const wireReceived = window.denseWireReceived = new Map(), wireSent = new Map(), wireIds = new TextDecoder();
 const wireTime = () => performance.timeOrigin + performance.now();
 const readWire = Network.prototype.receive;
@@ -366,6 +369,10 @@ window.denseCommitted = (target, patch, at) => {
     performance.mark(name);
     performance.clearMarks(name);
   }
+  if (takePositionWitness) {
+    currentPoseWitness = takePositionWitness(target, patch);
+    testData.poseWitnesses.push([patch.values.tick, currentPoseWitness]);
+  }
   const request = testData.stepRequests.at(-1);
   if (request?.tick === patch.values.tick && request.authority === undefined) request.authority = at - request.startAt;
   (amLeader() ? testData.steps : testData.applied).push({ tick: patch.values.tick, at });
@@ -398,7 +405,7 @@ for (const [object, method, name] of [
   };
 }
 if (${Boolean(values['rebuild-viewport'])}) renderer.applyMerge = () => {};
-(${recordDraw.toString()})(renderer, testData.frames, window.densePage, ${Boolean(values.trace)}, false, ${Boolean(checkRates && values.trace)});
+(${recordDraw.toString()})(renderer, testData.frames, window.densePage, ${Boolean(values.trace)}, false, ${Boolean(checkRates && values.trace)}, takePositionWitness && (() => currentPoseWitness));
 const ownerFrames = [];
 window.denseFlushFrames = () => new Promise(resolve => {
   const worker = typeof renderClient !== 'undefined' && renderClient.worker;
@@ -625,7 +632,9 @@ if (data.canvas) {
     frames.flush();
     postMessage({ denseFlushed: true });
   }, { capture: true });
-  (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)});
+  let poseWitness;
+  ${strictBudget ? 'const takeWitness = (' + fishPositionWitness.toString() + '); globalThis.denseCommitted = (target, patch) => { if (patch.values.tick !== undefined) poseWitness = takeWitness(target, patch); };' : ''}
+  (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)}, ${strictBudget ? "() => poseWitness" : "undefined"});
 }`) });
       }
       if (pathname === '/simulation-worker.js') return route.fulfill({
@@ -1207,11 +1216,12 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
       }
     }
   }
+  const observationSeconds = (ended - recent) / 1000;
   if (strictBudget) assert(schedule.unpresented.length === 0 && confirmed.missing === 0 &&
     commonCheckpoint && agreed.length === requests.length && matchedProofs === agreed.length &&
     stepComplete.n >= 9 && stepComplete.n === stepComplete.requested &&
     requests.slice(1).every((row, i) => row.tick - requests[i].tick === 500) && summaries.every(page => page.draw.over20 === 0 &&
-    cadenceWithinBudget(page, page.selectedFps) && page.requestToConfirmedFrame.requestsWithoutObservedFrame === 0) &&
+    cadenceWithinBudget(page, page.selectedFps, observationSeconds) && page.requestToConfirmedFrame.requestsWithoutObservedFrame === 0) &&
     (!values['refresh-budget'] || confirmed.over20 === 0 && stepComplete.over20 === 0 && summaries.every(page => page.requestToConfirmedFrame.over20 === 0)) &&
     (!values['commit-budget'] || confirmed.afterCommit.missing === 0 && confirmed.afterCommit.over20 === 0),
     '检查采样报告中的逐步提交、首帧及所选帧率的呈现间隔：' + JSON.stringify({
@@ -1219,7 +1229,7 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
       slowestFirstFrameMs: confirmed.max, commitOver20: stepComplete.over20,
       afterCommit: confirmed.afterCommit,
       pages: summaries.map(page => ({ rate: page.selectedFps ?? '默认', drawOver20: page.draw.over20,
-        cadencePassed: cadenceWithinBudget(page, page.selectedFps), maxPresentationGapMs: page.presented.max,
+        cadencePassed: cadenceWithinBudget(page, page.selectedFps, observationSeconds), maxPresentationGapMs: page.presented.max,
         maxMotionGapMs: page.visibleMotion.max }))
     }));
 }

@@ -34,14 +34,21 @@ test('画布读数对照同一结算步的鱼元位置，可以识别尚在两�
 
 test('默认节奏严格核对逐步画面，高帧节奏还需连续达到 20 毫秒目标', () => {
   const normal = { n: 50, over20: 0, startCovered: true, endCovered: true };
-  const page = { presented: { ...normal, over20: 50 }, visibleMotion: { ...normal, over20: 40 },
+  const page = { screenFps: 160, presentedFps: 120, presented: { ...normal, over20: 50 }, visibleMotion: { ...normal, over20: 40 },
     stepDraws: { expected: 20, missing: [], repeated: [] } };
   assert.ok(budget.cadenceWithinBudget(page, null));
-  assert.ok(!budget.cadenceWithinBudget(page, 120));
+  assert.ok(!budget.cadenceWithinBudget(page, 120, 10));
   page.stepDraws.missing = [1000];
   assert.ok(!budget.cadenceWithinBudget(page, null));
   page.presented = page.visibleMotion = normal;
-  assert.ok(budget.cadenceWithinBudget(page, 120));
+  assert.ok(budget.cadenceWithinBudget(page, 120, 10));
+});
+
+test('每秒实际呈现 20 帧不能通过 30 帧设置，即使相邻画面间隔都在容许范围', () => {
+  const page = { screenFps: 60, presentedFps: 20, presented: { n: 120, max: 50, startCovered: true, endCovered: true } };
+  assert.equal(budget.cadenceWithinBudget(page, 30, 6), false);
+  page.presentedFps = 30;
+  assert.equal(budget.cadenceWithinBudget(page, 30, 6), true);
 });
 
 test('连续多轮的图层跟踪可跨块读取，保留原始帧编号并拒绝截断', async () => {
@@ -227,6 +234,18 @@ test('请求到同一步确认画面的累计时间独立检查，并单独记�
   assert.equal(measured.requestToConfirmedFrame.max, 32);
   assert.equal(measured.requestToConfirmedFrame.over20, 1);
   assert.equal(measured.requestToConfirmedFrame.requestsWithoutObservedFrame, 1);
+});
+
+test('新步号带着旧鱼位的实际呈现不能提前结束计时', () => {
+  const requests = [{ tick: 500, committed: true, traceAt: 10000 }];
+  const old = { tick: 500, traceTs: 18000, drawStartTs: 16000, drawEndTs: 17000, poses: ['鱼', 4, 6], poseWitness: '旧位置' };
+  const fresh = { ...old, traceTs: 33000, drawStartTs: 31000, drawEndTs: 32000, poseWitness: '新位置' };
+  const page = { node: 'host', leader: 'host', frames: [], steps: [], poseWitnesses: [[500, '新位置']] };
+  frameSummary(page, { drawn: [], rows: [old, fresh], moving: [] }, 0, 100, [], requests);
+  assert.equal(requests[0].display.host.presented, 23);
+  delete requests[0].display;
+  frameSummary(page, { drawn: [], rows: [old], moving: [] }, 0, 100, [], requests);
+  assert.equal(requests[0].display, undefined);
 });
 
 test('同一步取较迟呈现的一端，任一端缺帧都算缺失', () => {

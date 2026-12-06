@@ -53,7 +53,18 @@ function traceInstant(ts, clock) {
   return { at: ts + clock.offsetUs, low: ts + clock.bounds[0] - 1, high: ts + clock.bounds[1] + 1 };
 }
 
-function recordDraw(renderer, frames, page, trace, owner = false, checkFishPositions = false) {
+function fishPositionWitness(world, patch) {
+  const frame = patch.tables.fishes?.frame, sample = [];
+  if (!frame?.length) return '[]';
+  const stride = Math.ceil(frame.length / 24);
+  const start = Math.floor(patch.values.tick / 500) % stride;
+  for (let i = start; i < frame.length; i += stride) {
+    const id = frame.idAt(i), fish = world.data.fishes[id];
+    sample.push(id, fish?.x, fish?.y, fish?.facing);
+  }
+  return JSON.stringify(sample);
+}
+function recordDraw(renderer, frames, page, trace, owner = false, checkFishPositions = false, readFishWitness) {
   const draw = renderer.draw.bind(renderer);
   const glyphIds = new Map();
   renderer.draw = (...args) => {
@@ -92,7 +103,7 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
     }
     frames.push({ sequence, at: performance.timeOrigin + start, draw: drawMs, ...(owner && { owner }),
       ...(trace && { beforeMark: performance.timeOrigin + beforeMark, afterMark: performance.timeOrigin + afterMark }),
-      tick: args[0].data.tick, visible, poses, ...(checkFishPositions && { intermediateFishCells }) });
+      tick: args[0].data.tick, visible, poses, ...(readFishWitness && { poseWitness: readFishWitness() }), ...(checkFishPositions && { intermediateFishCells }) });
   };
 }
 
@@ -328,8 +339,10 @@ function stepDraws(frames, requests) {
   return { expected: counts.size, missing, repeated };
 }
 
-function cadenceWithinBudget(page, rate) {
+function cadenceWithinBudget(page, rate, seconds) {
   if (rate === null) return page.stepDraws.expected > 0 && !page.stepDraws.missing.length && !page.stepDraws.repeated.length;
+  const available = Math.min(rate, page.screenFps), frameMargin = 1 / seconds;
+  if (!(page.presentedFps >= available * .9 - frameMargin && page.presentedFps <= rate * 1.05 + frameMargin)) return false;
   if (rate < 50) return page.presented.startCovered && page.presented.endCovered &&
     page.presented.n > 0 && page.presented.max <= 1000 / rate + 20;
   return [page.presented, page.visibleMotion].every(row => row.over20 === 0 && row.n >= 20 && row.startCovered && row.endCovered);
@@ -345,9 +358,15 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
   const firstMoving = new Map();
   for (const frame of presentations.moving) if (!firstMoving.has(frame.tick)) firstMoving.set(frame.tick, frame.at);
   const firstVisible = new Map();
-  for (const frame of presentations.rows) if (frame.poses?.length && !firstVisible.has(frame.tick)) firstVisible.set(frame.tick, frame);
+  const witnesses = page.poseWitnesses && new Map(page.poseWitnesses);
+  for (const frame of presentations.rows) {
+    if (!frame.poses?.length || firstVisible.has(frame.tick)) continue;
+    if (witnesses && (!witnesses.has(frame.tick) || witnesses.get(frame.tick) !== frame.poseWitness)) continue;
+    firstVisible.set(frame.tick, frame);
+  }
   const commits = authority.filter(inWindow);
   const visibleAfterCommit = commits.map(commit => firstMoving.get(commit.tick) - commit.at).filter(ms => Number.isFinite(ms) && ms >= 0);
+  const presentedFrames = presentations.rows.filter(inWindow);
   const requestToConfirmed = [];
   const endName = page.node === page.leader ? 'host' : 'peer';
   for (const request of requests) {
@@ -369,14 +388,15 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
     drawCpu: distribution(presentations.drawn.filter(inWindow).map(frame => frame.drawCpu)),
     presented: cadence(presentations.rows, start, end),
     visibleMotion: cadence(presentations.moving, start, end),
-    framesPresented: presentations.rows.filter(inWindow).length,
+    framesPresented: presentedFrames.length,
+    presentedFps: presentedFrames.length * 1000 / (end - start),
     ...(presentations.rows.some(row => row.intermediateFishCells !== undefined) && {
       framesBetweenSteps: presentations.rows.filter(row => inWindow(row) && row.intermediateFishCells > 0).length
     }),
     framesWithMotion: presentations.moving.filter(inWindow).length,
     longestPresentationGaps: presentations.longestGaps,
     longestMotionGaps: presentations.longestMotionGaps,
-    drawToPresent: distribution(presentations.rows.filter(inWindow).map(frame => frame.drawToPresent)),
+    drawToPresent: distribution(presentedFrames.map(frame => frame.drawToPresent)),
     authorityToVisibleMotion: { ...distribution(visibleAfterCommit), commitsWithoutObservedMotion: commits.length - visibleAfterCommit.length },
     requestToConfirmedFrame: { ...distribution(requestToConfirmed), requestsWithoutObservedFrame: requests.length - requestToConfirmed.length }
   };
@@ -443,5 +463,5 @@ function matchStepStarts(requests, peers, hostMarks = new Map(), peerMarks = new
   }
 }
 
-module.exports = { recordDraw, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts,
+module.exports = { recordDraw, fishPositionWitness, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts,
   calibrateTraceClock, traceClockSkew, ownerFrameBatch, stepDraws, cadenceWithinBudget };
