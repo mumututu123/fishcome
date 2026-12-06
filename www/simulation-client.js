@@ -40,8 +40,10 @@ export function startSimulationClock(readTick, update, { requestFrame } = {}) {
       // can still subscribe to the pulse at the deadline.
       function onFrame() {
         if (triggered) return;
-        if (Date.now() >= due) wake();
-        else observeFrame(onFrame);
+        // A pulse just before the deadline can arm a short timer while the
+        // original timer is still waiting for the browser to dispatch it.
+        if (due - Date.now() <= 2) wake();
+        if (!triggered) observeFrame(onFrame);
       }
       setTimeout(() => { if (!triggered) observeFrame(onFrame); }, Math.max(0, delay - 2 * Math.ceil(1000 / 60)));
     }

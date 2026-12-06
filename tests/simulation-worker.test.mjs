@@ -116,6 +116,31 @@ test('预订显示回调的计时器晚一帧时，仍能赶上到期的显示�
   assert.deepEqual(updates, [1500]);
 });
 
+test('到期前最后一个显示回调可补订短定时器，避免长定时器迟到一帧', t => {
+  let now = 1000, frame;
+  const timers = [], updates = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => {
+    timers.push({ run, at: now + delay + (delay === CONFIG.step ? 7 : 0) });
+  });
+  function advance(instant) {
+    now = instant;
+    for (const timer of timers.filter(timer => !timer.ran && timer.at <= now)) {
+      timer.ran = true;
+      timer.run();
+    }
+  }
+  startSimulationClock(() => 1000, () => updates.push(now), { requestFrame: run => { frame = run; } });
+  advance(1499);
+  frame();
+  assert.deepEqual(updates, [], '显示在到期前经过时不能提前结算');
+  advance(1500);
+  assert.deepEqual(updates, [1500]);
+  advance(1507);
+  frame();
+  assert.deepEqual(updates, [1500], '原定时器和下一帧晚到时不能重复结算');
+});
+
 test('页面长时间停发显示脉冲时，计时器继续结算且只保留一个待处理脉冲', t => {
   let now = 1000, tick = now;
   const timers = [], frames = [], steps = [];
