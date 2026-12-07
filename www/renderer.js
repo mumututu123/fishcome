@@ -115,26 +115,41 @@ export class Renderer {
   seaweedScreen(cell) { const progress = Math.max(0, Math.min(1, (Date.now() - (cell.swayAt || 0)) / CONFIG.step)), x = Number.isFinite(cell.swayFromX) ? cell.swayFromX + deltaX(cell.x, cell.swayFromX) * progress : cell.x; return this.screen(x, cell.y); }
   zoom(value) { this.scale = Math.min(2, Math.max(.4, value)); }
   glyph(ctx, ch, color, x, y, size, alpha = 1, glow = false) {
-    this.glyphs ||= new Map();
-    const pad = glow ? 6 : 1, pixels = Math.ceil(size + pad * 2);
-    const id = `${ch}:${color}:${size.toFixed(2)}:${pixels}:${glow}`;
-    let sprite = this.glyphs.get(id);
+    const byGlow = this.glyphVariants ??= [new Map(), new Map()];
+    const stable = typeof ch === 'string' && typeof color === 'string' && typeof size === 'number' && typeof glow === 'boolean';
+    if (stable && this.glyphSize !== size) {
+      this.glyphSize = size;
+      for (const variants of byGlow) variants.clear();
+    }
+    const variants = stable ? byGlow[glow ? 1 : 0] : undefined, pad = glow ? 6 : 1;
+    let colors = variants?.get(ch), sprite = colors?.get(color);
     if (!sprite) {
-      const canvas = spriteCanvas();
-      canvas.width = canvas.height = pixels;
-      const g = canvas.getContext('2d', this.glyphContextOptions);
-      g.fillStyle = color;
-      g.font = `${Math.max(3, size * .85)}px ${FONT}`;
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      if (glow) { g.shadowBlur = 4; g.shadowColor = color; }
-      g.fillText(ch, pad + size / 2, pad + size / 2, size);
-      sprite = finishSprite(canvas);
-      this.glyphs.set(id, sprite);
-      if (this.glyphs.size > 4096) {
-        const oldest = this.glyphs.keys().next().value;
-        this.glyphs.get(oldest).close?.();
-        this.glyphs.delete(oldest);
+      const glyphs = this.glyphs ??= new Map(), pixels = Math.ceil(size + pad * 2);
+      const id = `${ch}:${color}:${size.toFixed(2)}:${pixels}:${glow}`;
+      sprite = glyphs.get(id);
+      if (!sprite) {
+        const canvas = spriteCanvas();
+        canvas.width = canvas.height = pixels;
+        const g = canvas.getContext('2d', this.glyphContextOptions);
+        g.fillStyle = color;
+        g.font = `${Math.max(3, size * .85)}px ${FONT}`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        if (glow) { g.shadowBlur = 4; g.shadowColor = color; }
+        g.fillText(ch, pad + size / 2, pad + size / 2, size);
+        sprite = finishSprite(canvas);
+        glyphs.set(id, sprite);
+        if (glyphs.size > 4096) {
+          const oldest = glyphs.keys().next().value;
+          glyphs.get(oldest).close?.();
+          glyphs.delete(oldest);
+          for (const variants of byGlow) variants.clear();
+          colors = undefined;
+        }
+      }
+      if (variants) {
+        if (!colors) variants.set(ch, colors = new Map());
+        colors.set(color, sprite);
       }
     }
     ctx.globalAlpha = alpha;

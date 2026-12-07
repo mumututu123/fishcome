@@ -67,6 +67,43 @@ test('缩放跨过整像素时，发光字使用当前尺寸的位图', async t 
   assert.deepEqual(widths, [31, 30, 31]);
 });
 
+test('重复绘制同字号的鱼元直接复用字形，位图淘汰后按原样重建', async t => {
+  const { Renderer } = await import('../www/renderer.js');
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    createElement() { return { getContext() { return { fillText() {} }; }, close() { this.closed = true; } }; }
+  } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
+  const renderer = Object.create(Renderer.prototype), images = [];
+  const ctx = { drawImage(image) { assert(!image.closed); images.push(image); } };
+  const format = t.mock.method(Number.prototype, 'toFixed', Number.prototype.toFixed);
+  function draw(x) {
+    renderer.glyph(ctx, '鱼', '#abcdef', x, 0, 18);
+    renderer.glyph(ctx, '鱼', '#abcdef', x, 0, 18, .75, true);
+    renderer.glyph(ctx, '鱼', '#aabbcc', x, 0, 18);
+  }
+  draw(0);
+  const initialFormats = format.mock.callCount();
+  for (let x = 1; x < 4; x++) draw(x);
+  assert.equal(format.mock.callCount(), initialFormats, '同字号颜色和发光不变时无需再格式化字形键');
+  assert.deepEqual(images.slice(3, 6), images.slice(0, 3));
+  assert.deepEqual(images.slice(0, 3).map(image => image.width), [20, 30, 20]);
+  assert.notEqual(images[0], images[2]);
+  const first = images[0];
+  for (let i = 0; i < 4096; i++) renderer.glyph(ctx, '鱼', '#' + i.toString(16).padStart(6, '0'), 0, 0, 18);
+  assert.equal(first.closed, true);
+  renderer.glyph(ctx, '鱼', '#abcdef', 0, 0, 18);
+  assert.notEqual(images.at(-1), first);
+  assert.equal(images.at(-1).width, first.width);
+
+  const legacyColor = ['#112233'];
+  renderer.glyph(ctx, '鱼', legacyColor, 0, 0, 18);
+  const legacyImage = images.at(-1);
+  legacyColor[0] = '#445566';
+  renderer.glyph(ctx, '鱼', legacyColor, 0, 0, 18);
+  assert.notEqual(images.at(-1), legacyImage, '旧档的颜色值变化后使用新的位图');
+});
+
 test('浏览器的近似一倍像素比仍以一倍绘制，真实的非整数缩放保持原样', async () => {
   const { Renderer } = await import('../www/renderer.js');
   const transforms = [], canvas = { getContext: () => ({ setTransform: (...args) => transforms.push(args) }) };
