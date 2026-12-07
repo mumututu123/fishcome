@@ -65,6 +65,34 @@ test('繁殖合体的虚拟鱼无需查找整海普通队形，实际游动方�
   assert.deepEqual(idleMotion(w, pair, at, working, center), expected);
 });
 
+test('海中没有活动配对时，计算队形无需逐条查询配对', () => {
+  const w = world(), at = Math.ceil(t / 60000) * 60000;
+  const ids = [10, 18, 26].map(x => fish(w, x, 20));
+  w.breedingState = () => assert.fail('空配对表不需要逐条查询');
+  const school = context(w, at).school;
+  assert.equal(school.size, 3);
+  assert.equal(school.get(ids[0]), school.get(ids[1]));
+  assert.equal(school.get(ids[0]), school.get(ids[2]));
+});
+
+test('密集队形只为实际查询到的领队计算游向', () => {
+  const at = Date.UTC(2025, 5, 15, 12, 17);
+  const w = new World(at, 'formation', { populate: false }), groups = new Map();
+  for (let i = 0; i < 1200; i++) {
+    const id = 'fish-' + String(i).padStart(4, '0');
+    w.data.fishes[id] = { id, x: i % 250 * 4, y: 20 + Math.floor(i / 250) * 3, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const layout = w.bodyLayout(groups), scenery = new Map();
+  const expected = lifeContext(w, at, scenery, groups).school;
+  const working = lifeContext(w, at, scenery, groups, layout);
+  const id = 'fish-1199';
+  assert(expected.has(id));
+  assert.deepEqual(working.schoolFor(working.points.get(id)), expected.get(id));
+  assert.equal(layout.school.leaders.filter(Boolean).length, 1);
+  assert.deepEqual([...working.school], [...expected]);
+});
+
 test('每条鱼的小性格稳定，创建、自然出生标识和旧鱼都有自然描述', () => {
   const w = world(), id = fish(w), saved = w.serialize();
   assert.equal(personality(id), personality(saved.fishes[id].id)); assert(personalityText(id));
@@ -175,6 +203,14 @@ test('成批游动直接读取已选的避让方向，饥饿和正在配对的�
   for (const fish of roster.slice(0, 2)) assert.deepEqual(avoid(fish.id, fish), idleMotion(w, fish, at, working));
   assert.equal(avoid('hungry', w.data.fishes.hungry), undefined);
   assert.equal(avoid('alone', w.data.fishes.alone), undefined);
+  const right = w.data.fishes.right, point = working.points.get(right.id), getPoint = working.points.get;
+  const rightDirection = idleMotion(w, right, at, working);
+  let lookups = 0;
+  working.points.get = function (id) { lookups++; return getPoint.call(this, id); };
+  assert.deepEqual(avoid(right.id, right, point.slot), rightDirection);
+  assert.equal(lookups, 0, '排名仍指向这条鱼，可以直接读取位置');
+  assert.deepEqual(avoid(right.id, right, point.slot + 1), rightDirection);
+  assert.equal(lookups, 1, '缺少或错开的排名仍按鱼号找回正确位置');
   w.data.breeding = { pair: { id: 'pair', status: 'active', male: 'left', female: 'right' } };
   assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(), undefined);
 });

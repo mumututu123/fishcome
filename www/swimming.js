@@ -216,10 +216,11 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   function aimSingle(entry, row, prepare) {
     const [id, cells, , swimmer] = entry, fish = swimmer.fish;
     const sight = foodsNear && (!nearFood || swimmer.slot === undefined || nearFood[swimmer.slot]) ? foodsNear : null;
-    const planned = freeIntents && now - fish.lastFed >= CONFIG.hunger && swimmer.intended;
+    const intended = freeIntents && swimmer.intended;
+    const planned = intended && now - fish.lastFed >= CONFIG.hunger ? intended : undefined;
     const wander = !sight && planned;
     if (!sight && !wander && escape === undefined) escape = ambient.packedAvoidance() || false;
-    const direction = wander || !sight && escape && escape(id, fish) ||
+    const direction = wander || !sight && escape && escape(id, fish, swimmer.rank) ||
       chooseDirection(world, id, fish, cells, null, swimmer.hull.bounds, now, ambient, sight, canEat, planned, midpoint, idleDirection);
     const avoid = avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3];
     if (prepare) packed.put(row, swimmer, direction, avoid, previous);
@@ -289,7 +290,8 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       continue;
     }
     const sight = foodsNear && (!nearFood || swimmer?.slot === undefined || nearFood[swimmer.slot]) ? foodsNear : null;
-    const planned = freeIntents && now - f.lastFed >= CONFIG.hunger && swimmer?.intended;
+    const intended = freeIntents && swimmer?.intended;
+    const planned = intended && now - f.lastFed >= CONFIG.hunger ? intended : undefined;
     // Food and school points are fixed before movement. The next geometry probe needs the current grid.
     flush();
     if (ordinal === undefined && !pair && world.movingFish) f = world.movingFish(f);

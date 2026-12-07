@@ -3,16 +3,14 @@ import assert from 'node:assert/strict';
 import { schoolMembership } from '../www/fish-school.js';
 import { fishNeighbors, placeSchoolCenter, schoolBuckets } from '../www/life-neighbors.js';
 
-test('单鱼查询与全海依次组队一致，保留单向可见、繁殖占用、后来招募和不同查询顺序', () => {
+test('按领队编号记录的队形与全海依次组队一致，保留单向可见、繁殖占用和后来招募', () => {
   for (const count of [48, 640]) {
     const points = Array.from({ length: count }, (_, slot) => ({ id: String(slot), slot }));
-    const next = [], possible = points.map(p => [p.slot]);
+    const next = [];
     const eligible = p => p.slot % 11 !== 2;
     for (const p of points) {
       next[p.slot] = [31, -6, 7, -1, 3, -15].map(offset => points[(count + p.slot + offset) % count]);
-      for (const q of next[p.slot]) possible[q.slot].push(p.slot);
     }
-    for (const leaders of possible) leaders.sort((a, b) => a - b);
     const full = new Map();
     for (const p of points) {
       if (!eligible(p) || full.has(p.id)) continue;
@@ -20,8 +18,14 @@ test('单鱼查询与全海依次组队一致，保留单向可见、繁殖占�
       if (companions.length < 2) continue;
       for (const q of [p, ...companions]) full.set(q.id, p.id);
     }
-    const member = schoolMembership(points, p => possible[p.slot], p => next[p.slot], eligible, p => p.id, () => full);
-    for (const p of [...points].reverse()) assert.equal(member(p), full.get(p.id));
+    const leaders = schoolMembership(points, Uint8Array.from(points, eligible), (p, free, out) => {
+      out.length = 0;
+      for (const q of next[p.slot]) {
+        if (free[q.slot]) out.push(q);
+        if (out.length === 4) break;
+      }
+    });
+    for (const p of [...points].reverse()) assert.equal(points[leaders[p.slot] - 1]?.id, full.get(p.id));
   }
 });
 

@@ -269,31 +269,33 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return geometry.leaders[p.slot];
   }
-  const makeSchool = () => {
-    const school = new Map();
-    if (now % 60000 >= 18000) return school;
-    const available = Uint8Array.from(ordered, p => !world.breedingState(p.id));
-    const companions = [], { sorted } = neighborhood();
-    for (const p of ordered) {
-      if (!available[p.slot]) continue;
-      sorted(p, nearObstacle[p.slot], available, companions);
-      if (companions.length < 2) continue;
-      const motion = leaderMotion(p);
-      school.set(p.id, motion); available[p.slot] = 0;
-      for (const q of companions) { school.set(q.id, motion); available[q.slot] = 0; }
-    }
+  function assignSchools(onGroup) {
+    const available = hasActiveBreeding(world.data)
+      ? Uint8Array.from(ordered, p => !world.breedingState(p.id))
+      : new Uint8Array(ordered.length).fill(1);
+    const { sorted } = neighborhood();
+    return schoolMembership(ordered, available, (point, free, out) => sorted(point, nearObstacle[point.slot], free, out), onGroup);
+  }
+  const schoolOpen = now % 60000 < 18000;
+  let school, assignments;
+  function schoolMap() {
+    if (school) return school;
+    school = new Map();
+    if (schoolOpen) assignSchools((leader, companions) => {
+      const motion = leaderMotion(leader);
+      school.set(leader.id, motion);
+      for (const member of companions) school.set(member.id, motion);
+    });
     return school;
-  };
-  // Public callers retain a snapshot. In a step the school is consulted only
-  // after hunger, environmental events and collision avoidance have all passed.
-  let school = sharedLayout ? undefined : makeSchool();
-  let membership;
+  }
+  // Public callers retain a snapshot. The simulation resolves the leader's
+  // motion only when a fish actually follows that school.
+  if (!sharedLayout) schoolMap();
   function schoolFor(p) {
     if (school) return school.get(p.id);
-    if (now % 60000 >= 18000) return;
-    membership ??= schoolMembership(ordered, q => neighborhood().schoolSources(q, nearObstacle),
-      q => neighbors.get(q.id), q => !world.breedingState(q.id), leaderMotion, () => school ??= makeSchool());
-    return membership(p);
+    if (!schoolOpen) return;
+    const leader = (assignments ??= assignSchools())[p.slot];
+    if (leader) return leaderMotion(ordered[leader - 1]);
   }
   let familiarFish;
   function knowsFish(id) {
@@ -370,9 +372,10 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     if (!sharedLayout || event?.kind === 'meeting' || event?.kind === 'parade' || hasActiveBreeding(world.data)) return;
     const nearest = neighborhood().packedCrowd();
     if (!nearest) return;
-    return (id, fish) => {
+    return (id, fish, rank) => {
       if (fish.id !== id || now - fish.lastFed >= 86400000) return;
-      const point = points.get(id);
+      const ranked = ordered[rank];
+      const point = ranked?.id === id ? ranked : points.get(id);
       if (!point) return;
       const other = ordered[nearest[point.slot]];
       if (!other || nearObstacle[point.slot] && !clearLine(point, other, blockedRows)) return;
@@ -381,7 +384,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     };
   }
   const context = { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
-    knowsFish: sharedLayout && knowsFish, packedAvoidance, get school() { return school ??= makeSchool(); }, weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
+    knowsFish: sharedLayout && knowsFish, packedAvoidance, get school() { return schoolMap(); }, weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
   return context;
 }
 export function updateLife(world, now, context) {

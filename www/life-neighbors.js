@@ -62,14 +62,6 @@ export function fishNeighbors(geometry, canSeeLine) {
     const gap = Math.abs(a - b);
     return Math.min(gap, WORLD_WIDTH - gap);
   }
-  function schoolSources(point, obstacles) {
-    const sources = [point.slot];
-    for (const bin of collect(point, 12)) for (const p of bin) {
-      if (p === point || Math.abs(p.y - point.y) > 12 || horizontalDistance(point.x, p.x) > 12) continue;
-      if (!obstacles[p.slot] || canSeeLine(p, point)) sources.push(p.slot);
-    }
-    return sources.sort((a, b) => a - b);
-  }
   const compare = (a, b) => distances[a] - distances[b] || ranks.get(ordered[a]) - ranks.get(ordered[b]);
   function scanSchoolBin(p, obstacle, available, bx, by, visible) {
     const col = bx < 0 ? bx + columns : bx >= columns ? bx - columns : bx;
@@ -170,7 +162,7 @@ export function fishNeighbors(geometry, canSeeLine) {
     if (!best || !obstacle || canSeeLine(p, best)) return best;
     return crowded(p, radius, obstacle); // A blocked nearest fish can have a visible runner-up.
   }
-  return { visitPairPartners, sorted, schoolSources, packedCrowd, crowded: numericOrder ? nearestBody : crowded };
+  return { visitPairPartners, sorted, packedCrowd, crowded: numericOrder ? nearestBody : crowded };
 }
 
 function packCrowdedBodies(geometry, size) {
