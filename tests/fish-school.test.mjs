@@ -105,6 +105,33 @@ test('已建立密集避让索引时，组队复用同一份坐标且保持跨�
   assert.deepEqual(neighbors.sorted(p, true, free), neighbors.sorted(p, true).filter(q => free[q.slot]).slice(0, 4));
 });
 
+test('开阔水域的伙伴观察复用密集坐标并从鱼序中截取规定数量', () => {
+  let reads = 0;
+  const ordered = Array.from({ length: 173 }, (_, slot) => ({ slot,
+    get x() { reads++; return (1000 + slot * 17 % 109 / 2 - 22) % 1000; },
+    y: slot * 31 % 45 / 2, halfWidth: 1, halfHeight: 1
+  }));
+  const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])), denseCrowd: true, ordinalIds: true };
+  const buckets = schoolBuckets(geometry);
+  for (const p of ordered) placeSchoolCenter(buckets, p);
+  const visible = (p, q) => (p.slot * 2 + q.slot) % 3 === 0;
+  const neighbors = fishNeighbors(geometry, visible), obstacles = new Uint8Array(ordered.length);
+  const expected = ordered.map(p => neighbors.sorted(p, false).filter(q => q.slot > p.slot).sort((a, b) => a.slot - b.slot));
+  neighbors.packedCrowd();
+  reads = 0;
+  for (const p of ordered) {
+    const visited = [];
+    assert.equal(neighbors.visitPairPartners(p, 6, obstacles, (_, q) => visited.push(q)), Math.min(6, expected[p.slot].length));
+    assert.deepEqual(visited, expected[p.slot].slice(0, 6));
+  }
+  assert.equal(reads, 0, '同一套鱼位应服务伙伴观察和避让');
+
+  obstacles.fill(1);
+  const origin = ordered[5], accepted = [];
+  neighbors.visitPairPartners(origin, 6, obstacles, (_, q) => accepted.push(q));
+  assert.deepEqual(accepted, expected[origin.slot].filter(q => visible(origin, q) || visible(q, origin)).slice(0, 6));
+});
+
 test('密集避让一次读取每条鱼的横坐标，旧坐标和遮挡仍按原距离与顺序选择', () => {
   const generation = slot => ({ slot, x: (1000 + slot * 17 % 109 / 2 - 22) % 1000,
     y: slot * 31 % 45 / 2, halfWidth: (slot * 3 % 27) / 2, halfHeight: (slot * 7 % 11) / 2 });

@@ -42,6 +42,14 @@ export function fishNeighbors(geometry, canSeeLine) {
     return found;
   }
   function visitPairPartners(p, remaining, obstacles, visit) {
+    const indexed = geometry.ordinalIds && !obstacles[p.slot] && packedIndex();
+    if (indexed) {
+      const { program, base, head, link, bits, words, hitsAt, bondHits } = indexed;
+      const count = program.bond_neighbors(base, p.slot, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2,
+        base + head * 4, base + link * 4, base + bits * 4, words, remaining, base + hitsAt * 4);
+      for (let i = 0; i < count; i++) visit(p, ordered[bondHits[i]]);
+      return count;
+    }
     let count = 0;
     for (const bin of collect(p, 12)) for (const q of bin) {
       if (geometry.ordinalIds ? p.slot >= q.slot : p.id >= q.id) continue;
@@ -183,14 +191,16 @@ function packCrowdedBodies(geometry, size) {
     const program = gridProgram(), base = Number(program.__heap_base.value);
     const link = count * 4, nearest = link + count, gap = nearest + count, head = gap + count;
     const selection = head + bins, school = selection + 4;
-    const bytes = base + school * Int32Array.BYTES_PER_ELEMENT + count;
+    const bits = school + Math.ceil(count / 4), words = Math.ceil(count / 32), hitsAt = bits + words;
+    const bytes = base + (hitsAt + count) * Int32Array.BYTES_PER_ELEMENT;
     const pages = Math.ceil((bytes - program.memory.buffer.byteLength) / 65536);
     if (pages > 0) program.memory.grow(pages);
-    geometry.crowdIndex = { program, base, link, nearest, gap, head, selection, school,
+    geometry.crowdIndex = { program, base, link, nearest, gap, head, selection, school, bits, words, hitsAt,
       coordinates: new Int32Array(program.memory.buffer, base, link),
       result: new Int32Array(program.memory.buffer, base + nearest * 4, count),
       selected: new Int32Array(program.memory.buffer, base + selection * 4, 4),
-      available: new Uint8Array(program.memory.buffer, base + school * 4, count) };
+      available: new Uint8Array(program.memory.buffer, base + school * 4, count),
+      bondHits: new Int32Array(program.memory.buffer, base + hitsAt * 4, count) };
   }
   const { program, base, link, nearest, gap, head, coordinates } = geometry.crowdIndex;
   let widest = 0;

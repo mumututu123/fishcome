@@ -151,6 +151,32 @@ int school_companions(const Center *fish, int i, int width, int height, int bin,
   return count;
 }
 
+// In open water, pair order is simply the order of the occupied slot bits.
+int bond_neighbors(const Center *fish, int i, int width, int height, int bin,
+                   const int *heads, const int *links, word *bits, int words, int limit, int *picked) {
+  const Center p = fish[i];
+  const int columns = width / bin;
+  const NearbyBins area = nearby_bins(p, width, height, bin, 24);
+  for (int y = area.top; y <= area.bottom; y++) for (int x = area.first; x <= area.last; x++) {
+    int column = x, center = p.x;
+    if (column < 0) { column += columns; center += width; }
+    else if (column >= columns) { column -= columns; center -= width; }
+    for (int j = heads[y * columns + column]; j >= 0; j = links[j]) {
+      if (j > i && absolute(fish[j].x - center) <= 24 && absolute(fish[j].y - p.y) <= 24) bits[j >> 5] |= 1u << (j & 31);
+    }
+  }
+  int count = 0;
+  for (int w = i >> 5; w < words; w++) {
+    word members = bits[w];
+    bits[w] = 0;
+    while (members && count < limit) {
+      picked[count++] = (w << 5) + __builtin_ctz(members);
+      members &= members - 1;
+    }
+  }
+  return count;
+}
+
 // The first unobstructed contact follows the glyph order chosen by the breeding rules.
 int canonical_midpoint(const byte *walls, int width, const int *male, int nm, int mx, int my, int mf,
                        const int *female, int nf, int fx, int fy, int ff) {
