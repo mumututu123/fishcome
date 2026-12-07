@@ -144,7 +144,7 @@ export class RenderClient {
   }
 
   hit(x, y) {
-    if (!this.visible) return this.renderer.hit(x, y);
+    if (!this.visible || this.ready !== this.generation) return this.renderer.hit(x, y);
     const request = ++this.hitId;
     return new Promise(resolve => {
       this.hits.set(request, resolve);

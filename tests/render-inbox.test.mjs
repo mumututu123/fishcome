@@ -4,7 +4,8 @@ import { RenderInbox } from '../www/render-inbox.js';
 import { RenderClient } from '../www/render-client.js';
 
 test('合流暂时重新装载同一片海时，只由屏幕上可见的画布绘制', () => {
-  const canvas = { style: {} }, render = new RenderClient({ canvas }, () => {});
+  const canvas = { style: {} }, hit = { kind: 'fish', id: 'fish' };
+  const render = new RenderClient({ canvas, hit: () => hit }, () => {});
   const messages = [], world = { data: { tick: 1000, chars: {} } };
   Object.assign(render, {
     worker: { postMessage(message) { messages.push(message); } },
@@ -20,6 +21,7 @@ test('合流暂时重新装载同一片海时，只由屏幕上可见的画布�
   assert.equal(canvas.style.opacity, '0');
   assert.equal(render.visible, true, '上一帧仍在屏幕上时，备用画布无需跟随每次结算再画');
   assert.equal(render.offer(world, []), undefined, '新一代画布尚未就绪，不接收新的提前结果');
+  assert.equal(render.hit(1, 2), hit, '新画面未就绪时，点击继续由页面处理');
 });
 
 function inbox() {
