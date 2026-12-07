@@ -230,13 +230,19 @@ function readPresentations(events, page, start, end, clock) {
     const childSurface = frame.owner || page.surface?.desynchronized === true || dispatchThreads.has(`${mark.pid}:${mark.tid}`);
     // A low-latency 2D canvas submits its own surface. Blink's page frame can
     // be acknowledged before that submission, so require its own Viz receipt.
-    const presented = childSurface ? canvasPresentation(mark, startMarks.get(`${frame.owner ? 'owner.' : ''}${frame.sequence + 1}`)?.ts ?? Infinity)?.presented
-      : presentation.get(mark.frame);
+    const feedback = childSurface && canvasPresentation(mark, startMarks.get(`${frame.owner ? 'owner.' : ''}${frame.sequence + 1}`)?.ts ?? Infinity);
+    const presented = childSurface ? feedback?.presented : presentation.get(mark.frame);
     if (childSurface && !(presented >= mark.endTs)) unverifiedCanvas++;
     if (!(presented >= mark.endTs)) continue;
     const at = frame.at + (presented - mark.ts) / 1000;
     displayed.set(presented, { ...frame, at, traceTs: presented, drawStartTs: mark.ts, drawEndTs: mark.endTs,
-      drawToPresent: (presented - mark.endTs) / 1000 });
+      drawToPresent: (presented - mark.endTs) / 1000,
+      ...(feedback && { compositor: {
+        drawToSubmission: (feedback.dispatch - mark.endTs) / 1000,
+        submissionToReceive: (feedback.received - feedback.dispatch) / 1000,
+        receiveToAggregate: (feedback.aggregate - feedback.received) / 1000,
+        aggregateToPresentation: (presented - feedback.aggregate) / 1000
+      } }) });
   }
   const rows = [...displayed.values()].sort((a, b) => a.at - b.at);
   const moving = [];
@@ -389,6 +395,7 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
     if (bounds ? !startFrame || !endFrame || startFrame.low < bounds[1] : frame.drawStartTs < request.traceAt) continue;
     const elapsed = ts => (ts + (clock?.offsetUs ?? 0) - request.traceAt) / 1000;
     const display = { drawStart: elapsed(frame.drawStartTs), drawEnd: elapsed(frame.drawEndTs), presented: elapsed(frame.traceTs) };
+    if (frame.compositor) display.compositor = frame.compositor;
     if (bounds) display.presentedUpper = (endFrame.high - bounds[0]) / 1000;
     const commit = presentations.commits?.get(request.tick);
     if (frame.drawStartTs >= commit && frame.traceTs >= frame.drawStartTs) display.afterCommit = (frame.traceTs - commit) / 1000;

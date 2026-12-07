@@ -162,8 +162,15 @@ test('独立画布必须找到同一子图层与实际合成器呈现', () => {
     viz('Graphics.Pipeline.DrawAndSwap', 2030, { ph: 'b', id2: { local: '0x1' } }),
     viz('Graphics.Pipeline.DrawAndSwap', 8000, { ph: 'e', id2: { local: '0x1' } }), viz('Display::FrameDisplayed', 8000)];
   const raw = JSON.stringify(trace).replace(/"(922337203685477570[12]|21)"/g, '$1');
-  const events = decodeGraphicsTrace(raw), page = { page: 'A', frames: [{ at: 1, sequence: 0, owner: true, poses: [1, 20, 30] }] };
-  assert.equal(readPresentations(events, page, 0, 15).rows[0].traceTs, 8000);
+  const events = decodeGraphicsTrace(raw), page = { page: 'A', node: 'A', leader: 'A',
+    frames: [{ at: 1, tick: 500, sequence: 0, owner: true, poses: [1, 20, 30] }] };
+  const shown = readPresentations(events, page, 0, 15);
+  assert.equal(shown.rows[0].traceTs, 8000);
+  const requests = [{ tick: 500, traceAt: 0, committed: true }];
+  frameSummary(page, shown, 0, 15, [], requests);
+  assert.deepEqual(requests[0].display.host.compositor, {
+    drawToSubmission: .01, submissionToReceive: .005, receiveToAggregate: .01, aggregateToPresentation: 5.975
+  });
   assert.equal(readPresentations(events.slice(0, -1), page, 0, 15).rows.length, 0);
   events[7].args = { status: 'canceled' };
   assert.equal(readPresentations(events, page, 0, 15).rows.length, 0);
