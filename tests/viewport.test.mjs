@@ -434,22 +434,33 @@ test('已确认的游动按鱼序号取方向，文字编号和后来的改位�
   const world = new World(500, 'observed-swims', { populate: false, ambient: false });
   world.data.fishes.f = { id: 'f', x: 10, y: 10, facing: 1 };
   world.data.fishes.g = { id: 'g', x: 13, y: 13, facing: 1 };
+  world.data.fishes.n = { id: 'n', x: 17, y: 16, facing: 1 };
   const renderer = Object.assign(Object.create(Renderer.prototype), { frameRate: 30, cell: 10, scale: 1, dpr: 1.5 });
   renderer.cellIndex(world);
   const swims = [];
   swims[0] = [0];
   swims[5] = [1];
-  swims[8] = ['f'];
+  swims[8] = ['f', 'n'];
+  const roster = ['g', 'f'];
+  let scans = 0;
+  roster.forEach = visit => { scans++; Array.prototype.forEach.call(roster, visit); };
   const patch = applyResult(world, { foodRevision: 0, patch: { values: { tick: 1000 }, swims, tables: {
     fishes: { set: [0, 1], remove: [], motion: Float64Array.of(13, 13, 1, 0, 0, 10, 10, 1, 0, 0) }
-  } } }, ['g', 'f']);
+  } } }, roster);
   Object.defineProperty(patch, 'swims', { get() { assert.fail('绘制线程无需把所有序号展开成鱼名'); } });
   renderer.worldChanged(world, patch, 'worker', 100);
+  worldEdited(world, 'archive');
+  renderer.worldChanged(world, null, 'archive');
   const first = renderer.fishPose(world, 'f', 100);
   assert((first.x - 9) * renderer.cell * renderer.dpr >= .5, '提交后的第一帧应已离开旧坐标');
   const pose = id => { const { x, y } = renderer.fishPose(world, id, 225); return [x, y]; };
   assert.deepEqual(pose('f'), [9.5, 9]);
   assert.deepEqual(pose('g'), [13.5, 14]);
+  assert.deepEqual(pose('n'), [16.5, 15]);
+  applyResult(world, { foodRevision: 0, patch: patch.workerChanges }, roster);
+  renderer.worldChanged(world, patch, 'worker', 100);
+  assert.deepEqual(pose('n'), [16.5, 15]);
+  assert.equal(scans, 1, '名册未换时，新鱼无需每步重查名册');
   world.data.fishes.f = { id: 'f', x: 11, y: 10, facing: 1 };
   renderer.worldChanged(world, { tables: { fishes: { set: [['f', world.data.fishes.f]], remove: [] } }, values: {} });
   assert.deepEqual(pose('f'), [11, 10]);

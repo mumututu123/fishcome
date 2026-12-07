@@ -82,6 +82,23 @@ test('采样用真实提交的位置列核对鱼元，无需在画布提交前�
   assert.deepEqual(frames.map(row => row.intermediateFishCells), [0, 1]);
 });
 
+test('没有抽到游动鱼元时仍须核对画面里的那条轨迹', () => {
+  const world = { data: { tick: 500, fishes: { f: { x: 15, y: 4, facing: 1 }, idle: { x: 10, y: 4, facing: 1 } } } };
+  const paths = new Map([['f', 5]]);
+  const cells = Array.from({ length: 192 }, (_, id) => ({ id, x: 0, y: 0 }));
+  const renderer = { draw() {}, width: 100, height: 100, frameRate: 30, swimIndex: () => paths,
+    paintedSize: 1, paintedFish: cells, paintedFishOwners: cells.map(({ id }) => id === 1 ? 'f' : 'idle'),
+    paintedCoordinates: Float64Array.from(cells.flatMap(({ id }) => [id === 1 ? 14 : 10, 4])),
+    screen(x, y) { return { x, y }; } };
+  const frames = [];
+  budget.recordDraw(renderer, frames, 'A', true, false, true);
+  renderer.draw(world);
+  renderer.paintedCoordinates[2] = 14.5;
+  renderer.draw(world);
+  assert.deepEqual(frames.map(row => row.stepMotionVisible), [false, true]);
+  assert(frames.every(row => row.poses.length === 96 * 3));
+});
+
 test('默认节奏严格核对逐步画面，高帧节奏还需连续达到 20 毫秒目标', () => {
   const normal = { n: 50, over20: 0, startCovered: true, endCovered: true };
   const page = { screenFps: 160, presentedFps: 120, presented: { ...normal, over20: 50 }, visibleMotion: { ...normal, over20: 40 },

@@ -88,11 +88,6 @@ export class SimulationRows {
     return slot?.removed || !slot ? this.byId.get(id) : slot;
   }
 
-  ordinal(id, slot = this.at(id)) {
-    const ordinal = slot?.ordinal;
-    return ordinal !== undefined && this.knownFish[ordinal] === id ? ordinal : this.knownFish.indexOf(id);
-  }
-
   aligned(refs) {
     const slots = this.slots;
     if (refs.length !== slots.length) return;

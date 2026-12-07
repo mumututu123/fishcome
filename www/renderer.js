@@ -34,19 +34,31 @@ function swimPose(out, fish, direction, progress) {
   return out;
 }
 
+const swimOrdinals = new WeakMap();
 class PackedSwimDirections {
   constructor(directions, rows) {
     this.directions = directions;
     this.rows = rows;
+    this.roster = rows.knownFish;
+  }
+  ordinal(id, slot = this.rows.at(id)) {
+    const ordinal = slot?.ordinal;
+    if (ordinal !== undefined && this.roster[ordinal] === id) return ordinal;
+    let ordinals = swimOrdinals.get(this.roster);
+    if (!ordinals) {
+      ordinals = new Map();
+      this.roster.forEach((name, index) => ordinals.set(name, index));
+      swimOrdinals.set(this.roster, ordinals);
+    }
+    return ordinals.get(id) ?? -1;
   }
   index() {
     if (!this.directions) return;
-    const { rows } = this;
-    this.codes = new Uint8Array(rows.knownFish.length);
+    this.codes = new Uint8Array(this.roster.length);
     this.directions.forEach((refs, direction) => {
       for (const ref of refs) {
-        const id = typeof ref === 'number' ? undefined : rowId(ref, rows.knownFish);
-        const ordinal = id === undefined ? ref : rows.ordinal(id);
+        const id = typeof ref === 'number' ? undefined : rowId(ref, this.roster);
+        const ordinal = id === undefined ? ref : this.ordinal(id);
         if (ordinal < 0) (this.extra ??= new Map()).set(id, direction);
         else this.codes[ordinal] = direction + 1;
       }
@@ -55,14 +67,14 @@ class PackedSwimDirections {
   }
   get(id, slot) {
     this.index();
-    const ordinal = this.rows.ordinal(id, slot);
+    const ordinal = this.ordinal(id, slot);
     if (ordinal < 0) return this.extra?.get(id);
     const code = this.codes[ordinal];
     if (code) return code - 1;
   }
   delete(id) {
     this.index();
-    const ordinal = this.rows.ordinal(id);
+    const ordinal = this.ordinal(id);
     if (ordinal < 0) this.extra?.delete(id);
     else this.codes[ordinal] = 0;
   }

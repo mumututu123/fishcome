@@ -91,16 +91,20 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
     const step = Math.max(1, Math.floor(visible / 96));
     const fishes = args[0].data.fishes, slots = checkFishPositions && simulationRows?.current(fishes);
     const paths = checkFishPositions && renderer.frameRate > 0 && renderer.swimIndex?.();
-    if (trace) for (let i = 0; i < visible; i += step) {
+    // Walk between sample points only until a sampled trajectory has visibly
+    // advanced. A moving fish can be the only one between two sample points.
+    if (trace) for (let i = 0; i < visible; i += paths && !stepMotionVisible ? 1 : step - i % step) {
+      const sampled = i % step === 0;
       const x = coordinates ? coordinates[i * 2] : cells[i * 3];
       const y = coordinates ? coordinates[i * 2 + 1] : cells[i * 3 + 1], size = renderer.paintedSize;
       if (x + size / 2 < 0 || y + size / 2 < 0 || x + size / 2 >= renderer.width || y + size / 2 >= renderer.height) continue;
-      if (checkFishPositions) {
-        const cell = cells[i], id = renderer.paintedFishOwners[i], slot = slots ? slots.at(id) : undefined;
+      const id = renderer.paintedFishOwners?.[i];
+      const direction = !stepMotionVisible && paths ? paths.get(id) : undefined;
+      if (checkFishPositions && (sampled || direction !== undefined)) {
+        const cell = cells[i], slot = slots ? slots.at(id) : undefined;
         const fish = slot?.frame ? slot.frame.readPose(slot.index, authority) : slot?.value ?? fishes[id];
         const end = renderer.screen(fish.x + fish.facing * cell.x, fish.y + cell.y);
-        if (Math.abs(x - end.x) > .01 || Math.abs(y - end.y) > .01) intermediateFishCells++;
-        const direction = !stepMotionVisible ? paths?.get?.(id) : undefined;
+        if (sampled && (Math.abs(x - end.x) > .01 || Math.abs(y - end.y) > .01)) intermediateFishCells++;
         if (direction !== undefined) {
           const dx = direction % 3 - 1, dy = Math.floor(direction / 3) - 1;
           const across = dx * (x - end.x) + Math.abs(dx) * size;
@@ -111,6 +115,7 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
             (across >= .1 || down >= .1);
         }
       }
+      if (!sampled) continue;
       const glyph = (coordinates ? cells[i] : cells[i * 3 + 2]).id;
       let ordinal = glyphIds.get(glyph);
       if (ordinal === undefined) { ordinal = glyphIds.size; glyphIds.set(glyph, ordinal); }
