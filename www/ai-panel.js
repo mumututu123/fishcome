@@ -1,7 +1,14 @@
 // Standalone UI controller for the optional, secret-unlocked local AI panel.
 // Keeps www/app.js clean and decoupled from model asset sync and inference UI.
 
-import { BOT_STATES, LocalAIBotController, RUOZHIBA_PROFILE, createSecretTapUnlock } from './ai-bot.js';
+import {
+  AI_PROFILES,
+  BOT_STATES,
+  LocalAIBotController,
+  buildReplyContextInput,
+  createSecretTapUnlock,
+  recommendProfileId,
+} from './ai-bot.js';
 
 function formatBytesMB(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -13,13 +20,14 @@ function isActiveDownloadPhase(phase) {
 }
 
 export function mountLocalAIPanel({
-  profile = RUOZHIBA_PROFILE,
   getMeta,
   getPeerHints,
-  getPromptSeed,
-  onLocalMessage,
+  getRecentChats,
+  getDraftText,
+  onSendReply,
   onToast = () => {},
   doc = document,
+  env = globalThis,
 } = {}) {
   const byId = id => doc.getElementById(id);
   const el = {
@@ -27,7 +35,7 @@ export function mountLocalAIPanel({
     toggle: byId('aiBotToggle'),
     panel: byId('aiBotPanel'),
     status: byId('aiBotStatus'),
-    ragToggle: byId('aiBotRagToggle'),
+    modelSelect: byId('aiBotModelSelect'),
     sourceWrap: byId('aiBotSourceWrap'),
     sourceSelect: byId('aiBotSourceSelect'),
     sourceInput: byId('aiBotSourceInput'),
@@ -45,28 +53,43 @@ export function mountLocalAIPanel({
   };
   if (!el.toggle || !el.panel || !el.chatTitle) return null;
 
+  const recommendedId = recommendProfileId(env);
+  let activeProfile = AI_PROFILES[recommendedId] || Object.values(AI_PROFILES)[0];
   let diskState = null;
-  let scannedPeers = [];
   let pollTimer = null;
   let actionBusy = false;
+  let panelEpoch = 0;
+  let scanSeq = 0;
+  let cancelledByUser = false;
 
   const unlockGate = createSecretTapUnlock({ requiredTaps: 5, windowMs: 2000 });
   const bot = new LocalAIBotController({
-    profile,
+    profile: activeProfile,
     onStateChange: () => render(),
   });
+
+  if (el.modelSelect) {
+    el.modelSelect.replaceChildren();
+    for (const p of Object.values(AI_PROFILES)) {
+      const opt = doc.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.id === recommendedId ? `${p.label}（推荐）` : p.label;
+      el.modelSelect.append(opt);
+    }
+    el.modelSelect.value = activeProfile.id;
+  }
 
   if (unlockGate.isUnlocked()) {
     el.toggle.hidden = false;
   }
 
-  async function postLocalAsset(path, extra = {}) {
+  async function postLocalAsset(path, extra = {}, assetId = activeProfile.assetId) {
     const meta = getMeta?.();
     if (!meta?.token) throw new Error('本地启动器未就绪');
     const res = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: meta.token, assetId: profile.assetId, ...extra }),
+      body: JSON.stringify({ token: meta.token, assetId, ...extra }),
     });
     let data = null;
     try {
@@ -90,26 +113,28 @@ export function mountLocalAIPanel({
   function schedulePoll() {
     stopPoll();
     if (el.panel.hidden || !isActiveDownloadPhase(diskState?.phase)) return;
+    const epoch = panelEpoch;
+    const assetId = activeProfile.assetId;
     pollTimer = setTimeout(async () => {
       pollTimer = null;
-      await refreshStatus();
+      await refreshStatus(epoch, assetId);
     }, 400);
   }
 
   function renderSourceOptions(peers, hasDefaultExt = false) {
-    scannedPeers = Array.isArray(peers) ? peers : [];
+    const list = Array.isArray(peers) ? peers : [];
     const prev = el.sourceSelect.value;
     el.sourceSelect.replaceChildren();
 
     const autoOpt = doc.createElement('option');
     autoOpt.value = '';
-    const readyCount = scannedPeers.filter(p => p.ready).length;
+    const readyCount = list.filter(p => p.ready).length;
     autoOpt.textContent = readyCount > 0
       ? `自动（已发现 ${readyCount} 位内网同事有模型）`
       : (hasDefaultExt ? '自动（优先内网同事，无则走外网）' : '自动（优先内网同事，外网地址待定）');
     el.sourceSelect.append(autoOpt);
 
-    for (const p of scannedPeers) {
+    for (const p of list) {
       const opt = doc.createElement('option');
       opt.value = p.url;
       opt.textContent = `内网同事 ${p.host}${p.ready ? ' · 已有模型' : ' · 暂无模型'}`;
@@ -128,27 +153,34 @@ export function mountLocalAIPanel({
   }
 
   async function scanSources() {
+    const seq = ++scanSeq;
+    const epoch = panelEpoch;
+    const reqAssetId = activeProfile.assetId;
     el.scanBtn.disabled = true;
     try {
-      const data = await postLocalAsset('/local/assets/scan', { peers: getPeerHints?.() || [] });
+      const data = await postLocalAsset('/local/assets/scan', { peers: getPeerHints?.() || [] }, reqAssetId);
+      if (seq !== scanSeq || epoch !== panelEpoch || reqAssetId !== activeProfile.assetId) return;
       diskState = data.asset;
       renderSourceOptions(data.peers, Boolean(data.hasDefaultExt));
       render();
       schedulePoll();
     } catch (err) {
+      if (seq !== scanSeq || epoch !== panelEpoch || reqAssetId !== activeProfile.assetId) return;
       el.status.textContent = `探测同步源失败：${err.message}`;
     } finally {
-      el.scanBtn.disabled = false;
+      if (seq === scanSeq) el.scanBtn.disabled = false;
     }
   }
 
-  async function refreshStatus() {
+  async function refreshStatus(epoch = panelEpoch, reqAssetId = activeProfile.assetId) {
     try {
-      const data = await postLocalAsset('/local/assets/status');
+      const data = await postLocalAsset('/local/assets/status', {}, reqAssetId);
+      if (epoch !== panelEpoch || reqAssetId !== activeProfile.assetId) return;
       diskState = data.asset;
       render();
       schedulePoll();
     } catch (err) {
+      if (epoch !== panelEpoch || reqAssetId !== activeProfile.assetId) return;
       stopPoll();
       el.status.textContent = `状态读取失败：${err.message}`;
     }
@@ -162,11 +194,11 @@ export function mountLocalAIPanel({
 
     let statusText = '默认关闭 · 不占内存';
     if (snap.state === BOT_STATES.THINKING) {
-      statusText = `正在生成（${snap.threads} 线程）…`;
+      statusText = `正在生成（${activeProfile.label} · ${snap.threads} 线程）…`;
     } else if (snap.state === BOT_STATES.READY) {
-      statusText = `已就绪 · ${snap.threads} 线程${snap.lastLatencyMs ? ` · 上次 ${(snap.lastLatencyMs / 1000).toFixed(1)}s` : ''}`;
+      statusText = `已就绪 · ${activeProfile.label} · ${snap.threads} 线程${snap.lastLatencyMs ? ` · 上次 ${(snap.lastLatencyMs / 1000).toFixed(1)}s` : ''}`;
     } else if (snap.state === BOT_STATES.LOADING) {
-      statusText = `正在加载模型到内存… ${Math.round(snap.progress * 100)}%`;
+      statusText = `正在加载 ${activeProfile.label}… ${Math.round(snap.progress * 100)}%`;
     } else if (snap.state === BOT_STATES.ERROR) {
       statusText = `推理出错：${snap.error}`;
     } else if (downloading) {
@@ -182,6 +214,11 @@ export function mountLocalAIPanel({
     }
 
     el.status.textContent = statusText;
+    if (el.modelSelect) {
+      el.modelSelect.value = activeProfile.id;
+      el.modelSelect.disabled = actionBusy || snap.state === BOT_STATES.THINKING || snap.state === BOT_STATES.LOADING;
+    }
+
     const showProgress = Boolean(downloading || snap.state === BOT_STATES.LOADING);
     el.progressWrap.hidden = !showProgress;
     if (downloading) {
@@ -198,7 +235,9 @@ export function mountLocalAIPanel({
     el.downloadBtn.hidden = readyOnDisk || downloading || snap.loaded;
     el.downloadBtn.disabled = actionBusy;
     el.cancelDlBtn.hidden = !downloading;
+    el.cancelDlBtn.disabled = actionBusy;
     el.loadBtn.hidden = !readyOnDisk || snap.loaded || snap.state === BOT_STATES.LOADING;
+    el.loadBtn.disabled = actionBusy;
     el.replyBtn.hidden = snap.state !== BOT_STATES.READY;
     el.stopBtn.hidden = snap.state !== BOT_STATES.THINKING;
     el.unloadBtn.hidden = !snap.loaded && snap.state !== BOT_STATES.LOADING;
@@ -217,7 +256,7 @@ export function mountLocalAIPanel({
     const wasUnlocked = unlockGate.isUnlocked();
     if (unlockGate.tap() && !wasUnlocked) {
       openPanel();
-      onToast(`已解锁${profile.name}入口（本浏览器长期有效）`);
+      onToast(`已解锁${activeProfile.name}入口（本浏览器长期有效）`);
     }
   });
 
@@ -229,28 +268,53 @@ export function mountLocalAIPanel({
     else stopPoll();
   });
 
+  el.modelSelect?.addEventListener('change', async e => {
+    if (actionBusy) return;
+    const nextProfile = AI_PROFILES[e.target.value];
+    if (!nextProfile || nextProfile.id === activeProfile.id) return;
+    actionBusy = true;
+    panelEpoch++;
+    scanSeq++;
+    stopPoll();
+    activeProfile = nextProfile;
+    diskState = null;
+    render();
+    try {
+      await bot.setProfile(nextProfile);
+      await scanSources();
+    } catch (err) {
+      onToast(err.message);
+    } finally {
+      actionBusy = false;
+      render();
+    }
+  });
+
   el.sourceSelect.addEventListener('change', e => {
     el.sourceInput.hidden = e.target.value !== '__custom__';
   });
   el.scanBtn.addEventListener('click', () => scanSources());
-  el.ragToggle.addEventListener('change', e => bot.setUseRag(e.target.checked));
 
   el.downloadBtn.addEventListener('click', async () => {
     if (actionBusy) return;
+    const epoch = panelEpoch;
+    const reqAssetId = activeProfile.assetId;
     actionBusy = true;
     render();
     try {
       const sel = el.sourceSelect.value;
       const sourceUrl = sel === '__custom__' ? el.sourceInput.value.trim() : sel;
-      const data = await postLocalAsset('/local/assets/download', {
-        peers: getPeerHints?.() || [],
-        sourceUrl,
-      });
+      const data = await postLocalAsset(
+        '/local/assets/download',
+        { peers: getPeerHints?.() || [], sourceUrl },
+        reqAssetId
+      );
+      if (epoch !== panelEpoch || reqAssetId !== activeProfile.assetId) return;
       diskState = data.asset;
       render();
       schedulePoll();
     } catch (err) {
-      onToast(err.message);
+      if (epoch === panelEpoch) onToast(err.message);
     } finally {
       actionBusy = false;
       render();
@@ -258,54 +322,79 @@ export function mountLocalAIPanel({
   });
 
   el.cancelDlBtn.addEventListener('click', async () => {
+    if (actionBusy) return;
+    const epoch = panelEpoch;
+    const reqAssetId = activeProfile.assetId;
+    actionBusy = true;
+    render();
     try {
-      const data = await postLocalAsset('/local/assets/cancel');
+      const data = await postLocalAsset('/local/assets/cancel', {}, reqAssetId);
+      if (epoch !== panelEpoch || reqAssetId !== activeProfile.assetId) return;
       diskState = data.asset;
       stopPoll();
       render();
     } catch (err) {
-      onToast(err.message);
+      if (epoch === panelEpoch) onToast(err.message);
+    } finally {
+      actionBusy = false;
+      render();
     }
   });
 
   el.loadBtn.addEventListener('click', async () => {
-    try {
-      await bot.load(diskState?.localUrl || `/local/assets/${profile.assetId}/${profile.assetId}.gguf`);
-    } catch (err) {
-      onToast('模型加载失败：' + err.message);
-    }
-  });
-
-  el.replyBtn.addEventListener('click', async () => {
-    const promptText = String(getPromptSeed?.() || '').trim() || profile.defaultSeedPrompt;
-    try {
-      const reply = await bot.generate(promptText);
-      if (!reply) return;
-      onLocalMessage?.({
-        id: `local-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        localBot: true,
-        t: Date.now(),
-        body: { nick: profile.name, text: reply, t: Date.now() },
-      });
-    } catch (err) {
-      onToast(err.message);
-    }
-  });
-
-  el.stopBtn.addEventListener('click', () => bot.cancel());
-  el.unloadBtn.addEventListener('click', () => bot.unload('已手动卸载释放内存'));
-
-  el.deleteBtn.addEventListener('click', async () => {
     if (actionBusy) return;
     actionBusy = true;
     render();
     try {
+      await bot.load(
+        diskState?.localUrl || `/local/assets/${activeProfile.assetId}/${activeProfile.assetId}.gguf`
+      );
+    } catch (err) {
+      onToast('模型加载失败：' + err.message);
+    } finally {
+      actionBusy = false;
+      render();
+    }
+  });
+
+  el.replyBtn.addEventListener('click', async () => {
+    const draftAtClick = String(getDraftText?.() || '').trim();
+    cancelledByUser = false;
+    try {
+      const recent = (await getRecentChats?.()) || [];
+      const promptInput = buildReplyContextInput(recent, draftAtClick, activeProfile.defaultSeedPrompt);
+      const reply = await bot.generate(promptInput);
+      if (!reply) {
+        if (!cancelledByUser) onToast('嘴替一时没接上梗，可以再试一次');
+        return;
+      }
+      await onSendReply?.(reply, { draftAtClick });
+    } catch (err) {
+      onToast(err.message);
+    }
+  });
+
+  el.stopBtn.addEventListener('click', () => {
+    cancelledByUser = true;
+    bot.cancel();
+  });
+  el.unloadBtn.addEventListener('click', () => bot.unload());
+
+  el.deleteBtn.addEventListener('click', async () => {
+    if (actionBusy) return;
+    const epoch = panelEpoch;
+    const reqAssetId = activeProfile.assetId;
+    actionBusy = true;
+    render();
+    try {
+      await bot.clearBrowserCache();
       await bot.unload();
-      const data = await postLocalAsset('/local/assets/delete');
+      const data = await postLocalAsset('/local/assets/delete', {}, reqAssetId);
+      if (epoch !== panelEpoch || reqAssetId !== activeProfile.assetId) return;
       diskState = data.asset;
       render();
     } catch (err) {
-      onToast(err.message);
+      if (epoch === panelEpoch) onToast(err.message);
     } finally {
       actionBusy = false;
       render();
@@ -313,11 +402,9 @@ export function mountLocalAIPanel({
   });
 
   doc.addEventListener('visibilitychange', () => {
-    if (doc.hidden && bot.snapshot().loaded) bot.unload('页面切后台自动释放内存');
+    if (doc.hidden && bot.snapshot().loaded) bot.unload();
   });
   globalThis.addEventListener?.('pagehide', () => {
     if (bot.snapshot().loaded) bot.unload();
   });
-
-  return { bot, unload: reason => bot.unload(reason) };
 }

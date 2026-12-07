@@ -1,35 +1,44 @@
-# Spec: 鱼来浏览器端 WebAssembly 弱智吧小模型（可选按需加载） — V1
+# Spec: 鱼来浏览器端 WebAssembly 弱智吧嘴替（双模型 0.6B/4B · 纯净对话上下文） — V2
 
 ## Objective
-在鱼来（`www/` 浏览器端 P2P 水世界）聊天室中，提供一个**默认关闭、零首屏开销、按需下载加载**的纯浏览器端 WebAssembly 弱智吧 AI 聊天伙伴（基于 `Qwen3-0.6B` 纯弱智吧微调模型 `rzb_0.6b_v1`，量化为 `Q4_K_M` 单文件 `.gguf`，约 380–420 MB）。
+在鱼来（`www/` 浏览器端 P2P 水世界）聊天室中，提供一个**默认隐藏（连续点击 5 次聊天标题永久解锁）、默认关闭、零首屏开销、按需局域网优先同步**的纯浏览器端 WebAssembly 弱智吧嘴替，支持 **0.6B（轻量）与 4B（强梗）双模型按硬件推荐与手动切换**，并以**用户自身身份**将生成结果发进真实聊天室。
 
-核心目标：
-- **零侵入与零默认开销**：未开启该功能时，零模型下载、零 WASM 请求、零推理 Worker、零内存新增；不修改 P2P 协议、不改动 `world-hash.js`、不将 `.gguf` 打入便携启动包（`/download.zip`）或热更新包（受 64 MiB 限制）。
-- **低配纯 CPU 机器可用且不拖垮鱼来**：使用 `wllama`（`llama.cpp` WASM 内核）在后台推理线程运行，严格限制上下文（`n_ctx: 512`）与线程数（默认 1 线程，4 核以上上限 2 线程），确保 **世界模拟（500ms 步长）与海景渲染 > 模型推理**。
-- **按需下载与可靠离线缓存**：由本地 Go 启动器负责流式下载、断点续传、SHA-256 校验并存入独立目录 `models/`（位于 `www/` 之外，热更新不误删），通过同源 `/local/ai/model.gguf`（支持 `HEAD` 与 `Range`）提供给浏览器加载；同时支持无公网内网手动放入/导入 `.gguf`。
-- **先验证再铺开（PoC 前置门禁）**：正式接入 UI 前，先用实导出的 `fishcome-rzb-0.6b-q4_k_m.gguf` + `wllama` 在联机海景同时运行下做真实耗时与内存冒烟测试。
+V2 相对 V1 的核心演进（严格贯彻 YAGNI，移除冗余复杂度）：
+1. **彻底移除小抄（BM25 RAG）**：关闭并清理 `www/ai-rag.js`、`www/ai-bank.json`、面板“小抄”开关及所有检索逻辑，纯靠微调模型本身直接回复。
+2. **双模型支持（0.6B + 4B）与硬件自适应推荐**：
+   - 同时注册 `fishcome-rzb-0.6b-q4_k_m`（378.3 MB）与 `fishcome-rzb-4b-q4_k_m`（2,381.59 MB，精确 `2,497,280,448` 字节）；
+   - 按客户端硬件能力（`navigator.deviceMemory`、`navigator.hardwareConcurrency`、`crossOriginIsolated`）自动推荐默认模型，同时允许用户在面板中手动切换。
+3. **真实身份发言与最近 10 条聊天上下文**：
+   - AI 生成的回复直接以**当前用户自身身份（`identity`）**走鱼来标准聊天链路（`network.makeEnvelope('chat', ...)` → `world.addChat` → `renderChat` → `save` → `network.broadcastEnvelope`），与普通消息统一时间排序与持久化；彻底移除独立 `localBotMessages` 与 `[本地]` 假昵称机制；
+   - 生成时读取聊天室按时间排序（`orderedChats`）的**最近 10 条消息**，格式化为 `昵称: 内容` 并严格从最旧消息起截断长度，确保不溢出 `n_ctx`。
+4. **保留已有核心机制**：
+   - 保留点击聊天标题 `#chatTitle` 连续 5 次（2 秒窗口）永久解锁入口；
+   - 保留局域网同事优先探测与直连拉取，内网均无可用模型时自动回退到魔搭公开库匿名直链（`https://modelscope.cn/models/xfs1010/fishcome-rzb-gguf/resolve/master/...`，仍支持 `FISHCOME_AI_MODEL_URL` / `FISHCOME_AI_MODEL_4B_URL` 环境变量及手动填入任意合法 `http(s)://` 直链覆盖，靠 4 GiB 上限、重定向 <= 5 与写死的精确字节数 + SHA-256 强校验保证完整性）。
 
 ## Tech Stack
-- **模型权重**：`Qwen/Qwen3-0.6B` + `D:\Code\fishcome\trainer\saves\rzb_0.6b_v1` 合并导出的 `GGUF Q4_K_M`（~400 MB）。推理模板末尾预填 `<think>\n\n</think>\n` 强制关闭思考链，避免浪费算力与半截截断泄漏。
-- **浏览器推理引擎**：`@wllama/wllama`（锁定包含 `llama.cpp >= b5092` 支持 `qwen3` 的已验证版本，如 `4.0.0`），复用其内置 Worker 推理与 OPFS 异步读取能力，必须配置本地静态资源地址（禁止回退外部 CDN，保证离线可用）。
-- **推理参数基线（防 32-bit WASM OOM 与抢 CPU）**：
-  - `n_ctx: 512`（FP16 KV Cache 约 56 MiB，严禁使用 Qwen3 默认 32,768 上下文以免直接 3.58 GiB OOM）
-  - `n_batch: 32–64`，单次生成上限 `nPredict: 48` token，最大并发任务 `1`
-  - 线程数：默认 `1`；当 `crossOriginIsolated && SharedArrayBuffer` 可用且 `hardwareConcurrency >= 4` 时允许上限 `2`
-- **Go 启动器支持（`launcher/server.go`）**：
-  - 响应头补充 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: require-corp`（鱼来零外部跨域子资源，全浏览器支持多线程隔离）；
-  - `static()` 补齐 MIME：`".wasm": "application/wasm"` 与 `".mjs": "text/javascript; charset=utf-8"`（避免 `nosniff` 拦截）；
-  - 新增本地模型接口（仅限 `app.local(r)` 本机调用）：`/local/ai/status`、`/local/ai/download`（流式写临时文件 + 取消 + SHA-256 校验）、`/local/ai/delete`、以及支持 `HEAD` + `Range` 且豁免 `Connection: close` 的 `/local/ai/model.gguf`。
-- **可选轻量真梗检索（BM25）**：2,070 条纯弱智吧语料精简 JSON（~220 KB gzip），前端纯 JS 毫秒级检索（可开关，默认 0-shot 最快）。
+- **模型权重（双档位 `GGUF Q4_K_M`，均存放在 `www/` 之外的 `models/` 目录）**：
+  - `fishcome-rzb-0.6b-q4_k_m`：`Qwen/Qwen3-0.6B` + `rzb_0.6b_v1` 合并量化，精确 `396,704,608` 字节（378.3 MB），SHA-256 `db9acfd5d2f74f3b103e8a617ff9834b83fbea7e71f59936710d7c2453579fe1`。
+  - `fishcome-rzb-4b-q4_k_m`：`Qwen/Qwen3-4B` + 弱智吧微调合并量化，文件名 `fishcome-rzb-4b-q4_k_m.gguf`，精确 `2,497,280,448` 字节（2,381.59 MB），SHA-256 `478605c26a999b3b3cd00aa885e0ddcc953f9cc8f1e1c3c97b5560a0647ad200`。
+  - 推理模板统一在 assistant 起始预填 `<think>\n\n</think>\n` 强制关闭思考链，并用 `stripThinkTags` 兜底清洗未闭合标签与控制符。
+- **浏览器推理引擎**：`@wllama/wllama@4.0.0`（`www/vendor/wllama/` 本地静态分发，禁用外部 CDN 回退，确保离线/纯内网可用）。
+- **双模型硬件推荐与内存安全边界（防 32-bit WASM OOM 与抢 CPU）**：
+  - **硬件推荐函数 `recommendProfileId(env)`**：当 `crossOriginIsolated && SharedArrayBuffer 可用` 且 `navigator.deviceMemory >= 8` 且 `navigator.hardwareConcurrency >= 4` 时默认推荐 `ruozhiba-4b`，否则默认推荐 `ruozhiba-0.6b`（无法读取 `deviceMemory` 的浏览器保守推荐 `0.6B`）。用户可在面板下拉框随时手动覆盖。
+  - **0.6B 推理参数**：`n_ctx: 1024`，`n_batch: 64`，`n_gpu_layers: 0`，`useCache: false`，`warmup: false`，`max_tokens: 48`，`timeoutMs: 25000`。
+  - **4B 推理参数**：`n_ctx: 768`，`n_batch: 32`，`n_gpu_layers: 0`，`useCache: false`，`warmup: false`，`max_tokens: 48`，`timeoutMs: 45000`（将 KV Cache 与计算缓冲压在 ~200 MiB 以内，避免 ~2.5 GB 权重 + KV 突破 32-bit WASM 内存上限）。
+  - **线程数**：默认 `1`；当 `crossOriginIsolated && SharedArrayBuffer` 可用且 `hardwareConcurrency >= 4` 时上限为 `2`，保证海景 500ms 模拟步进与渲染优先。
+- **最近 10 条上下文构建与截断**：
+  - 从 `orderedChats({ ...olderChats, ...world.data.chats })` 取最近最多 **10 条**消息（按时间升序）；
+  - 每条格式化为 `${nick}: ${text}`（换行压为空格，单条正文上限 `80` 字符）；
+  - 若有输入框草稿（`#chatInput` 非空），追加为当前发言线索；
+  - 历史总字符预算上限 **`540` 字符**（超出时**从最旧消息起整条丢弃**，单条仍超限时截断该条），确保连同 system prompt 与 `max_tokens: 48` 始终远低于 `n_ctx: 768`。
+  - 最终输出经 `stripThinkTags` 清洗后，按 `www/chat.js` 校验规则裁切至 `<= 160` 字符再走标准发送。
+- **Go 启动器支持（`launcher/assets.go`、`launcher/server.go`）**：
+  - `maxAssetBytes` 从 `1024 << 20`（1 GiB）提升至 `4096 << 20`（4 GiB），支持 2.38 GB 的 4B `.gguf` 校验与流式传输；
+  - `defaultAssetCatalog()` 注册 `fishcome-rzb-0.6b-q4_k_m` 与 `fishcome-rzb-4b-q4_k_m` 两项，分别支持环境变量 `FISHCOME_AI_MODEL_URL` / `FISHCOME_AI_MODEL_4B_URL`（默认均为空）；
+  - 保持现有 `/assets/manifest`、`/assets/<id>`、`/local/assets/{status,scan,download,cancel,delete}`、`/local/assets/<id>/<filename>`（HEAD+Range）与 COOP/COEP + `.wasm`/`.mjs` MIME。
 
 ## Commands
-- **合并并导出 GGUF（训练机执行）**：
-  ```powershell
-  . D:\Code\fishcome\trainer\scripts\env.ps1
-  D:\Code\fishcome\trainer\.venv\Scripts\llamafactory-cli.exe export D:\Code\fishcome\trainer\configs\export_rzb_0.6b.yaml
-  # 用 llama.cpp convert_hf_to_gguf.py + llama-quantize 转为 Q4_K_M -> D:\Code\fishcome\trainer\exports\fishcome-rzb-0.6b-q4_k_m.gguf
-  ```
-- **前端单元测试**：`npm test`（`node --test tests/*.test.mjs`）
+- **前端单元测试**：`npm test`（聚焦单测：`node --test tests/ai-bot.test.mjs`）
 - **Go 启动器测试**：`go test ./launcher/...`
 - **构建便携包**：`.\build.ps1`
 
@@ -37,81 +46,93 @@
 ```text
 鱼来运行目录/
   鱼来.exe
-  www/                     → 现有前端静态文件（含 vendor/wllama/ 与 ai-bank.json，绝不放 .gguf）
+  www/                     → 前端静态文件（含 vendor/wllama/，绝不放 .gguf，不再含 ai-rag.js / ai-bank.json）
   models/                  → Go 启动器管理的按需下载模型目录（独立于 www/，热更新保留）
 
-仓库新增/改动文件：
-www/
-  vendor/wllama/           → 随前端分发的 @wllama/wllama 运行时（ESM + .wasm）
-  ai-bank.json             → 2,055 条纯弱智吧小抄库（约 231 KB）
-  ai-bot.js                → 推理生命周期控制器（状态机、加载/生成/取消/超时/空闲卸载、复用 wllama 内置 Worker）
-  ai-rag.js                → 可选轻量纯 JS BM25 检索器（~60 行）
-  index.html               → 聊天面板极简入口（默认关闭、下载进度/取消/删除与小抄开关）
-  app.js                   → 挂载 ai-bot 控制器；维护独立 localBotMessages 并在 renderChat() 合并渲染（绝不污染 world.data.chats）
+本版本改动/删除文件：
 launcher/
-  server.go                → 补齐 .wasm/.mjs MIME、COOP/COEP 响应头、HEAD+Range 支持与 /ai/*、/local/ai/* 路由
-  ai_model.go              → 局域网优先探测共享节点 + GitHub Release 兜底流式下载、SHA-256 校验、删除与磁盘状态查询
+  assets.go                → 提升 maxAssetBytes 至 4 GiB；defaultAssetCatalog 注册 0.6B 与 4B 双模型
+  assets_test.go           → 补充双模型注册、manifest 多资源返回、按 assetId 独立探测/下载/删除单测
+www/
+  ai-bot.js                → 移除 RAG 与 mergeChatMessages；注册 0.6B/4B 双 profile；新增 recommendProfileId、formatChatContext、动态切换 profile
+  ai-panel.js              → 移除小抄开关与本地假消息回调；新增模型选择器（含硬件推荐标记与切换自动卸载）；接入真实聊天发送回调与最近 10 条历史读取
+  app.js                   → 抽取统一 sendChatText(text) 供表单与 AI 共用；移除 localBotMessages、renderedLocalBotCount 与 [本地] 渲染分支
+  index.html               → 移除 #aiBotRagToggle；在 #aiBotPanel 增加 #aiBotModelSelect
+  style.css                → 移除 .aiBotRagLabel、.message.aiLocal、.aiTag；补充模型选择行紧凑样式
+  ai-rag.js                → 删除（YAGNI 清理）
+  ai-bank.json             → 删除（YAGNI 清理）
 tests/
-  ai-bot.test.mjs          → 单元测试（状态机、防重入、未闭合 <think> 清洗、BM25、不污染 world.data.chats）
+  ai-bot.test.mjs          → 移除 RAG/mergeChatMessages 用例；补充双 profile、硬件推荐、10 条上下文时间序与从旧截断、模型切换卸载与 160 字发送限制测试
 ```
 
 ## Code Style
-遵循鱼来现有原生 ES Module、零构建工具、轻量无框架风格（参考 `www/chat.js`、`www/app.js`）：
+遵循鱼来原生 ES Module、零构建、极简函数风格：
 ```js
-export const BOT_STATES = Object.freeze({
-  OFF: 'off',
-  DOWNLOADING: 'downloading',
-  LOADING: 'loading',
-  READY: 'ready',
-  THINKING: 'thinking',
-  ERROR: 'error',
-});
+export function recommendProfileId(env = globalThis) {
+  const mem = Number(env?.navigator?.deviceMemory || 0);
+  const cores = Number(env?.navigator?.hardwareConcurrency || 0);
+  if (canUseMultiThread(env) && mem >= 8 && cores >= 4) {
+    return 'ruozhiba-4b';
+  }
+  return 'ruozhiba-0.6b';
+}
 
-export function stripThinkTags(text) {
-  return String(text || '')
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/<think>[\s\S]*$/gi, '')
-    .trim();
+export function formatChatContext(messages = [], { maxMessages = 10, maxLineChars = 80, maxTotalChars = 540 } = {}) {
+  const recent = (Array.isArray(messages) ? messages : []).slice(-maxMessages);
+  const lines = [];
+  for (const item of recent) {
+    const text = String(item?.text ?? item?.body?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLineChars);
+    if (!text) continue;
+    const nick = String(item?.nick ?? item?.body?.nick ?? '匿名').replace(/\s+/g, ' ').trim().slice(0, 16);
+    lines.push(`${nick}: ${text}`);
+  }
+  // Drop oldest lines first until within character budget
+  while (lines.length > 1 && lines.join('\n').length > maxTotalChars) {
+    lines.shift();
+  }
+  const joined = lines.join('\n');
+  return joined.length > maxTotalChars ? joined.slice(-maxTotalChars) : joined;
 }
 ```
 
 ## Testing Strategy
-- **前置 PoC 实测**：使用真实导出的 `fishcome-rzb-0.6b-q4_k_m.gguf`，在 `wllama`（`n_ctx=512`，1 线程）与正常运行的鱼来海景并行实测首字延迟、总耗时、内存峰值与模拟步进积压。
-- **前端单元测试（`node --test tests/ai-bot.test.mjs`）**：状态机流转、单槽防重入与取消、闭合/未闭合 `<think>` 清洗、空回复兜底、`renderChat()` 重绘不丢失 `localBotMessages`、确认不写入 `world.data.chats`。
-- **Go 启动器测试（`go test ./launcher/...`）**：验证 `.wasm`/`.mjs` MIME、COOP/COEP 头、`HEAD`/`Range` 分段读取、SHA-256 校验失败拒绝启用、以及 `/download.zip` 不包含 `models/`。
-- **浏览器回归与端到端验收（Playwright）**：默认关闭零请求零 Worker；联机/邀请/热更新回归无破坏；加载→生成→停止→卸载重复 10 次无内存泄漏与崩溃。
+- **Go 启动器单测（`go test ./launcher/...`）**：
+  - `defaultAssetCatalog()` 同时包含 `fishcome-rzb-0.6b-q4_k_m` 与 `fishcome-rzb-4b-q4_k_m`；
+  - `maxAssetBytes >= 4 GiB`；
+  - `/assets/manifest` 返回所有已注册模型各自的 `ready` 状态；
+  - 按 `assetId` 独立执行 `scan` / `download` / `delete` 互不干扰；`/download.zip` 仍不包含 `models/`。
+- **前端单元测试（`node --test tests/ai-bot.test.mjs`）**：
+  - `AI_PROFILES` 包含 `ruozhiba-0.6b`（`n_ctx: 1024`）与 `ruozhiba-4b`（`n_ctx: 768`），均不含 `bankUrl`/RAG 字段；
+  - `recommendProfileId` 覆盖高配（>=8GB, >=4核, crossOriginIsolated）→ `4B`、低内存/低核/非隔离/缺失 `deviceMemory` → `0.6B`；
+  - `formatChatContext` 覆盖：空列表、<=10 条保序、>10 条只取最新 10 条、单条超长裁切、总长超 540 字从最旧消息起丢弃、单条超预算兜底截断；
+  - `LocalAIBotController` 覆盖：切换 profile 时自动卸载旧实例、无任何 `ai-bank.json` fetch 调用、闭合/未闭合 `<think>` 清洗、取消与超时保护；
+  - `createSecretTapUnlock` 5 连击永久解锁保持通过。
+- **全量回归与浏览器冒烟**：
+  - `npm test` 与 `go test ./launcher/...` 全绿；
+  - 真实浏览器验证：默认隐藏零请求 → 5 连击聊天标题解锁 → 模型下拉框显示推荐项且可切换 0.6B/4B → 不再有小抄开关与 `ai-bank.json` 请求 → 生成回复以当前用户真实昵称与身份发出，进入聊天记录并随时间序排列。
 
 ## Boundaries
 - **Always**：
-  - 默认关闭；刷新页面也不自动加载；未启用时零下载、零 WASM 请求、零推理线程；
-  - 严格锁定 `n_ctx: 512`、单并发、生成硬超时（取消失败时直接终止 Worker）、页面隐藏或空闲超时自动卸载释放内存；
-  - 优先级：**世界模拟 / 联机 / 界面 > 模型推理**（模拟持续积压或热更新时主动取消推理并释放模型）；
-  - 未经用户手动确认发送的生成内容仅本地展示，绝不写入 `world.data.chats`、不改 `world-hash`、不进海底沉积。
+  - 严格执行 YAGNI：不保留死代码、不保留隐藏的 RAG 开关、不引入额外设置项；
+  - 默认隐藏 + 默认关闭，未主动加载前零 `.wasm`/`.gguf` 请求、零推理 Worker；
+  - 0.6B/4B 均严格限制 `n_ctx`（1024/768）、单并发、硬超时强杀与切后台/空闲自动卸载；
+  - AI 发言走与人类输入完全一致的 `world.addChat` + `network.broadcastEnvelope` 链路，遵守 `<= 160` 字符校验、冷却/热更新冻结检查与世界状态完整性。
 - **Ask first**：
-  - `.wasm` 运行时文件（压缩后约 1.5–3 MB）放 `www/` 随便携包分发，还是随 `.gguf` 按需下载；
-  - 模型公网托管源（GitHub Release / ModelScope / 内网 HTTP）；
-  - 触发方式（手动点击/`@` 触发 vs 每句自动回复）。
+  - 将 0.6B 或 4B `.gguf` 上传发布到公开 GitHub Release；
+  - 任何 Git 提交、推送、打 tag 或创建 PR。
 - **Never**：
-  - 绝不将 `.gguf` 提交进 Git、放进 `www/`、或打入 `/download.zip` 与热更新包；
-  - 绝不让前端通过 POST 上传 400 MB 文件给 Go（`ReadTimeout: 15s`）；本地导入直接浏览器读 `File` 对象或放到 `models/` 目录；
-  - 绝不因 AI 推理异常影响鱼来聊天室、海景渲染或 P2P 联机。
+  - 绝不将 `.gguf` 提交进 Git、放进 `www/` 或打入 `/download.zip`；
+  - 绝不再把 `ai-rag.js` / `ai-bank.json` 引入活跃代码路径；
+  - 绝不绕过 `validChatMessage` 或伪造他人 `actor` 发送消息；
+  - 绝不因 AI 异常阻断正常聊天、海景渲染或 P2P 联机。
 
 ## Success Criteria
-1. **默认零成本**：未启用时 `.wasm`/`.gguf` 请求数为 0，推理 Worker 数为 0，`/download.zip` 与热更新包不含 `.gguf`。
-2. **弱机可用且不拖垮海景**：在纯 CPU 环境下 `Qwen3-0.6B Q4_K_M`（`n_ctx=512`）可正常加载并回复，推理期间世界 500ms 模拟步进无持续积压、不掉线；点击停止后 1 秒内响应。
-3. **下载与离线可靠**：支持进度显示、取消、SHA-256 校验与一键删除；断网后已缓存模型仍可正常离线推理。
-4. **质量与兼容门禁**：闭合与未闭合 `<think>` 均零泄漏；未安装模型的旧客户端联机 100% 兼容；`npm test` 与 `go test ./launcher/...` 全绿。
+1. **RAG 彻底清理**：`www/ai-rag.js` 与 `www/ai-bank.json` 已删除，代码与 HTML/CSS 中零残留 `ai-rag`、`ai-bank`、`aiBotRagToggle` 引用，页面零 `ai-bank.json` 网络请求。
+2. **双模型可用且硬件推荐准确**：Go 与前端均注册 0.6B 与 4B；面板按硬件能力自动选中并标注推荐模型，用户可手动切换；切换时自动卸载旧模型并刷新目标模型的磁盘与局域网源状态；4B 允许 >= 2.5 GB 文件体积校验与流式同步。
+3. **真实身份 + 10 条截断上下文**：AI 回复直接以当前用户 `identity` 经标准聊天链路发送并广播，与所有消息统一按时间排序；无 `localBotMessages` 与 `[本地]` 标签；prompt 携带最近最多 10 条对话且严格从最旧起截断至安全字符预算内。
+4. **测试与约束达标**：`go test ./launcher/...` 与 `npm test` 全绿；5 连击永久解锁与局域网优先可选同步源保持完好；无未授权的 commit/push/publish。
 
-## Out of Scope (Deferred to V2)
-- 自动以虚拟 P2P 成员身份向全房间广播回复（涉及跨端防抢答协议与世界规则版本升级）。
-- 同事间 P2P 局域网互传 `.gguf`（V1 仅支持 HTTP 按需下载 + 本地目录/文件导入）。
-- WebGPU（`Transformers.js` / `WebLLM`）双引擎自动切换。
-
-## Approved Decisions（已拍板）
-1. **`.wasm` 运行时分发**：直接放 `www/vendor/wllama/` 随应用分发，确保局域网/离线环境拿到 `.gguf` 即可开箱即用。
-2. **模型下载优先级（局域网优先、无需手动发文件）**：
-   - 本地 Go 启动器对外暴露 `GET /ai/manifest` 与 `GET/HEAD /ai/model.gguf`（支持 `Range` 分段读取）；
-   - 点击下载时，本地 Go 启动器先探测当前联机分享节点（或已知局域网在线节点）是否已有通过 SHA-256 校验的模型文件，有则直接从局域网节点拉取；
-   - 局域网无可用源时，自动回退到 **GitHub Release** 由 Go 后台流式下载并做 SHA-256 校验后原子落盘到 `models/`。
-3. **轻量真梗小抄（BM25）**：V1 直接带上 `www/ai-bank.json`（2,055 条纯弱智吧，约 231 KB）与 `www/ai-rag.js`，并保留开关。
-4. **触发与展示方式**：V1 先提供极简可控入口与本地预览展示，不改动 `world.data.chats`、`world-hash` 与联机协议；后续交互形态按实测体验再细化。
+## Out of Scope (Deferred)
+- 自动无人值守定时抢答（仍需用户主动点击“接一句”触发）。
+- WebGPU（`Transformers.js` / `WebLLM`）引擎切换。
+- 模型外网默认兜底直链已切换为魔搭公开库 `xfs1010/fishcome-rzb-gguf`（免登录匿名直链，0.6B 与 4B 的精确字节数与 SHA-256 均已锁定）。

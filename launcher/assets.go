@@ -23,7 +23,13 @@ const (
 	defaultAssetFile   = "fishcome-rzb-0.6b-q4_k_m.gguf"
 	defaultAssetBytes  = int64(396704608)
 	defaultAssetSHA256 = "db9acfd5d2f74f3b103e8a617ff9834b83fbea7e71f59936710d7c2453579fe1"
-	maxAssetBytes      = int64(1024 << 20)
+	defaultAssetURL    = "https://modelscope.cn/models/xfs1010/fishcome-rzb-gguf/resolve/master/fishcome-rzb-0.6b-q4_k_m.gguf"
+	model4BAssetID     = "fishcome-rzb-4b-q4_k_m"
+	model4BAssetFile   = "fishcome-rzb-4b-q4_k_m.gguf"
+	model4BAssetBytes  = int64(2497280448)
+	model4BAssetSHA256 = "478605c26a999b3b3cd00aa885e0ddcc953f9cc8f1e1c3c97b5560a0647ad200"
+	model4BAssetURL    = "https://modelscope.cn/models/xfs1010/fishcome-rzb-gguf/resolve/master/fishcome-rzb-4b-q4_k_m.gguf"
+	maxAssetBytes      = int64(4096 << 20)
 )
 
 // assetSpec describes an optional, on-demand large binary asset (LLM model, LoRA, corpus, etc.)
@@ -82,6 +88,13 @@ type assetManager struct {
 	order     []string
 }
 
+func envOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func defaultAssetCatalog() []assetSpec {
 	return []assetSpec{
 		{
@@ -90,7 +103,15 @@ func defaultAssetCatalog() []assetSpec {
 			Filename:    defaultAssetFile,
 			Bytes:       defaultAssetBytes,
 			SHA256:      defaultAssetSHA256,
-			ExternalURL: strings.TrimSpace(os.Getenv("FISHCOME_AI_MODEL_URL")),
+			ExternalURL: envOrDefault("FISHCOME_AI_MODEL_URL", defaultAssetURL),
+		},
+		{
+			ID:          model4BAssetID,
+			Kind:        "llm-gguf",
+			Filename:    model4BAssetFile,
+			Bytes:       model4BAssetBytes,
+			SHA256:      model4BAssetSHA256,
+			ExternalURL: envOrDefault("FISHCOME_AI_MODEL_4B_URL", model4BAssetURL),
 		},
 	}
 }
@@ -413,7 +434,7 @@ func (m *assetManager) startDownload(e *assetEntry, extraPeers []string, sourceU
 				return assetRecord{}, err
 			}
 			candidates = m.collectPeerCandidates(append([]string{sourceURL}, extraPeers...))
-		} else if isExternalSourceURL(sourceURL, m.app.cfg.loopback) {
+		} else if isDirectDownloadURL(sourceURL) {
 			u, err := m.validatedExternalURL(sourceURL)
 			if err != nil {
 				return assetRecord{}, err
@@ -422,7 +443,7 @@ func (m *assetManager) startDownload(e *assetEntry, extraPeers []string, sourceU
 		} else if _, err := canonicalEndpoint(sourceURL); err == nil {
 			candidates = m.collectPeerCandidates(append([]string{sourceURL}, extraPeers...))
 		} else {
-			return assetRecord{}, errors.New("同步地址格式无效，请输入同事邀请码、局域网地址或 https://github.com 发行版链接")
+			return assetRecord{}, errors.New("同步地址格式无效，请输入同事邀请码、局域网地址或 http(s):// 下载直链")
 		}
 	} else {
 		candidates = m.collectPeerCandidates(extraPeers)
@@ -459,7 +480,7 @@ func (m *assetManager) startDownload(e *assetEntry, extraPeers []string, sourceU
 	return snap, nil
 }
 
-func isExternalSourceURL(raw string, loopback bool) bool {
+func isDirectDownloadURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
 		return false
@@ -467,7 +488,8 @@ func isExternalSourceURL(raw string, loopback bool) bool {
 	if u.Scheme == "https" {
 		return true
 	}
-	return loopback && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Path != "" && u.Path != "/"
+	// Bare http://host:port (no file path) is treated as a LAN launcher peer; http://.../path is a direct file URL.
+	return u.Scheme == "http" && u.Path != "" && u.Path != "/"
 }
 
 func (m *assetManager) cancelDownload(e *assetEntry) chan struct{} {
@@ -683,9 +705,8 @@ func (m *assetManager) validatedExternalURL(raw string) (*url.URL, error) {
 	if err != nil || u.Host == "" || u.User != nil {
 		return nil, errors.New("资源下载地址格式无效")
 	}
-	local := m.app.cfg.loopback && u.Scheme == "http" && u.Hostname() == "127.0.0.1"
-	if !local && !(u.Scheme == "https" && githubDownloadHost(u.Hostname()) && (u.Port() == "" || u.Port() == "443")) {
-		return nil, errors.New("外网下载仅支持 https://github.com 发行版链接")
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("仅支持 http:// 或 https:// 下载直链")
 	}
 	return u, nil
 }
@@ -694,9 +715,27 @@ func (m *assetManager) streamAndVerify(ctx context.Context, e *assetEntry, taskI
 	if err := os.MkdirAll(m.assetsDir(), 0755); err != nil {
 		return fmt.Errorf("无法创建资源目录：%w", err)
 	}
-	localTest := m.app.cfg.loopback && target.Scheme == "http" && (target.Hostname() == "127.0.0.1" || target.Hostname() == "localhost")
-	httpClient, closeIdle := newSafeDownloadClient(target, isLAN, localTest, 20*time.Minute, "资源")
-	defer closeIdle()
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	defer tr.CloseIdleConnections()
+	if isLAN {
+		tr.Proxy = nil
+	}
+	httpClient := &http.Client{
+		Transport: tr,
+		Timeout:   20 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			switch {
+			case isLAN:
+				return http.ErrUseLastResponse
+			case len(via) > 5:
+				return errors.New("资源下载重定向次数过多")
+			case (req.URL.Scheme == "http" || req.URL.Scheme == "https") && req.URL.Host != "" && req.URL.User == nil:
+				return nil
+			default:
+				return errors.New("资源下载重定向地址无效")
+			}
+		},
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {

@@ -17,7 +17,6 @@ import { setupFrameRateControls } from './frame-rate-controls.js';
 import { Creator } from './creator.js';
 import { restoreCheckpoint } from './lifecycle.js';
 import { CHAT_FLOOR, orderedChats, chatColor, mergeChatRecords } from './chat.js';
-import { mergeChatMessages } from './ai-bot.js';
 import { mountLocalAIPanel } from './ai-panel.js';
 import { DAY, shanghaiDay } from './fish-status.js';
 import { fishOrigin } from './breeding.js';
@@ -842,18 +841,10 @@ function inspect(hit, show = true) {
   else { const fixed = hit.id === CHAT_FLOOR; $('objectInfo').textContent = `${cells.length} 鱼元 · 八方向地形 · ${fixed ? '海底聊天记忆' : '共享摆放'}`; $('objectFootnote').textContent = fixed ? '旧世界聊天已固化在海底，不能编辑、搬动或删除。' : '移除、缩小不返鱼元；放大产生的新鱼元需要支付配额。'; $('sceneActions').hidden = fixed; renderer.selected = hit.id; }
   if (show) $('inspector').hidden = false;
 }
-let localBotMessages = [], renderedLocalBotCount = 0;
 function chatLine(message) {
   const p = document.createElement('p');
-  p.className = message.localBot ? 'message aiLocal' : 'message';
+  p.className = 'message';
   const n = document.createElement('span'); n.className = 'name';
-  if (message.localBot) {
-    const tag = document.createElement('span'); tag.className = 'aiTag'; tag.textContent = '[本地]';
-    n.textContent = message.body.nick || '弱智吧嘴替';
-    n.style.color = 'var(--accent)';
-    p.append(tag, n, document.createTextNode(message.body.text));
-    return p;
-  }
   n.textContent = authorNick(message.actor, message.body.nick); n.style.color = chatColor(hash(message.actor)); p.append(n, document.createTextNode(message.body.text)); return p;
 }
 function ownStories() { const catalog = fishCatalog(world.data); return { catalog, stories: storiesFor(world.data, catalog, identity.actor) }; }
@@ -891,11 +882,10 @@ function lifeDialog() {
   $('lifeDialog').showModal(); $('lifeNote').hidden = true;
 }
 function renderChat(earlier = false) {
-  if (renderedChatWorld && renderedChatWorld !== world) localBotMessages = [];
   const count = Object.keys(world.data.chats).length + archiveStore.ids.chats.size;
-  if (!earlier && renderedChatWorld === world && renderedChatCount === count && renderedChatLimit === chatLimit && renderedLocalBotCount === localBotMessages.length) return;
-  renderedChatWorld = world; renderedChatCount = count; renderedChatLimit = chatLimit; renderedLocalBotCount = localBotMessages.length;
-  const log = $('chatMessages'), messages = mergeChatMessages(orderedChats({ ...olderChats, ...world.data.chats }).slice(-chatLimit), localBotMessages), oldHeight = log.scrollHeight, oldTop = log.scrollTop, atBottom = oldHeight - oldTop - log.clientHeight < 24;
+  if (!earlier && renderedChatWorld === world && renderedChatCount === count && renderedChatLimit === chatLimit) return;
+  renderedChatWorld = world; renderedChatCount = count; renderedChatLimit = chatLimit;
+  const log = $('chatMessages'), messages = orderedChats({ ...olderChats, ...world.data.chats }).slice(-chatLimit), oldHeight = log.scrollHeight, oldTop = log.scrollTop, atBottom = oldHeight - oldTop - log.clientHeight < 24;
   $('loadEarlierChat').hidden = count <= chatLimit; log.replaceChildren();
   for (const message of messages) log.append(chatLine(message));
   log.scrollTop = earlier ? oldTop + log.scrollHeight - oldHeight : atBottom ? log.scrollHeight : oldTop;
@@ -1843,11 +1833,35 @@ $('importBackup').onchange = async e => {
 $('help').onclick = () => $('helpDialog').showModal(); $('closeHelp').onclick = () => $('helpDialog').close(); $('closeHistory').onclick = () => $('historyDialog').close();
 $('collapseChat').onclick = () => { document.querySelector('.chat').classList.toggle('collapsed'); $('collapseChat').textContent = document.querySelector('.chat').classList.contains('collapsed') ? '+' : '−'; };
 $('loadEarlierChat').onclick = async () => { chatLimit += 80; try { olderChats = await archiveStore.chats(chatLimit, world.data.chats, world.data.archives); renderChat(true); } catch (error) { toast('旧聊天读取失败：' + error.message); } };
+async function sendChatText(rawText, { clearInput = false, expectedDraft = null } = {}) {
+  if (updateFrozen) { toast('正在更新并重启，请稍候'); return false; }
+  const text = [...String(rawText || '').trim()].slice(0, 160).join('').trim();
+  if (!identity || !text) return false;
+  if (Date.now() - lastChat < 1500) { toast('发言太快了，请稍后再试'); return false; }
+  await resumeAfterInactivity();
+  if (updateFrozen) { toast('正在更新并重启，请稍候'); return false; }
+  if (Date.now() - lastChat < 1500) { toast('发言太快了，请稍后再试'); return false; }
+  lastChat = Date.now();
+  try {
+    const message = await network.makeEnvelope('chat', { nick: displayNick(identity.nick), text, t: Date.now(), roots: [world.id] });
+    const result = world.addChat(message);
+    if (!result.ok) throw new Error(result.error);
+    renderChat();
+    if (clearInput && (expectedDraft === null || (expectedDraft !== '' && $('chatInput').value.trim() === expectedDraft))) {
+      $('chatInput').value = '';
+    }
+    await save({ reusePicture: true });
+    await network.broadcastEnvelope(message);
+    return true;
+  } catch (error) {
+    toast('聊天保存或发送失败：' + error.message);
+    return false;
+  }
+}
+
 $('chatForm').onsubmit = async e => {
-  e.preventDefault(); if (updateFrozen) { toast('正在更新并重启，请稍候'); return; } const text = $('chatInput').value.trim(); if (!identity || !text || text.length > 160 || Date.now() - lastChat < 1500) return;
-  await resumeAfterInactivity(); if (updateFrozen) { toast('正在更新并重启，请稍候'); return; } lastChat = Date.now();
-  try { const message = await network.makeEnvelope('chat', { nick: displayNick(identity.nick), text, t: Date.now(), roots: [world.id] }); const result = world.addChat(message); if (!result.ok) throw new Error(result.error); renderChat(); $('chatInput').value = ''; await save({ reusePicture: true }); await network.broadcastEnvelope(message); }
-  catch (error) { toast('聊天保存或发送失败：' + error.message); }
+  e.preventDefault();
+  await sendChatText($('chatInput').value, { clearInput: true });
 };
 
 mountLocalAIPanel({
@@ -1858,13 +1872,24 @@ mountLocalAIPanel({
     if (network && typeof network.knownUrls === 'function') out.push(...network.knownUrls());
     return [...new Set(out)].slice(0, 12);
   },
-  getPromptSeed: () =>
-    $('chatInput').value.trim() || orderedChats({ ...olderChats, ...world.data.chats }).at(-1)?.body?.text || '',
-  onLocalMessage: msg => {
-    localBotMessages.push(msg);
-    if (localBotMessages.length > 40) localBotMessages = localBotMessages.slice(-40);
-    renderChat();
+  getRecentChats: async () => {
+    let records = { ...olderChats, ...world.data.chats };
+    if (Object.keys(records).length < 10 && archiveStore?.ids?.chats?.size > 0) {
+      try {
+        records = await archiveStore.chats(10, world.data.chats, world.data.archives);
+      } catch {
+        // Fall back to in-memory chats if archive read fails
+      }
+    }
+    return orderedChats(records)
+      .slice(-10)
+      .map(message => ({
+        nick: authorNick(message.actor, message.body?.nick),
+        text: message.body?.text || '',
+      }));
   },
+  getDraftText: () => $('chatInput').value.trim(),
+  onSendReply: (text, { draftAtClick = '' } = {}) => sendChatText(text, { clearInput: true, expectedDraft: draftAtClick }),
   onToast: toast,
 });
 $('closeInspector').onclick = stopObserving;

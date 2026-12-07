@@ -1,8 +1,6 @@
 // Generic browser-side WebAssembly (wllama) inference controller + profile registry.
 // Default OFF: zero network/WASM/Worker cost until explicitly loaded.
 
-import { MemeBankRetriever, formatRagBlock } from './ai-rag.js';
-
 export const BOT_STATES = Object.freeze({
   OFF: 'off',
   LOADING: 'loading',
@@ -12,7 +10,7 @@ export const BOT_STATES = Object.freeze({
 });
 
 export const DEFAULT_LOAD_OPTIONS = Object.freeze({
-  n_ctx: 512,
+  n_ctx: 1024,
   n_batch: 64,
   n_gpu_layers: 0,
   useCache: false,
@@ -28,6 +26,26 @@ export const DEFAULT_GENERATE_OPTIONS = Object.freeze({
   timeoutMs: 25000,
 });
 
+export const MAX_CHAT_REPLY_CHARS = 160;
+
+const CONTROL_TOKEN_RE = /<\|(?:im_start|im_end|endoftext)\|>/gi;
+
+function sanitizeControlTokens(text) {
+  return String(text || '').replace(CONTROL_TOKEN_RE, '');
+}
+
+export function clipCodePoints(text, max) {
+  if (max <= 0) return '';
+  const chars = [...String(text || '')];
+  return chars.length > max ? chars.slice(0, max).join('') : chars.join('');
+}
+
+function clipCodePointsEnd(text, max) {
+  if (max <= 0) return '';
+  const chars = [...String(text || '')];
+  return chars.length > max ? chars.slice(-max).join('') : chars.join('');
+}
+
 export function stripThinkTags(text) {
   return String(text || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -37,35 +55,59 @@ export function stripThinkTags(text) {
     .trim();
 }
 
-export function buildQwen3Prompt(userText, { systemPrompt = '', ragExamples = [] } = {}) {
-  const cleanUser = String(userText || '').trim().slice(0, 160);
-  const ragBlock = formatRagBlock(ragExamples);
-  const fullSystem = ragBlock ? `${systemPrompt}\n${ragBlock}` : systemPrompt;
+export function buildQwen3Prompt(userText, { systemPrompt = '', maxInputChars = 720 } = {}) {
+  const cleanSys = sanitizeControlTokens(systemPrompt);
+  const cleanUser = clipCodePoints(sanitizeControlTokens(userText).trim(), maxInputChars);
   return (
-    `<|im_start|>system\n${fullSystem}<|im_end|>\n` +
+    `<|im_start|>system\n${cleanSys}<|im_end|>\n` +
     `<|im_start|>user\n${cleanUser}<|im_end|>\n` +
     `<|im_start|>assistant\n<think>\n\n</think>\n`
   );
 }
 
+const SHARED_SYSTEM_PROMPT =
+  '你是弱智吧老哥，擅长一本正经地说出荒诞反逻辑的冷幽默回复。结合最近聊天接一句，回答极短（1-2句），直接抛梗，绝不说AI客套话。';
+
 export const RUOZHIBA_PROFILE = Object.freeze({
   id: 'ruozhiba-0.6b',
   name: '弱智吧嘴替',
+  label: '0.6B 轻量',
   assetId: 'fishcome-rzb-0.6b-q4_k_m',
-  systemPrompt:
-    '你是弱智吧老哥，擅长一本正经地说出荒诞反逻辑的冷幽默回复。回答极短（1-2句），直接抛梗，绝不说AI客套话。',
-  bankUrl: '/ai-bank.json',
+  systemPrompt: SHARED_SYSTEM_PROMPT,
   stopTokens: Object.freeze(['<|im_end|>', '<|endoftext|>']),
   buildPrompt: buildQwen3Prompt,
   postProcess: stripThinkTags,
   loadOptions: DEFAULT_LOAD_OPTIONS,
   generateOptions: DEFAULT_GENERATE_OPTIONS,
-  fallbackReply: '（脑子转冒烟了，一时没接上梗）',
+  defaultSeedPrompt: '今天上班摸鱼被抓了怎么办',
+});
+
+export const RUOZHIBA_4B_PROFILE = Object.freeze({
+  id: 'ruozhiba-4b',
+  name: '弱智吧嘴替',
+  label: '4B 强梗',
+  assetId: 'fishcome-rzb-4b-q4_k_m',
+  systemPrompt: SHARED_SYSTEM_PROMPT,
+  stopTokens: Object.freeze(['<|im_end|>', '<|endoftext|>']),
+  buildPrompt: buildQwen3Prompt,
+  postProcess: stripThinkTags,
+  loadOptions: Object.freeze({
+    n_ctx: 768,
+    n_batch: 32,
+    n_gpu_layers: 0,
+    useCache: false,
+    warmup: false,
+  }),
+  generateOptions: Object.freeze({
+    ...DEFAULT_GENERATE_OPTIONS,
+    timeoutMs: 45000,
+  }),
   defaultSeedPrompt: '今天上班摸鱼被抓了怎么办',
 });
 
 export const AI_PROFILES = Object.freeze({
   [RUOZHIBA_PROFILE.id]: RUOZHIBA_PROFILE,
+  [RUOZHIBA_4B_PROFILE.id]: RUOZHIBA_4B_PROFILE,
 });
 
 export function canUseMultiThread(env = globalThis) {
@@ -79,10 +121,72 @@ export function chooseThreadCount(env = globalThis) {
   return cores >= 4 ? 2 : 1;
 }
 
-export function mergeChatMessages(worldMessages, localBotMessages) {
-  const merged = [...(worldMessages || []), ...(localBotMessages || [])];
-  merged.sort((a, b) => (a.t || 0) - (b.t || 0) || String(a.id || '').localeCompare(String(b.id || '')));
-  return merged;
+export function recommendProfileId(env = globalThis) {
+  const mem = Number(env?.navigator?.deviceMemory || 0);
+  const cores = Number(env?.navigator?.hardwareConcurrency || 0);
+  if (canUseMultiThread(env) && mem >= 8 && cores >= 4) {
+    return RUOZHIBA_4B_PROFILE.id;
+  }
+  return RUOZHIBA_PROFILE.id;
+}
+
+export function formatChatContext(
+  messages = [],
+  { maxCount = 10, maxLineChars = 80, maxTotalChars = 540 } = {}
+) {
+  if (maxCount <= 0 || maxTotalChars <= 0) return '';
+  const recent = (Array.isArray(messages) ? messages : []).slice(-maxCount);
+  const lines = [];
+  for (const item of recent) {
+    const text = clipCodePoints(
+      sanitizeControlTokens(item?.text ?? item?.body?.text ?? '').replace(/\s+/g, ' ').trim(),
+      maxLineChars
+    );
+    if (!text) continue;
+    const nick = clipCodePoints(
+      sanitizeControlTokens(item?.nick ?? item?.body?.nick ?? '匿名').replace(/\s+/g, ' ').trim(),
+      16
+    ) || '匿名';
+    lines.push(`${nick}: ${text}`);
+  }
+  while (lines.length > 1 && [...lines.join('\n')].length > maxTotalChars) {
+    lines.shift();
+  }
+  const joined = lines.join('\n');
+  return [...joined].length > maxTotalChars ? clipCodePointsEnd(joined, maxTotalChars) : joined;
+}
+
+export function buildReplyContextInput(
+  recentChats = [],
+  draftText = '',
+  fallbackSeed = RUOZHIBA_PROFILE.defaultSeedPrompt,
+  opts = {}
+) {
+  const maxCount = opts.maxCount ?? 10;
+  const maxLineChars = opts.maxLineChars ?? 80;
+  const maxTotalChars = opts.maxTotalChars ?? 540;
+  const cleanDraft = clipCodePoints(
+    sanitizeControlTokens(draftText).replace(/\s+/g, ' ').trim(),
+    maxLineChars
+  );
+  const list = maxCount > 0 && Array.isArray(recentChats) ? recentChats.slice(-maxCount) : [];
+
+  if (!list.length) {
+    return cleanDraft || sanitizeControlTokens(fallbackSeed).trim();
+  }
+
+  const history = formatChatContext(list, { maxCount, maxLineChars, maxTotalChars });
+  if (!cleanDraft) {
+    return history || sanitizeControlTokens(fallbackSeed).trim();
+  }
+  if (!history) return cleanDraft;
+  const draftBudget = Math.max(80, maxTotalChars - [...cleanDraft].length - 4);
+  const trimmedHistory = formatChatContext(list, {
+    maxCount,
+    maxLineChars,
+    maxTotalChars: draftBudget,
+  });
+  return trimmedHistory ? `${trimmedHistory}\n${cleanDraft}` : cleanDraft;
 }
 
 export function createSecretTapUnlock({
@@ -132,6 +236,15 @@ export function createSecretTapUnlock({
   return { isUnlocked, tap, unlock };
 }
 
+function resolveProfile(profileOrId) {
+  if (typeof profileOrId === 'string') {
+    const found = AI_PROFILES[profileOrId];
+    if (!found) throw new Error(`未知的模型配置：${profileOrId}`);
+    return found;
+  }
+  return profileOrId || RUOZHIBA_PROFILE;
+}
+
 export class LocalAIBotController {
   constructor({
     profile = RUOZHIBA_PROFILE,
@@ -140,29 +253,27 @@ export class LocalAIBotController {
     idleUnloadMs = 5 * 60 * 1000,
     generateTimeoutMs = null,
     wllamaFactory = null,
-    fetchFn = null,
     onStateChange = () => {},
   } = {}) {
-    this.profile = profile;
+    this.profile = resolveProfile(profile);
     this.wasmUrl = wasmUrl;
     this.wllamaModuleUrl = wllamaModuleUrl;
     this.idleUnloadMs = idleUnloadMs;
-    this.generateTimeoutMs = generateTimeoutMs ?? profile.generateOptions?.timeoutMs ?? DEFAULT_GENERATE_OPTIONS.timeoutMs;
+    this._customTimeoutMs = generateTimeoutMs;
+    this.generateTimeoutMs =
+      generateTimeoutMs ?? this.profile.generateOptions?.timeoutMs ?? DEFAULT_GENERATE_OPTIONS.timeoutMs;
     this._wllamaFactory = wllamaFactory;
-    this._fetch = fetchFn || ((...args) => globalThis.fetch(...args));
     this._onStateChange = onStateChange;
 
     this.state = BOT_STATES.OFF;
     this.error = '';
     this.progress = 0;
-    this.sourceLabel = '';
-    this.useRag = Boolean(profile.bankUrl);
     this.threads = 1;
     this.lastLatencyMs = 0;
 
     this._wllama = null;
-    this._retriever = null;
-    this._retrieverUrl = '';
+    this._loadingWllama = null;
+    this._exited = new WeakSet();
     this._activeAbort = null;
     this._activeTaskId = 0;
     this._lifecycleEpoch = 0;
@@ -174,12 +285,11 @@ export class LocalAIBotController {
       state: this.state,
       error: this.error,
       progress: this.progress,
-      sourceLabel: this.sourceLabel,
-      useRag: this.useRag,
       threads: this.threads,
       lastLatencyMs: this.lastLatencyMs,
       loaded: Boolean(this._wllama),
       profileId: this.profile.id,
+      assetId: this.profile.assetId,
     };
   }
 
@@ -188,8 +298,17 @@ export class LocalAIBotController {
     this._onStateChange(this.snapshot());
   }
 
-  setUseRag(enabled) {
-    this._emit({ useRag: Boolean(enabled) });
+  async setProfile(profileOrId) {
+    const next = resolveProfile(profileOrId);
+    if (next.id === this.profile.id) return this.snapshot();
+    if (this._wllama || this._loadingWllama || this.state !== BOT_STATES.OFF) {
+      await this.unload();
+    }
+    this.profile = next;
+    this.generateTimeoutMs =
+      this._customTimeoutMs ?? next.generateOptions?.timeoutMs ?? DEFAULT_GENERATE_OPTIONS.timeoutMs;
+    this._emit({ error: '', progress: 0, lastLatencyMs: 0 });
+    return this.snapshot();
   }
 
   _clearIdleTimer() {
@@ -203,20 +322,9 @@ export class LocalAIBotController {
     this._clearIdleTimer();
     if (this.idleUnloadMs > 0 && this._wllama && this.state === BOT_STATES.READY) {
       this._idleTimer = setTimeout(() => {
-        if (this.state === BOT_STATES.READY) this.unload('空闲自动释放内存');
+        if (this.state === BOT_STATES.READY) this.unload();
       }, this.idleUnloadMs);
     }
-  }
-
-  async ensureBankLoaded(bankUrl = this.profile.bankUrl) {
-    if (!bankUrl) return null;
-    if (this._retriever && this._retrieverUrl === bankUrl) return this._retriever;
-    const res = await this._fetch(bankUrl);
-    if (!res.ok) throw new Error(`小抄库加载失败（HTTP ${res.status}）`);
-    const items = await res.json();
-    this._retriever = new MemeBankRetriever(items);
-    this._retrieverUrl = bankUrl;
-    return this._retriever;
   }
 
   async _createWllama() {
@@ -235,11 +343,25 @@ export class LocalAIBotController {
   }
 
   async _exitInstance(inst) {
-    if (inst && typeof inst.exit === 'function') {
+    if (!inst || this._exited.has(inst)) return;
+    this._exited.add(inst);
+    if (typeof inst.exit === 'function') {
       try {
         await inst.exit();
       } catch {
         // Ignore cleanup errors
+      }
+    }
+  }
+
+  async clearBrowserCache() {
+    const inst = this._wllama || this._loadingWllama;
+    const cm = inst?.cacheManager;
+    if (cm && typeof cm.clear === 'function') {
+      try {
+        await cm.clear();
+      } catch {
+        // Ignore OPFS/cache clear failures
       }
     }
   }
@@ -260,7 +382,10 @@ export class LocalAIBotController {
     let wllama = null;
     try {
       wllama = await this._createWllama();
+      this._exited.delete(wllama);
+      this._loadingWllama = wllama;
       if (epoch !== this._lifecycleEpoch) {
+        if (this._loadingWllama === wllama) this._loadingWllama = null;
         await this._exitInstance(wllama);
         return this.snapshot();
       }
@@ -278,27 +403,18 @@ export class LocalAIBotController {
       await wllama.loadModelFromUrl(modelUrl, loadParams);
 
       if (epoch !== this._lifecycleEpoch) {
+        if (this._loadingWllama === wllama) this._loadingWllama = null;
         await this._exitInstance(wllama);
         return this.snapshot();
       }
 
+      this._loadingWllama = null;
       this._wllama = wllama;
-      if (this.useRag && this.profile.bankUrl) {
-        try {
-          await this.ensureBankLoaded(this.profile.bankUrl);
-        } catch {
-          // Non-fatal: fall back to 0-shot if bank fetch fails
-        }
-      }
-      if (epoch !== this._lifecycleEpoch) {
-        await this._safeExitWllama();
-        return this.snapshot();
-      }
-
       this._emit({ state: BOT_STATES.READY, progress: 1, error: '' });
       this._resetIdleTimer();
       return this.snapshot();
     } catch (err) {
+      if (this._loadingWllama === wllama) this._loadingWllama = null;
       await this._exitInstance(wllama);
       if (this._wllama === wllama) this._wllama = null;
       if (epoch === this._lifecycleEpoch) {
@@ -310,6 +426,41 @@ export class LocalAIBotController {
       }
       throw err;
     }
+  }
+
+  async _fitPromptToContext(userText, profile, genOpts) {
+    const buildPrompt = profile.buildPrompt || buildQwen3Prompt;
+    const systemPrompt = profile.systemPrompt || '';
+    const nCtx = Number(profile.loadOptions?.n_ctx || DEFAULT_LOAD_OPTIONS.n_ctx);
+    const maxPromptTokens = Math.max(128, nCtx - Number(genOpts.max_tokens || 48) - 16);
+
+    let candidate = userText;
+    let prompt = buildPrompt(candidate, { systemPrompt });
+    if (typeof this._wllama?.tokenize !== 'function') {
+      return prompt;
+    }
+
+    try {
+      let tokens = await this._wllama.tokenize(prompt, true);
+      let guard = 0;
+      while (Array.isArray(tokens) && tokens.length > maxPromptTokens && guard < 12) {
+        guard++;
+        const lines = candidate.split('\n');
+        if (lines.length > 2) {
+          // Drop oldest chat line while preserving header/footer
+          lines.splice(1, 1);
+          candidate = lines.join('\n');
+        } else {
+          const nextLen = Math.max(32, Math.floor([...candidate].length * 0.7));
+          candidate = clipCodePointsEnd(candidate, nextLen);
+        }
+        prompt = buildPrompt(candidate, { systemPrompt });
+        tokens = await this._wllama.tokenize(prompt, true);
+      }
+    } catch {
+      // Fall back to char-bounded prompt if tokenize is unavailable or fails
+    }
+    return prompt;
   }
 
   async generate(userText, { onToken = null, profile = this.profile } = {}) {
@@ -334,26 +485,15 @@ export class LocalAIBotController {
     }, this.generateTimeoutMs);
 
     try {
-      let ragExamples = [];
-      if (this.useRag && profile.bankUrl) {
-        try {
-          const retriever = await this.ensureBankLoaded(profile.bankUrl);
-          if (retriever) ragExamples = retriever.search(cleanInput, { k: 3 });
-        } catch {
-          ragExamples = [];
-        }
-      }
-
-      const buildPrompt = profile.buildPrompt || buildQwen3Prompt;
       const postProcess = profile.postProcess || stripThinkTags;
       const genOpts = { ...DEFAULT_GENERATE_OPTIONS, ...(profile.generateOptions || {}) };
-      const prompt = buildPrompt(cleanInput, {
-        systemPrompt: profile.systemPrompt || '',
-        ragExamples,
-      });
+      const prompt = await this._fitPromptToContext(cleanInput, profile, genOpts);
+      if (abortController.signal.aborted || taskId !== this._activeTaskId || epoch !== this._lifecycleEpoch) {
+        return '';
+      }
 
       let rawText = '';
-      if (typeof this._wllama.createCompletion !== 'function') {
+      if (typeof this._wllama?.createCompletion !== 'function') {
         throw new Error('当前推理引擎不支持文本补全');
       }
 
@@ -383,14 +523,31 @@ export class LocalAIBotController {
         rawText = res.choices[0].text;
       }
 
-      const finalReply = postProcess(rawText);
-      const elapsed = Date.now() - startedAt;
-      if (taskId === this._activeTaskId && epoch === this._lifecycleEpoch) {
-        this._activeAbort = null;
-        this._emit({ state: BOT_STATES.READY, lastLatencyMs: elapsed, error: '' });
-        this._resetIdleTimer();
+      // Discard late completions if cancelled, timed out, or unloaded before resolving.
+      if (abortController.signal.aborted || taskId !== this._activeTaskId || epoch !== this._lifecycleEpoch) {
+        if (timedOut && epoch === this._lifecycleEpoch) {
+          await this._safeExitWllama();
+          this._emit({ state: BOT_STATES.ERROR, error: '生成超时，已自动释放模型避免卡顿' });
+          throw new Error('生成超时，已自动释放模型避免卡顿');
+        }
+        if (taskId === this._activeTaskId && epoch === this._lifecycleEpoch) {
+          this._activeAbort = null;
+          if (this._wllama) {
+            this._emit({ state: BOT_STATES.READY, error: '' });
+            this._resetIdleTimer();
+          } else {
+            this._emit({ state: BOT_STATES.OFF, error: '' });
+          }
+        }
+        return '';
       }
-      return finalReply || profile.fallbackReply || '';
+
+      const finalReply = clipCodePoints(postProcess(rawText), MAX_CHAT_REPLY_CHARS).trim();
+      const elapsed = Date.now() - startedAt;
+      this._activeAbort = null;
+      this._emit({ state: BOT_STATES.READY, lastLatencyMs: elapsed, error: '' });
+      this._resetIdleTimer();
+      return finalReply;
     } catch (err) {
       const isAbort =
         abortController.signal.aborted ||
@@ -428,12 +585,17 @@ export class LocalAIBotController {
   }
 
   async _safeExitWllama() {
-    const inst = this._wllama;
+    const active = this._wllama;
+    const loading = this._loadingWllama;
     this._wllama = null;
-    await this._exitInstance(inst);
+    this._loadingWllama = null;
+    await this._exitInstance(active);
+    if (loading && loading !== active) {
+      await this._exitInstance(loading);
+    }
   }
 
-  async unload(reason = '') {
+  async unload() {
     this._lifecycleEpoch++;
     this.cancel();
     this._clearIdleTimer();
@@ -442,7 +604,6 @@ export class LocalAIBotController {
       state: BOT_STATES.OFF,
       progress: 0,
       error: '',
-      sourceLabel: reason || '',
     });
   }
 }

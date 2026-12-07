@@ -320,16 +320,28 @@ func TestAssetSecurityValidationAndAuth(t *testing.T) {
 		t.Fatalf("expected 403 for bad token, got %d", resp.StatusCode)
 	}
 
-	// Non-loopback external URL validation must reject non-GitHub hosts and plain HTTP
+	// Non-loopback URL validation allows ModelScope, mirrors, and internal NAS http(s) direct links,
+	// while rejecting non-http(s) schemes and embedded credentials.
 	app.cfg.loopback = false
-	if _, err := app.assets.validatedExternalURL("http://127.0.0.1:8080/a.gguf"); err == nil {
-		t.Fatal("expected non-loopback mode to reject http://127.0.0.1")
+	for _, validURL := range []string{
+		defaultAssetURL,
+		model4BAssetURL,
+		"http://10.0.0.5/models/fishcome-rzb-0.6b-q4_k_m.gguf",
+		"https://mirror.example.com/fishcome-rzb-4b-q4_k_m.gguf",
+	} {
+		if _, err := app.assets.validatedExternalURL(validURL); err != nil {
+			t.Fatalf("expected valid direct URL %q to pass, got %v", validURL, err)
+		}
 	}
-	if _, err := app.assets.validatedExternalURL("https://evil.example.com/a.gguf"); err == nil {
-		t.Fatal("expected non-GitHub HTTPS host to be rejected")
-	}
-	if _, err := app.assets.validatedExternalURL("https://github.com/mumututu123/fishcome/releases/download/v1/a.gguf"); err != nil {
-		t.Fatalf("expected valid GitHub Release URL to pass, got %v", err)
+	for _, badURL := range []string{
+		"ftp://invalid.example.com/a.gguf",
+		"file:///C:/models/a.gguf",
+		"https://user:pass@modelscope.cn/a.gguf",
+		"not-a-url",
+	} {
+		if _, err := app.assets.validatedExternalURL(badURL); err == nil {
+			t.Fatalf("expected invalid URL %q to be rejected", badURL)
+		}
 	}
 
 	// Explicit invalid sourceUrl returns 400 immediately
@@ -342,5 +354,159 @@ func TestAssetSecurityValidationAndAuth(t *testing.T) {
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid sourceUrl, got %d", resp2.StatusCode)
+	}
+}
+
+func TestDefaultAssetCatalogDualModelsAndLimit(t *testing.T) {
+	if maxAssetBytes < int64(4096<<20) {
+		t.Fatalf("maxAssetBytes = %d, want >= 4 GiB (%d)", maxAssetBytes, int64(4096<<20))
+	}
+
+	// Default ModelScope URLs when env vars are unset
+	t.Setenv("FISHCOME_AI_MODEL_URL", "")
+	t.Setenv("FISHCOME_AI_MODEL_4B_URL", "")
+	defaults := defaultAssetCatalog()
+	if len(defaults) != 2 {
+		t.Fatalf("defaultAssetCatalog len = %d, want 2", len(defaults))
+	}
+	if defaults[0].ExternalURL != defaultAssetURL || defaults[1].ExternalURL != model4BAssetURL {
+		t.Fatalf("unexpected default ModelScope URLs: %+v", defaults)
+	}
+
+	// Environment variable overrides take precedence
+	t.Setenv("FISHCOME_AI_MODEL_URL", "https://mirror.example.com/0.6b.gguf")
+	t.Setenv("FISHCOME_AI_MODEL_4B_URL", "http://10.0.0.8/models/4b.gguf")
+
+	catalog := defaultAssetCatalog()
+	byID := make(map[string]assetSpec, len(catalog))
+	for _, spec := range catalog {
+		byID[spec.ID] = spec
+	}
+
+	small, ok := byID["fishcome-rzb-0.6b-q4_k_m"]
+	if !ok {
+		t.Fatalf("missing 0.6B spec in catalog: %+v", catalog)
+	}
+	if small.Kind != "llm-gguf" ||
+		small.Filename != "fishcome-rzb-0.6b-q4_k_m.gguf" ||
+		small.Bytes != int64(396704608) ||
+		small.SHA256 != "db9acfd5d2f74f3b103e8a617ff9834b83fbea7e71f59936710d7c2453579fe1" ||
+		small.ExternalURL != "https://mirror.example.com/0.6b.gguf" {
+		t.Fatalf("unexpected 0.6B spec: %+v", small)
+	}
+
+	large, ok := byID["fishcome-rzb-4b-q4_k_m"]
+	if !ok {
+		t.Fatalf("missing 4B spec in catalog: %+v", catalog)
+	}
+	if large.Kind != "llm-gguf" ||
+		large.Filename != "fishcome-rzb-4b-q4_k_m.gguf" ||
+		large.Bytes != int64(2497280448) ||
+		large.SHA256 != "478605c26a999b3b3cd00aa885e0ddcc953f9cc8f1e1c3c97b5560a0647ad200" ||
+		large.ExternalURL != "http://10.0.0.8/models/4b.gguf" {
+		t.Fatalf("unexpected 4B spec: %+v", large)
+	}
+}
+
+func TestDualAssetsIndependentManifestScanDownloadDelete(t *testing.T) {
+	payloadSmall := bytes.Repeat([]byte("SMALL-0.6B-"), 256)
+	payloadLarge := bytes.Repeat([]byte("LARGE-4B-DATA-"), 384)
+	sumSmall := sha256.Sum256(payloadSmall)
+	sumLarge := sha256.Sum256(payloadLarge)
+	specSmall := assetSpec{
+		ID:       "test-rzb-0.6b",
+		Kind:     "llm-gguf",
+		Filename: "test-rzb-0.6b.gguf",
+		Bytes:    int64(len(payloadSmall)),
+		SHA256:   hex.EncodeToString(sumSmall[:]),
+	}
+	specLarge := assetSpec{
+		ID:       "test-rzb-4b",
+		Kind:     "llm-gguf",
+		Filename: "test-rzb-4b.gguf",
+		Bytes:    int64(len(payloadLarge)),
+		SHA256:   hex.EncodeToString(sumLarge[:]),
+	}
+
+	peerA, srvA, _ := newTestLauncherForAssets(t, payloadSmall, "")
+	peerA.assets = newAssetManager(peerA, specSmall, specLarge)
+	entryALarge, _ := peerA.assets.get("test-rzb-4b")
+	if err := os.MkdirAll(peerA.assets.assetsDir(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(peerA.assets.filePath(entryALarge), payloadLarge, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Manifest reports both assets with independent ready states
+	mResp, err := http.Get(srvA.URL + "/assets/manifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	_ = json.NewDecoder(mResp.Body).Decode(&manifest)
+	mResp.Body.Close()
+	items, _ := manifest["assets"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("manifest assets len = %d, want 2", len(items))
+	}
+	readyByID := map[string]bool{}
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		readyByID[stringField(item, "id")] = item["ready"] == true
+	}
+	if readyByID["test-rzb-0.6b"] || !readyByID["test-rzb-4b"] {
+		t.Fatalf("unexpected manifest ready states: %+v", readyByID)
+	}
+
+	// Peer B scans and downloads only 4B from Peer A
+	peerB, srvB, _ := newTestLauncherForAssets(t, payloadSmall, "")
+	peerB.assets = newAssetManager(peerB, specSmall, specLarge)
+	peerB.joinURL = srvA.URL
+
+	scanSmallBody, _ := json.Marshal(map[string]any{"token": peerB.token, "assetId": "test-rzb-0.6b"})
+	respScanSmall, err := http.Post(srvB.URL+"/local/assets/scan", "application/json", bytes.NewReader(scanSmallBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scanSmallData map[string]any
+	_ = json.NewDecoder(respScanSmall.Body).Decode(&scanSmallData)
+	respScanSmall.Body.Close()
+	peersSmall, _ := scanSmallData["peers"].([]any)
+	if len(peersSmall) != 1 || peersSmall[0].(map[string]any)["ready"] == true {
+		t.Fatalf("expected peerA not ready for 0.6b, got %+v", scanSmallData)
+	}
+
+	scanLargeBody, _ := json.Marshal(map[string]any{"token": peerB.token, "assetId": "test-rzb-4b"})
+	dlResp, err := http.Post(srvB.URL+"/local/assets/download", "application/json", bytes.NewReader(scanLargeBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlResp.Body.Close()
+
+	entryBLarge, _ := peerB.assets.get("test-rzb-4b")
+	entryBSmall, _ := peerB.assets.get("test-rzb-0.6b")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if peerB.assets.snapshot(entryBLarge).Ready {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !peerB.assets.snapshot(entryBLarge).Ready {
+		t.Fatalf("expected 4B ready after LAN download, got %+v", peerB.assets.snapshot(entryBLarge))
+	}
+	if peerB.assets.snapshot(entryBSmall).Ready {
+		t.Fatal("expected 0.6B to remain not ready")
+	}
+
+	// Delete 4B leaves 0.6B untouched
+	delResp, err := http.Post(srvB.URL+"/local/assets/delete", "application/json", bytes.NewReader(scanLargeBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if peerB.assets.snapshot(entryBLarge).Ready {
+		t.Fatal("expected 4B not ready after delete")
 	}
 }
