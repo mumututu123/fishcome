@@ -2,7 +2,7 @@ import { BodyMembership } from './body-membership.js';
 import { BodyLayout } from './motion-hull.js';
 import { contactRoster } from './breeding.js';
 import { indexContactBodies } from './breeding-contacts.js';
-import { LIFE, indexSchoolBodies, prepareDenseNeighbors } from './life.js';
+import { LIFE, familiarFishIds, indexSchoolBodies, prepareDenseNeighbors } from './life.js';
 import { World, CONFIG, indexEcologyCharacters } from './engine.js';
 import { shanghaiDay } from './fish-status.js';
 import { characterPositionFields, worldTables } from './simulation-changes.js';
@@ -62,6 +62,7 @@ function trackWorld() {
   const witherSchedule = { due: -Infinity };
   const raw = object => object?.[observation]?.target ?? object;
   const bondTimes = new WeakMap();
+  let familiarFish;
   let characters, ecology, membership, meals, previousBonds, activeBonds, publishedBonds, orderedBonds = false;
   let fishRoster, previousStories, poseRevision = 0, originRevision = 0;
   const mealEdits = new Set();
@@ -178,6 +179,7 @@ function trackWorld() {
     }
     if ((part ?? key) === 'stories') previousStories = undefined;
     if (part === 'bonds' || part === undefined && key === 'bonds') {
+      familiarFish = undefined;
       materializeBonds(raw(source.life.bonds));
       if (previousBonds) materializeBonds(previousBonds);
       activeBonds = publishedBonds = undefined;
@@ -406,6 +408,13 @@ function trackWorld() {
     bondTimes.set(table, null);
     return table;
   }
+  function* familiarBondKeys() {
+    const table = raw(source.life.bonds), at = bondTimes.get(table);
+    for (const key in table) {
+      const row = raw(table[key]);
+      if (row && (at == null ? row.seconds : bondSecondsAt(row, at)) >= LIFE.familiar) yield key;
+    }
+  }
   function encodeBonds(table) {
     table = raw(table);
     if (activeBonds?.table === table) {
@@ -587,12 +596,11 @@ function trackWorld() {
       const table = raw(source.life.bonds), row = raw(table[key]), at = bondTimes.get(table);
       return row && at != null ? advanceBond(row, at) : row;
     },
-    *familiarBondKeys() {
-      const table = raw(source.life.bonds), at = bondTimes.get(table);
-      for (const key in table) {
-        const row = raw(table[key]);
-        if (row && (at == null ? row.seconds : bondSecondsAt(row, at)) >= LIFE.familiar) yield key;
-      }
+    familiarBondKeys,
+    readFamiliarFish() {
+      const table = raw(source.life.bonds);
+      if (!familiarFish || familiarFish.table !== table) familiarFish = { table, ids: familiarFishIds(familiarBondKeys()) };
+      return familiarFish.ids;
     },
     readStories: () => raw(source.life.stories),
     activeBondSpans: at => publishedBonds?.at === at && publishedBonds.table === raw(source.life.bonds) ? publishedBonds : null,
@@ -801,6 +809,7 @@ export class WorkerSimulation {
       this.world.charValues = this.tracker.charValues;
       this.world.readBonds = this.tracker.readBonds;
       this.world.familiarBondKeys = this.tracker.familiarBondKeys;
+      this.world.readFamiliarFish = this.tracker.readFamiliarFish;
       this.world.readStories = this.tracker.readStories;
       this.world.activeBondSpans = this.tracker.activeBondSpans;
       this.world.writeActiveBonds = this.tracker.writeActiveBonds;

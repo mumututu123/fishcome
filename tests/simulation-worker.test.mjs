@@ -1447,11 +1447,41 @@ test('长时间相处仍逐秒保留旧存档的小数舍入和熟鱼故事，�
     if (i === 1) { oldTable = worker.world.data.life.bonds; oldRow = oldTable['a|c']; }
     if (i === 3) { oldRow.seconds = 999; oldTable['b|c'].seconds = 888; }
     assert.deepEqual(replica.life, world.data.life);
-    assert.deepEqual([...worker.world.familiarBondKeys()], Object.keys(world.data.life.bonds)
-      .filter(key => world.data.life.bonds[key].seconds >= LIFE.familiar));
+    const familiarKeys = Object.keys(world.data.life.bonds).filter(key => world.data.life.bonds[key].seconds >= LIFE.familiar);
+    assert.deepEqual([...worker.world.familiarBondKeys()], familiarKeys);
+    assert.deepEqual(worker.world.readFamiliarFish(), new Set(familiarKeys.flatMap(key => key.split('|'))));
     assert.deepEqual(worker.world.data.life.bonds[key], world.data.life.bonds[key]);
   }
   assert.equal(replica.life.stories['friend:a:b'].at, start + 45000);
+});
+
+test('连续游动复用同一张熟鱼表，直接编辑和换表后按最新伙伴选择', () => {
+  const world = new World(start, root, { populate: false }), worker = new WorkerSimulation();
+  const key = 'a|b|c';
+  world.data.life.bonds[key] = { a: 'a', b: 'b|c', seconds: LIFE.familiar, at: start, lastNear: start, run: 0 };
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: false });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, groups = sea.fishGroups(), layout = sea.bodyLayout(groups), scenery = new Map();
+  const table = sea.data.life.bonds, first = table[key];
+  let seconds = LIFE.familiar, reads = 0;
+  Object.defineProperty(first, 'seconds', {
+    get() { reads++; return seconds; },
+    set(value) { seconds = value; }
+  });
+  const knownAt = at => lifeContext(sea, at, scenery, groups, layout).knowsFish;
+  const known = knownAt(start);
+  for (const id of ['a', 'a|b', 'b|c', 'c']) assert(known(id));
+  assert(knownAt(start + CONFIG.step)('a'));
+  assert.equal(reads, 1, '未编辑的相处记录只读一次');
+
+  first.seconds = LIFE.familiar - 1;
+  assert(!knownAt(start + CONFIG.step)('a'));
+  sea.data.life.bonds = { 'd|e': { a: 'd', b: 'e', seconds: LIFE.familiar, at: start, lastNear: start, run: 0 } };
+  first.seconds = LIFE.familiar + 1;
+  assert(!knownAt(start + CONFIG.step)('a'));
+  assert(knownAt(start + CONFIG.step)('d'));
+  delete sea.data.life.bonds['d|e'];
+  assert(!knownAt(start + CONFIG.step)('d'));
 });
 
 test('游动同一步的进食、消亡和行程修订只交付一次，并保留其余鱼的位置', () => {

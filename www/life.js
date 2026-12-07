@@ -315,6 +315,16 @@ export function prepareDenseNeighbors(world, tick) {
   geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers, pairs };
 }
 
+export function familiarFishIds(keys) {
+  const ids = new Set();
+  // Older IDs may contain a pipe. Keep every possible split for the exact bond lookup.
+  for (const key of keys) for (let i = key.indexOf('|'); i >= 0; i = key.indexOf('|', i + 1)) {
+    ids.add(key.slice(0, i));
+    ids.add(key.slice(i + 1));
+  }
+  return ids;
+}
+
 export function lifeContext(world, now, scenery, groups, sharedLayout) {
   const layout = sharedLayout || world.bodyLayout(groups);
   // Only the simulation loop lends its workspace to the next tick. Public
@@ -415,15 +425,9 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   let familiarFish;
   function knowsFish(id) {
     if (!familiarFish) {
-      familiarFish = new Set();
       const bonds = world.data.life.bonds;
-      const keys = world.familiarBondKeys?.() ?? Object.keys(bonds).filter(key => bonds[key]?.seconds >= LIFE.familiar);
-      // Movement looks up the actual dictionary key. Include each split so
-      // old IDs containing a pipe still reach the exact check in idleMotion.
-      for (const key of keys) for (let i = key.indexOf('|'); i >= 0; i = key.indexOf('|', i + 1)) {
-        familiarFish.add(key.slice(0, i));
-        familiarFish.add(key.slice(i + 1));
-      }
+      familiarFish = world.readFamiliarFish?.() ?? familiarFishIds(
+        world.familiarBondKeys?.() ?? Object.keys(bonds).filter(key => bonds[key]?.seconds >= LIFE.familiar));
     }
     return familiarFish.has(id);
   }
