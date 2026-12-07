@@ -5,8 +5,8 @@ import { expandSimulationPatch } from './simulation-delta.js';
 import { RenderInbox } from './render-inbox.js';
 import { SeaFrames } from './frame-rate.js';
 
-let world, painter, generation, roster = [];
-const frames = new SeaFrames(paint, { readTick: () => world?.data.tick, step: CONFIG.step });
+let world, painter, generation, dimensions, roster = [];
+const frames = new SeaFrames(paint, { readTick: () => world?.data.tick, step: CONFIG.step, canDraw: canPaint });
 const paintedKeys = ['paintedCells', 'paintedFish', 'paintedFishOwners', 'paintedCoordinates'];
 const preparedFrames = Array.from({ length: 4 }, () => ({}));
 let slot = 0;
@@ -23,10 +23,16 @@ const inbox = new RenderInbox(({ changes, swims, roster: nextRoster, startedAt }
   if (frames.committed()) queueMicrotask(frames.presentCommitted);
 }, changes => expandSimulationPatch(world.data, changes, roster, true));
 
-function paint(now, snap) {
-  if (!world) return;
+function canPaint() {
   // Keep the current image until the replacement viewport can draw all of its visible fish.
-  if (painter.imageGeneration !== undefined && painter.imageGeneration !== generation && painter.viewport?.remaining) return;
+  return !!world && (painter.imageGeneration === undefined || painter.imageGeneration === generation || !painter.viewport?.remaining);
+}
+
+function paint(now, snap) {
+  if (dimensions) {
+    painter.resize(dimensions);
+    dimensions = undefined;
+  }
   if (snap) painter.presentSwims(world);
   const follow = painter.follow;
   if (follow) {
@@ -38,6 +44,7 @@ function paint(now, snap) {
   for (const key of paintedKeys) painter[key] = frame[key];
   painter.draw(world, now);
   for (const key of paintedKeys) frame[key] = painter[key];
+  frame.world = world;
   frame.generation = generation;
   frame.at = performance.timeOrigin + performance.now();
   frame.paintedLeft = painter.paintedLeft;
@@ -54,11 +61,12 @@ function prepareViewport(index) {
   if (painter.viewport !== index) return;
   index.advance();
   if (index.remaining) requestAnimationFrame(() => prepareViewport(index));
+  else if (frames.committed()) frames.presentCommitted();
   else frames.refresh(false);
 }
 
-function updateView({ dimensions, ...view }) {
-  if (painter.width !== dimensions.width || painter.height !== dimensions.height || painter.dpr !== dimensions.dpr) painter.resize(dimensions);
+function updateView({ dimensions: received, ...view }) {
+  dimensions = painter.width !== received.width || painter.height !== received.height || painter.dpr !== received.dpr ? received : undefined;
   Object.assign(painter, view);
   frames.setRate(view.frameRate);
   frames.refresh();
@@ -85,8 +93,8 @@ onmessage = ({ data }) => {
   if (data.hit) {
     const [request, x, y, at] = data.hit;
     let frame;
-    if (data.generation === generation) for (const candidate of preparedFrames) {
-      if (candidate.generation === generation && candidate.at <= at && (!frame || candidate.at > frame.at)) frame = candidate;
+    for (const candidate of preparedFrames) {
+      if (candidate.generation === data.generation && candidate.at <= at && (!frame || candidate.at > frame.at)) frame = candidate;
     }
     postMessage({ request, hit: frame ? painter.hit(x, y, frame) : null });
   }

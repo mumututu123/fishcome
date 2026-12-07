@@ -253,6 +253,21 @@ test('画面只按鱼体查询一次健康状态，病鱼仍只画一个图标',
   assert.equal(painted.filter(ch => ch === '郁').length, 1);
 });
 
+test('工作线程换海后的点击仍可命中点击时所见画面里的鱼', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const old = new World(0, 'draw-before', { populate: false, ambient: false });
+  old.data.fishes.f = { id: 'f' };
+  const cell = old.data.chars.c = { id: 'c', kind: 'fish', entity: 'f' };
+  const filled = { world: old, paintedLeft: 100, paintedTop: 10, paintedSize: 10,
+    paintedFish: [cell], paintedFishOwners: ['f'], paintedCoordinates: [0, 0] };
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    world: new World(500, 'draw-after', { populate: false, ambient: false }),
+    eventHit: () => null
+  });
+  assert.deepEqual(renderer.hit(2, 2, filled), { kind: 'fish', id: 'f' });
+});
+
 test('海景只提交与视窗相交的水色和海底，保留边缘部分可见的色带', async () => {
   const { Renderer } = await import('../www/renderer.js');
   const bands = [], bottom = [];

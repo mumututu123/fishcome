@@ -1,11 +1,12 @@
 // The browser supplies display opportunities. A committed step wakes the default
 // view; an explicit rate keeps its own phase even when it does not divide the display rate.
 export class SeaFrames {
-  constructor(draw, { readTick, step, request = callback => requestAnimationFrame(callback) } = {}) {
+  constructor(draw, { readTick, step, canDraw, request = callback => requestAnimationFrame(callback) } = {}) {
     this.draw = draw;
     this.request = request;
     this.readTick = readTick;
     this.step = step;
+    this.canDraw = canDraw;
     this.rate = null;
     this.active = true;
     this.pending = null;
@@ -115,7 +116,7 @@ export class SeaFrames {
     const due = interval && now + 0.1 >= this.deadline - this.lead;
     const early = interval && this.freshStep && this.deadline - now < interval;
     const refreshed = this.dirty && (!interval || this.immediate || this.snap);
-    if (refreshed || due || early) {
+    if ((refreshed || due || early) && (!this.canDraw || this.canDraw())) {
       this.dirty = false;
       if (due || early) {
         // Ease back to the scheduled phase. Leave room for a missed display

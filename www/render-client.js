@@ -86,21 +86,18 @@ export class RenderClient {
       this.signature = signature;
       this.active = active;
       this.worker?.postMessage({ view, active });
-      if (this.worker) this.display();
     }
     const replacement = this.world !== world || this.data !== world.data;
-    if (active && this.worker) {
-      if (!this.generation || this.needsReset || replacement || this.pending && !this.pending.merge) {
-        this.needsReset = false;
-        this.reset(world);
-        this.display();
-        return true;
-      }
-    } else {
+    const reload = active && this.worker && (!this.generation || this.needsReset || replacement || this.pending && !this.pending.merge);
+    if (reload) {
+      this.needsReset = false;
+      this.reset(world);
+    } else if (!active || !this.worker) {
       this.world = world;
       this.data = world.data;
     }
-    return changed || replacement;
+    if (this.worker && (changed || reload)) this.display();
+    return changed || replacement || Boolean(reload);
   }
 
   offer(world, roster) {
@@ -144,11 +141,11 @@ export class RenderClient {
   }
 
   hit(x, y) {
-    if (!this.visible || this.ready !== this.generation) return this.renderer.hit(x, y);
+    if (!this.visible) return this.renderer.hit(x, y);
     const request = ++this.hitId;
     return new Promise(resolve => {
       this.hits.set(request, resolve);
-      this.worker.postMessage({ generation: this.generation, hit: [request, x, y, performance.timeOrigin + performance.now()] });
+      this.worker.postMessage({ generation: this.ready, hit: [request, x, y, performance.timeOrigin + performance.now()] });
     });
   }
 }
