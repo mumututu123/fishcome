@@ -21,6 +21,22 @@ test('一批故事中再次遇到已裁掉或保留的同一条，与逐条裁�
   assert.deepEqual(Object.entries(b.data.life.stories), Object.entries(a.data.life.stories));
 });
 
+test('许多鱼同时结识伙伴时，新增故事只在一批结束后排序', t => {
+  const w = { data: { life: newLife(1000) } }, compare = String.prototype.localeCompare;
+  const ids = Array.from({ length: 2400 }, (_, i) => `fish-${String(2400 - i).padStart(4, '0')}`);
+  let comparisons = 0;
+  t.mock.method(String.prototype, 'localeCompare', function (...args) {
+    comparisons++;
+    return compare.apply(this, args);
+  });
+  withStoryBatch(w, record => {
+    for (const id of ids) record(w, 'friend', id, 1000, { other: 'neighbor' });
+    assert.equal(comparisons, 0, '处理本批不同故事时无需反复排序');
+  });
+  const expected = ids.reverse().slice(0, LIFE.storyLimit).map(id => `friend:${id}:neighbor`);
+  assert.deepEqual(Object.keys(w.data.life.stories), expected);
+});
+
 test('密集鱼群只保留规定数量的关系，已熟悉的鱼即使最终被裁掉也能留下故事', () => {
   const at = Date.UTC(2025, 5, 15, 12, 17);
   const w = new World(at, 'stable', { populate: false });
@@ -130,6 +146,15 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   assert.deepEqual(current.packedAvoidance()('middle', w.data.fishes.middle), { dx: 1, dy: 0 });
   assert.equal(reads, 0, '相同鱼位的近邻读取直接复用空闲时的索引');
 
+  prepareDenseNeighbors(w, at);
+  const divider = { id: 'divider', x: 21, y: 20 };
+  const blocked = lifeContext(w, at, new Map([['21,20', { scene: divider, cell: cell(0, 0) }]]), groups, layout);
+  assert.equal(blocked.schoolFor(middle), undefined);
+  assert.equal(blocked.packedAvoidance()('middle', w.data.fishes.middle), undefined);
+  assert.equal(blocked.crowdedNeighbor(middle).id, 'right');
+
+  prepareDenseNeighbors(w, at);
+  reads = 0;
   w.data.fishes.middle.x = poses[5] = 100;
   columns = { ...columns };
   const edited = lifeContext(w, at, scenery, groups, layout);

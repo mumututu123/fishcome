@@ -70,12 +70,11 @@ export function withStoryBatch(world, work) {
       storyCount = Object.keys(stories).length;
     }
     const story = makeStory(kind, fish, at, extra), id = story.id;
-    // Distinct additions commute with keeping the first 512 ranked stories.
-    // A repeated ID must first see whether its previous story survived.
+    // Rank distinct additions together when the batch closes. A repeated ID
+    // must first see whether its previous story survived.
     if (stories[id]) retainStories();
     if (stories[id]) stories[id] = choose(stories[id], story);
     else { stories[id] = story; storyCount++; }
-    if (storyCount >= 2 * LIFE.storyLimit) retainStories();
   }
   world.activeStoryWriter = record;
   try {
