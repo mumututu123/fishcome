@@ -3,3 +3,12 @@ test-output/
 .browsers/
 node_modules/
 *.log
+trainer/.venv*/
+trainer/.cache/
+trainer/models/
+trainer/saves/
+trainer/exports/
+trainer/tools/
+trainer/data/raw/
+models/
+*.gguf

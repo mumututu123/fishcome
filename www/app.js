@@ -17,6 +17,7 @@ import { setupFrameRateControls } from './frame-rate-controls.js';
 import { Creator } from './creator.js';
 import { restoreCheckpoint } from './lifecycle.js';
 import { CHAT_FLOOR, orderedChats, chatColor, mergeChatRecords } from './chat.js';
+import { mountLocalAIPanel } from './ai-panel.js';
 import { DAY, shanghaiDay } from './fish-status.js';
 import { fishOrigin } from './breeding.js';
 import { defaultFishName, displayFishName, fishCatalog } from './fish-profile.js';
@@ -841,7 +842,10 @@ function inspect(hit, show = true) {
   if (show) $('inspector').hidden = false;
 }
 function chatLine(message) {
-  const p = document.createElement('p'); p.className = 'message'; const n = document.createElement('span'); n.className = 'name'; n.textContent = authorNick(message.actor, message.body.nick); n.style.color = chatColor(hash(message.actor)); p.append(n, document.createTextNode(message.body.text)); return p;
+  const p = document.createElement('p');
+  p.className = 'message';
+  const n = document.createElement('span'); n.className = 'name';
+  n.textContent = authorNick(message.actor, message.body.nick); n.style.color = chatColor(hash(message.actor)); p.append(n, document.createTextNode(message.body.text)); return p;
 }
 function ownStories() { const catalog = fishCatalog(world.data); return { catalog, stories: storiesFor(world.data, catalog, identity.actor) }; }
 function renderLife() {
@@ -881,9 +885,9 @@ function renderChat(earlier = false) {
   const count = Object.keys(world.data.chats).length + archiveStore.ids.chats.size;
   if (!earlier && renderedChatWorld === world && renderedChatCount === count && renderedChatLimit === chatLimit) return;
   renderedChatWorld = world; renderedChatCount = count; renderedChatLimit = chatLimit;
-  const log = $('chatMessages'), messages = orderedChats({ ...olderChats, ...world.data.chats }), oldHeight = log.scrollHeight, oldTop = log.scrollTop, atBottom = oldHeight - oldTop - log.clientHeight < 24;
+  const log = $('chatMessages'), messages = orderedChats({ ...olderChats, ...world.data.chats }).slice(-chatLimit), oldHeight = log.scrollHeight, oldTop = log.scrollTop, atBottom = oldHeight - oldTop - log.clientHeight < 24;
   $('loadEarlierChat').hidden = count <= chatLimit; log.replaceChildren();
-  for (const message of messages.slice(-chatLimit)) log.append(chatLine(message));
+  for (const message of messages) log.append(chatLine(message));
   log.scrollTop = earlier ? oldTop + log.scrollHeight - oldHeight : atBottom ? log.scrollHeight : oldTop;
 }
 function historyDialog() {
@@ -1829,12 +1833,65 @@ $('importBackup').onchange = async e => {
 $('help').onclick = () => $('helpDialog').showModal(); $('closeHelp').onclick = () => $('helpDialog').close(); $('closeHistory').onclick = () => $('historyDialog').close();
 $('collapseChat').onclick = () => { document.querySelector('.chat').classList.toggle('collapsed'); $('collapseChat').textContent = document.querySelector('.chat').classList.contains('collapsed') ? '+' : '−'; };
 $('loadEarlierChat').onclick = async () => { chatLimit += 80; try { olderChats = await archiveStore.chats(chatLimit, world.data.chats, world.data.archives); renderChat(true); } catch (error) { toast('旧聊天读取失败：' + error.message); } };
+async function sendChatText(rawText, { clearInput = false, expectedDraft = null } = {}) {
+  if (updateFrozen) { toast('正在更新并重启，请稍候'); return false; }
+  const text = [...String(rawText || '').trim()].slice(0, 160).join('').trim();
+  if (!identity || !text) return false;
+  if (Date.now() - lastChat < 1500) { toast('发言太快了，请稍后再试'); return false; }
+  await resumeAfterInactivity();
+  if (updateFrozen) { toast('正在更新并重启，请稍候'); return false; }
+  if (Date.now() - lastChat < 1500) { toast('发言太快了，请稍后再试'); return false; }
+  lastChat = Date.now();
+  try {
+    const message = await network.makeEnvelope('chat', { nick: displayNick(identity.nick), text, t: Date.now(), roots: [world.id] });
+    const result = world.addChat(message);
+    if (!result.ok) throw new Error(result.error);
+    renderChat();
+    if (clearInput && (expectedDraft === null || (expectedDraft !== '' && $('chatInput').value.trim() === expectedDraft))) {
+      $('chatInput').value = '';
+    }
+    await save({ reusePicture: true });
+    await network.broadcastEnvelope(message);
+    return true;
+  } catch (error) {
+    toast('聊天保存或发送失败：' + error.message);
+    return false;
+  }
+}
+
 $('chatForm').onsubmit = async e => {
-  e.preventDefault(); if (updateFrozen) { toast('正在更新并重启，请稍候'); return; } const text = $('chatInput').value.trim(); if (!identity || !text || text.length > 160 || Date.now() - lastChat < 1500) return;
-  await resumeAfterInactivity(); if (updateFrozen) { toast('正在更新并重启，请稍候'); return; } lastChat = Date.now();
-  try { const message = await network.makeEnvelope('chat', { nick: displayNick(identity.nick), text, t: Date.now(), roots: [world.id] }); const result = world.addChat(message); if (!result.ok) throw new Error(result.error); renderChat(); $('chatInput').value = ''; await save({ reusePicture: true }); await network.broadcastEnvelope(message); }
-  catch (error) { toast('聊天保存或发送失败：' + error.message); }
+  e.preventDefault();
+  await sendChatText($('chatInput').value, { clearInput: true });
 };
+
+mountLocalAIPanel({
+  getMeta: () => meta,
+  getPeerHints: () => {
+    const out = [];
+    if (meta?.joinUrl) out.push(meta.joinUrl);
+    if (network && typeof network.knownUrls === 'function') out.push(...network.knownUrls());
+    return [...new Set(out)].slice(0, 12);
+  },
+  getRecentChats: async () => {
+    let records = { ...olderChats, ...world.data.chats };
+    if (Object.keys(records).length < 10 && archiveStore?.ids?.chats?.size > 0) {
+      try {
+        records = await archiveStore.chats(10, world.data.chats, world.data.archives);
+      } catch {
+        // Fall back to in-memory chats if archive read fails
+      }
+    }
+    return orderedChats(records)
+      .slice(-10)
+      .map(message => ({
+        nick: authorNick(message.actor, message.body?.nick),
+        text: message.body?.text || '',
+      }));
+  },
+  getDraftText: () => $('chatInput').value.trim(),
+  onSendReply: (text, { draftAtClick = '' } = {}) => sendChatText(text, { clearInput: true, expectedDraft: draftAtClick }),
+  onToast: toast,
+});
 $('closeInspector').onclick = stopObserving;
 $('moveScene').onclick = () => { if (!selected) return; mode = { kind: 'sceneMove', scene: selected.id, cells: world.sceneCells(selected.id) }; $('modeBanner').textContent = '选择造景的新位置 · 不返还或消耗现有鱼元 · Esc 取消'; $('modeBanner').hidden = false; };
 $('rotateScene').onclick = () => selected && submit({ kind: 'sceneRotate', scene: selected.id, cost: 0 });

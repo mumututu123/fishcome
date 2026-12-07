@@ -72,3 +72,21 @@
   .compass { gap: 6px; }
   .compass:has(#frameRatePanel:not([hidden])) ~ .chat { bottom: 178px; }
 }
+
+.chatHeaderActions{display:flex;align-items:center;gap:6px}
+.aiBotToggle{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:rgba(13,44,64,.65);color:var(--muted);cursor:pointer}
+.aiBotToggle[aria-pressed="true"]{color:var(--accent);border-color:var(--accent);background:rgba(21,76,94,.7)}
+.aiBotPanel{padding:8px 10px;border-bottom:1px solid #29485b;background:rgba(6,22,36,.78);display:flex;flex-direction:column;gap:6px;font-size:12px}
+.aiBotPanel[hidden]{display:none}
+.aiBotTop{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.aiBotModelSelect{font-size:12px;padding:2px 6px;background:rgba(13,44,64,.8);color:var(--ink);border:1px solid var(--line);border-radius:4px;max-width:140px}
+.aiBotProgressWrap{display:flex;flex-direction:column;gap:3px}
+.aiBotProgressWrap[hidden]{display:none}
+.aiBotProgressWrap progress{width:100%;height:6px}
+.aiBotActions{display:flex;flex-wrap:wrap;gap:6px}
+.aiBotActions button{font-size:12px;padding:3px 8px}
+.aiBotSourceWrap{display:flex;flex-direction:column;gap:4px}
+.aiBotSourceWrap[hidden]{display:none}
+.aiBotSourceRow{display:flex;gap:6px;align-items:center}
+.aiBotSourceRow select{flex:1;min-width:0;font-size:12px;padding:3px 6px;background:rgba(13,44,64,.8);color:var(--ink);border:1px solid var(--line);border-radius:4px}
+.aiBotSourceWrap input{font-size:12px;padding:4px 6px;background:rgba(13,44,64,.8);color:var(--ink);border:1px solid var(--line);border-radius:4px}
