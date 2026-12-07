@@ -170,6 +170,12 @@ async function startTrace(browser, boundariesOnly, profileRules = false, offscre
 function readPresentations(events, page, start, end, clock) {
   const startMarks = new Map(), samples = new Map(), presentation = new Map();
   const prefix = `tide.refresh.${page.page}.`;
+  const commitPrefix = `tide.commit.${page.page}.`, commits = new Map();
+  for (const event of events) {
+    if (!event.name.startsWith(commitPrefix)) continue;
+    const tick = Number(event.name.slice(commitPrefix.length)), at = event.args?.data?.callTime;
+    if (Number.isFinite(tick) && Number.isFinite(at) && !commits.has(tick)) commits.set(tick, at);
+  }
   const dispatchThreads = new Set(events.filter(e => e.name === 'CanvasResourceDispatcher::DispatchFrame').map(e => `${e.pid}:${e.tid}`));
   const useCanvasFeedback = page.frames.some(frame => frame.owner) || page.surface?.desynchronized === true || dispatchThreads.size > 0;
   const canvasPresentation = useCanvasFeedback && indexOffscreenPresentations(events);
@@ -262,7 +268,7 @@ function readPresentations(events, page, start, end, clock) {
   }));
   // Page-clock estimates remain diagnostic. Inter-process acceptance uses
   // the independently bracketed trace clock supplied by the test host.
-  return { drawn, rows, moving, longestGaps, longestMotionGaps, unverifiedCanvas, clock,
+  return { drawn, rows, moving, longestGaps, longestMotionGaps, unverifiedCanvas, clock, commits,
     clockOffsets: Number.isFinite(minClockOffset) && minClockOffset <= maxClockOffset ? [minClockOffset, maxClockOffset] : undefined };
 }
 
@@ -354,6 +360,8 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
     const elapsed = ts => (ts + (clock?.offsetUs ?? 0) - request.traceAt) / 1000;
     const display = { drawStart: elapsed(frame.drawStartTs), drawEnd: elapsed(frame.drawEndTs), presented: elapsed(frame.traceTs) };
     if (bounds) display.presentedUpper = (endFrame.high - bounds[0]) / 1000;
+    const commit = presentations.commits?.get(request.tick);
+    if (frame.drawStartTs >= commit && frame.traceTs >= frame.drawStartTs) display.afterCommit = (frame.traceTs - commit) / 1000;
     (request.display ??= {})[endName] = display;
     requestToConfirmed.push(display.presentedUpper ?? display.presented);
   }
@@ -375,17 +383,20 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
 }
 
 function bothDisplays(requests) {
-  const completed = [];
+  const completed = [], afterCommit = [];
   const drawToPresent = { host: [], peer: [] };
   let slowest;
   for (const { tick, display } of requests) {
     if (!display?.host || !display.peer) continue;
     const ms = Math.max(display.host.presentedUpper ?? display.host.presented, display.peer.presentedUpper ?? display.peer.presented);
+    const commitMs = Math.max(display.host.afterCommit, display.peer.afterCommit);
+    if (Number.isFinite(commitMs)) afterCommit.push(commitMs);
     for (const side of ['host', 'peer']) drawToPresent[side].push(display[side].presented - display[side].drawEnd);
     completed.push(ms);
     if (!slowest || slowest.ms < ms) slowest = { tick, ms, ...display };
   }
   return { ...distribution(completed), requested: requests.length, missing: requests.length - completed.length, slowest,
+    afterCommit: { ...distribution(afterCommit), missing: requests.length - afterCommit.length },
     afterFirstDraw: { host: distribution(drawToPresent.host), peer: distribution(drawToPresent.peer) } };
 }
 
