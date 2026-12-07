@@ -4,6 +4,21 @@ import { readPresentations, frameSummary, bothDisplays, scheduledSteps, matchSte
 import { decodeGraphicsTrace, readGraphicsEvents } from './offscreen-presentation.cjs';
 import budget from './browser-refresh-budget.cjs';
 
+test('确认采样结束时只读取两条绘制路径的末帧，避免重读正在计时的帧', () => {
+  const pageFrames = new Array(1800), ownerFrames = new Array(1800);
+  for (const frames of [pageFrames, ownerFrames]) {
+    Object.defineProperty(frames, 0, { get() { throw new Error('不应读取已经采集的帧'); } });
+  }
+  pageFrames[1799] = { at: 110, visible: 1 };
+  ownerFrames[1799] = { at: 100, visible: 1 };
+  assert.equal(budget.hasPaint(pageFrames, ownerFrames, 106), true);
+  assert.equal(budget.hasPaint(ownerFrames, pageFrames, 106), true);
+  assert.equal(budget.hasPaint(pageFrames, ownerFrames, 111), false);
+  assert.equal(budget.hasPaint([], [], 0), false);
+  assert.equal(budget.hasPaint([{ at: 50, visible: 1 }, { at: 100, visible: 0 }], []), true);
+  assert.equal(budget.hasPaint([{ at: 50, visible: 0 }], []), false);
+});
+
 test('采样器封存不到一批的尾帧时保持原绘制顺序且不会重复上报', () => {
   const batches = [], frames = budget.ownerFrameBatch(rows => batches.push(rows));
   for (let i = 0; i < 19; i++) frames.push(i);

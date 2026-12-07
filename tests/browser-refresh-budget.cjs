@@ -110,7 +110,10 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
 async function startTrace(browser, boundariesOnly, profileRules = false, offscreen = false) {
   const client = await browser.newBrowserCDPSession();
   const complete = once(client, 'Tracing.tracingComplete');
-  const categories = ['__metadata', 'devtools.timeline', 'blink.user_timing'];
+  const categories = ['__metadata', 'blink.user_timing'];
+  // Offscreen cuts use the canvas submission and display receipt. Recording
+  // every JavaScript task in this mode adds work to the deadline itself.
+  if (!boundariesOnly || !offscreen || profileRules) categories.push('devtools.timeline');
   if (offscreen) categories.push('blink', 'viz');
   if (profileRules) categories.push('disabled-by-default-v8.cpu_profiler');
   if (!boundariesOnly) categories.push('toplevel');
@@ -326,6 +329,11 @@ function ownerFrameBatch(send) {
   };
 }
 
+function hasPaint(pageFrames, ownerFrames, after) {
+  if (after === undefined) return pageFrames.some(frame => frame.visible > 0) || ownerFrames.some(frame => frame.visible > 0);
+  return Math.max(pageFrames.at(-1)?.at ?? -Infinity, ownerFrames.at(-1)?.at ?? -Infinity) >= after;
+}
+
 function stepDraws(frames, requests) {
   const counts = new Map(requests.filter(request => request.committed).map(({ tick }) => [tick, 0]));
   for (const { tick, visible } of frames) {
@@ -463,5 +471,5 @@ function matchStepStarts(requests, peers, hostMarks = new Map(), peerMarks = new
   }
 }
 
-module.exports = { recordDraw, fishPositionWitness, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts,
+module.exports = { recordDraw, fishPositionWitness, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, hasPaint,
   calibrateTraceClock, traceClockSkew, ownerFrameBatch, stepDraws, cadenceWithinBudget };

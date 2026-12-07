@@ -8,7 +8,7 @@ const path = require('node:path');
 const { setTimeout: pause } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
 const { unpackZip, launcherName, withReleaseFixtures } = require('./release-fixtures.cjs');
-const { recordDraw, fishPositionWitness, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, traceClockSkew,
+const { recordDraw, fishPositionWitness, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, traceClockSkew, hasPaint,
   ownerFrameBatch, stepDraws, cadenceWithinBudget } = require('./browser-refresh-budget.cjs');
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
@@ -428,6 +428,8 @@ if (typeof renderClient !== 'undefined') {
   };
 }
 const capturedFrames = () => ownerFrames.length ? [...testData.frames, ...ownerFrames].sort((a, b) => a.at - b.at) : testData.frames;
+const hasPaint = (${hasPaint.toString()});
+window.denseHasPaint = after => hasPaint(testData.frames, ownerFrames, after);
 let surveyFrames;
 window.denseSealFrames = () => { surveyFrames = capturedFrames().slice(); return surveyFrames.length; };
 window.denseReadFrames = offset => JSON.stringify(surveyFrames.slice(offset, offset + 256));
@@ -751,7 +753,7 @@ async function main([urlA, urlB], assets) {
       await page.waitForFunction(() => window.tide);
       await page.evaluate(() => denseFrameSampleFish());
     }
-    await waitForPaint(page, frames => frames.some(frame => frame.visible > 0), 60000);
+    await waitForPaint(page, undefined, 60000);
     return observationNow() - began;
   }));
   console.log(`app ready ${cold.join(', ')}`);
@@ -794,7 +796,7 @@ async function surveyMesh(pages, urlA, urlB, assets, fixture) {
     const state = denseSurvey(false);
     return state.fish >= count && state.peers === 2 && denseJoinSettled();
   }, count, { polling: 100, timeout: 95000 })));
-  await Promise.all(pages.map(page => waitForPaint(page, frames => frames.some(frame => frame.visible > 0), 20000)));
+  await Promise.all(pages.map(page => waitForPaint(page, undefined, 20000)));
   const rates = [null, 1, 30];
   await Promise.all(pages.map((page, index) => chooseFrameRate(page, rates[index])));
   const began = observationNow(), end = began + seconds * 1000;
@@ -834,15 +836,15 @@ async function surveyMesh(pages, urlA, urlB, assets, fixture) {
     browsers: browsers.map(browser => browser.version()), views: views.map(({ rate, fps, sampledTicks }) => ({ rate, fps, sampledTicks })) }));
 }
 
-async function waitForPaint(page, ready, timeout) {
+async function waitForPaint(page, after, timeout) {
   await page.waitForFunction(() => !!window.tide, undefined, { timeout });
   const deadline = performance.now() + timeout;
   do {
-    const frames = await page.evaluate(async () => {
+    const ready = await page.evaluate(async after => {
       await denseFlushFrames();
-      return denseSurvey().frames;
-    });
-    if (ready(frames)) return;
+      return denseHasPaint(after);
+    }, after);
+    if (ready) return;
     await pause(50);
   } while (performance.now() < deadline);
   throw new Error('等待海景绘制超时');
@@ -978,7 +980,7 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
   try { await pause(seconds * 1000); }
   finally { clearTimeout(dropTimer); }
   const ended = observationNow(), sampled = event => event.at >= recent && event.at <= ended;
-  await Promise.all([a, b].map(page => waitForPaint(page, frames => frames.at(-1)?.at >= ended, 10000)));
+  await Promise.all([a, b].map(page => waitForPaint(page, ended, 10000)));
   if (stopTrace) await pause(step);
   const frameCounts = await Promise.all([a,b].map(page => page.evaluate(async () => {
     await denseFlushFrames();
