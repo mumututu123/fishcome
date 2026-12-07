@@ -244,6 +244,27 @@ function chooseSchools(world, ordered, neighbors, obstacles, breeding, onGroup) 
     schoolMembership(ordered, available, (point, free, out) => sorted(point, obstacles?.[point.slot], free, out), onGroup);
 }
 
+function visitNeighborPairs(ordered, { visitPairPartners }, obstacles, visit) {
+  let remaining = LIFE.bondLimit;
+  for (const point of ordered) {
+    remaining -= visitPairPartners(point, remaining, obstacles, visit);
+    if (!remaining) break;
+  }
+}
+
+// The roster fixes both slot numbers. Retain names for repeated encounters.
+function bondKey(geometry, a, b) {
+  const pairNames = geometry.pairNames ??= new Map();
+  const slot = a.slot * geometry.ordered.length + b.slot;
+  let name = pairNames.get(slot);
+  if (name === undefined) {
+    if (pairNames.size >= LIFE.bondLimit * 2) pairNames.clear();
+    name = a.id + '|' + b.id;
+    pairNames.set(slot, name);
+  }
+  return name;
+}
+
 export function prepareDenseNeighbors(world, tick) {
   const previous = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
   const geometry = previous?.school;
@@ -264,11 +285,21 @@ export function prepareDenseNeighbors(world, tick) {
   let blocked, blockers;
   const neighbors = fishNeighbors(geometry, (p, q) => clearLine(p, q, blocked, blockers), halfGrid), packed = neighbors.packedCrowd();
   if (!packed) return;
-  let schools, schoolWalls;
+  let schools, schoolWalls, pairs;
   const settled = world.data.tick;
   const opening = Math.floor(tick / 60000) > Math.floor(settled / 60000);
-  if (tick % 60000 < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data)) {
-    const scenery = world.sceneryMap(), { ordered } = geometry;
+  const prepareSchools = tick % 60000 < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data);
+  const elapsed = tick - world.data.life?.at;
+  const preparePairs = geometry.orderedPairs && geometry.ordinalIds && elapsed >= 1000 && elapsed <= 2500;
+  const { ordered } = geometry;
+  if (preparePairs) {
+    // Index the committed positions only. The next observation still owns
+    // relationship counters and decisions under its own time and inputs.
+    pairs = [];
+    visitNeighborPairs(ordered, neighbors, [], (a, b) => pairs.push(a, b, bondKey(geometry, a, b)));
+  }
+  if (prepareSchools) {
+    const scenery = world.sceneryMap();
     let obstacles;
     if (scenery.size) {
       const walls = sightWalls(scenery);
@@ -281,7 +312,7 @@ export function prepareDenseNeighbors(world, tick) {
     }
     schools = chooseSchools(world, ordered, neighbors, obstacles, false);
   }
-  geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers };
+  geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers, pairs };
 }
 
 export function lifeContext(world, now, scenery, groups, sharedLayout) {
@@ -429,27 +460,21 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return ordered.sort((a, b) => a.first - b.first || a.distance - b.distance || a.partner - b.partner);
   }
-  function visitBonds(visit) {
-    let remaining = LIFE.bondLimit;
-    const accept = (p, q) => visit(p.id, q.id, bondKey(p, q));
-    const { visitPairPartners } = neighborhood();
-    for (const p of ordered) {
-      remaining -= visitPairPartners(p, remaining, nearObstacle, accept);
-      if (!remaining) break;
+  function clearPreparedPairs(pairs) {
+    for (let i = 0; i < pairs.length; i += 3) {
+      const a = pairs[i], b = pairs[i + 1];
+      if (nearObstacle[a.slot] && nearObstacle[b.slot] && !visibleFrom(a, b) && !visibleFrom(b, a)) return false;
     }
+    return true;
   }
-  // The roster fixes both slot numbers. Reusing pair names avoids flattening
-  // and hashing two long IDs for every familiar encounter on every update.
-  const pairNames = geometry.pairNames ??= new Map();
-  function bondKey(a, b) {
-    const slot = a.slot * ordered.length + b.slot;
-    let name = pairNames.get(slot);
-    if (name === undefined) {
-      if (pairNames.size >= LIFE.bondLimit * 2) pairNames.clear();
-      name = a.id + '|' + b.id;
-      pairNames.set(slot, name);
+  function visitBonds(visit) {
+    const pairs = prepared?.pairs;
+    // A blocked pair may make room for a later one beyond the cached limit.
+    if (pairs && (!nearObstacle.includes(1) || clearPreparedPairs(pairs))) {
+      for (let i = 0; i < pairs.length; i += 3) visit(pairs[i].id, pairs[i + 1].id, pairs[i + 2]);
+    } else {
+      visitNeighborPairs(ordered, neighborhood(), nearObstacle, (a, b) => visit(a.id, b.id, bondKey(geometry, a, b)));
     }
-    return name;
   }
   function packedAvoidance(usesLayoutOrder = false) {
     const event = context.event;

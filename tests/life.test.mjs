@@ -153,13 +153,21 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   geometry.denseCrowd = true;
   lifeContext(w, at - CONFIG.step, scenery, groups, layout).packedAvoidance();
   const program = geometry.crowdIndex.program;
-  let schoolRuns = 0;
-  geometry.crowdIndex.program = { ...program, school_leaders(...args) { schoolRuns++; return program.school_leaders(...args); } };
+  let schoolRuns = 0, bondRuns = 0;
+  geometry.crowdIndex.program = { ...program,
+    school_leaders(...args) { schoolRuns++; return program.school_leaders(...args); },
+    bond_neighbors(...args) { bondRuns++; return program.bond_neighbors(...args); } };
   w.data.tick = at + CONFIG.step;
   prepareDenseNeighbors(w, at + 2 * CONFIG.step);
   assert.equal(Boolean(geometry.prepared?.schools), false, '同游期间上一轮未用队形时只准备近邻');
   w.data.tick = at - CONFIG.step;
+  w.data.life.at = at - 1000;
   prepareDenseNeighbors(w, at);
+  const bondsPrepared = bondRuns;
+  let bondKeyReads = 0;
+  const bondKeys = geometry.pairNames;
+  const readBondKey = bondKeys.get.bind(bondKeys);
+  bondKeys.get = key => { bondKeyReads++; return readBondKey(key); };
   assert.ok(geometry.prepared?.schools, '进入新的同游时段前即准备第一轮队形');
   let reads = 0;
   const middle = geometry.points.get('middle');
@@ -170,6 +178,23 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   assert.equal(schoolRuns, 1, '首步直接使用空闲时准备的队形');
   assert.equal(current.packedAvoidance()('middle', w.data.fishes.middle), swimHeading({ dx: 1, dy: 0 }));
   assert.equal(reads, 0, '相同鱼位的近邻读取直接复用空闲时的索引');
+  const bonds = [];
+  current.visitBonds((_a, _b, key) => bonds.push(key));
+  assert.deepEqual(bonds, ['left|middle', 'left|right', 'middle|right']);
+  assert(bondsPrepared > 0 && bondRuns === bondsPrepared, '只在空闲时查询已有鱼位之间的近邻');
+  assert.equal(bondKeyReads, 0, '已核过的候选无需在结算里重新查找伙伴键');
+  prepareDenseNeighbors(w, at);
+  const distantWall = new Map([['800,90', { scene: { id: 'far', x: 800, y: 90 }, cell: cell(0, 0) }]]);
+  const runsBeforeDistantWall = bondRuns, nextBonds = [];
+  lifeContext(w, at, distantWall, groups, layout).visitBonds((_a, _b, key) => nextBonds.push(key));
+  assert.deepEqual(nextBonds, bonds);
+  assert.equal(bondRuns, runsBeforeDistantWall, '远处出现造景仍复用未被挡住的有序候选');
+  prepareDenseNeighbors(w, at);
+  const wall = new Map([['21,20', { scene: { id: 'wall', x: 21, y: 20 }, cell: cell(0, 0) }]]);
+  const blockedBonds = [];
+  lifeContext(w, at, wall, groups, layout).visitBonds((_a, _b, key) => blockedBonds.push(key));
+  assert.deepEqual(blockedBonds, ['middle|right'], '实际出现的新墙仍会阻断相处观察');
+  w.data.life.at = at;
 
   w.data.tick = at;
   const next = at + CONFIG.step;
