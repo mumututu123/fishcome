@@ -251,16 +251,18 @@ export class ViewportCells {
     const key = [first, last, upper, lower, all, wraps].join(',');
     if (key === this.queryKey && !this.fishQueryDirty) return this.result;
     const previous = key === this.queryKey && this.result;
-    const entries = new Set();
+    // Fish belong to owner groups. Other entries occupy one sector each.
+    const entries = [];
     this.queriedSectors = new Set();
     const visit = (a, b) => {
       for (let row = upper; row <= lower; row++) for (let col = a; col <= b; col++) {
         const id = row * columns + col;
         this.queriedSectors.add(id);
-        for (const entry of this.sectors.get(id) || []) entries.add(entry);
+        for (const entry of this.sectors.get(id) || []) entries.push(entry);
       }
     };
-    if (all) visit(0, columns - 1);
+    // A nearly full turn can reach the same sector from both sides.
+    if (all || (wraps && first <= last)) visit(0, columns - 1);
     else if (wraps) { visit(first, columns - 1); visit(0, last); }
     else visit(first, last);
     const x1 = first * side, x2 = Math.min(WORLD_WIDTH, (last + 1) * side), y1 = upper * side, y2 = (lower + 1) * side;
@@ -281,13 +283,13 @@ export class ViewportCells {
       if (!reachesFishSector(bounds, x, y, facing, x1, x2, y1, y2, wraps, all)) continue;
       for (const part of group) if (this.queriedSectors.has(sector(x + facing * part.x, y + part.y))) {
         // Fish shapes, eye placement and echo effects use the entire visible body.
-        for (const part of group) entries.add(part);
+        for (const part of group) entries.push(part);
         break;
       }
     }
     this.fishQueryDirty = false;
     this.queryKey = key;
-    const result = Array.from(entries).sort((a, b) => a.order - b.order).map(entry => entry.cell);
+    const result = entries.sort((a, b) => a.order - b.order).map(entry => entry.cell);
     if (!previous || previous.length !== result.length || result.some((cell, i) => cell !== previous[i])) this.result = result;
     return this.result;
   }

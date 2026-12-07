@@ -319,6 +319,14 @@ test('镜头跨海域接缝保留完整鱼体、点击顺序和移动后的占�
   } };
   const index = new ViewportCells(data);
   const ids = (left, right) => index.query(left, right, 16, 16).map(cell => cell.id);
+  const visitCounts = new Map(), readSector = index.sectors.get.bind(index.sectors);
+  index.sectors.get = sector => {
+    visitCounts.set(sector, (visitCounts.get(sector) ?? 0) + 1);
+    return readSector(sector);
+  };
+  assert.deepEqual(ids(10, 1009), ['a', 'b', 'c', 'd']);
+  assert.equal(Math.max(...visitCounts.values()), 1, '跨海界的两个遍历区间应合并重叠分区');
+  delete index.sectors.get;
   assert.deepEqual(ids(997, 1002), ['a', 'b', 'c']);
   assert.deepEqual(ids(-1, 1), ['a', 'b', 'c']);
   fish.x = 490;
