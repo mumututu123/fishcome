@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { CONFIG, World } from '../www/engine.js';
 import { CheckpointPictures } from '../www/checkpoint-picture.js';
 import { Renderer } from '../www/renderer.js';
+import { applyResult } from '../www/simulation-client.js';
 
 const makeWorld = id => new World(0, id, { populate: false, ambient: false });
 test('合影在独立线程按原次序绘制，回传图片后释放线程', async t => {
@@ -34,6 +35,30 @@ test('合影在独立线程按原次序绘制，回传图片后释放线程', as
   assert.deepEqual(calls[0].depths, Array.from({ length: CONFIG.width }, (_, x) => world.floorAt(x)));
   assert.deepEqual(calls.slice(1, -2).flatMap(row => row.glyphs), ['鱼', '#abcdef', 0, 126, '食', '#fedcba', 48, 60]);
   assert.deepEqual(calls.slice(-2), [{ finish: true }, 'closed']);
+});
+test('合影逐批读取已提交鱼位，无需展开整条记录', () => {
+  const world = makeWorld('A');
+  world.data.fishes.fish = { x: 1, y: 20, facing: 1 };
+  world.data.chars = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [String(i),
+    { kind: 'fish', entity: 'fish', x: 1, y: 0, ch: '鱼', color: '#abcdef' }]));
+  const commit = (tick, x, y, facing) => applyResult(world, { foodRevision: 0, patch: { values: { tick }, tables: {
+    fishes: { set: [0], remove: [], motion: Float64Array.of(x, y, facing, 0, 0) }
+  } } }, ['fish']).tables.fishes.frame;
+  const initial = commit(500, 999, 21, 1), glyphs = [];
+  const painting = Renderer.prototype.snapshotGlyphs(world, (...glyph) => glyphs.push(glyph));
+  assert.equal(painting.next().done, false);
+  assert.equal(glyphs.length, 255);
+  assert(glyphs.every(([, , x, y]) => x === 0 && y === 126));
+  assert.equal(initial.records, undefined, '合影只取鱼位列');
+  const next = commit(1000, 0, 22, -1);
+  assert.equal(painting.next().done, true);
+  assert.deepEqual(glyphs.at(-1), ['鱼', '#abcdef', 5994, 132]);
+  assert.equal(next.records, undefined, '跨批读取新鱼位无需展开记录');
+
+  Object.defineProperty(world.data.fishes, 'fish', { value: { x: 5, y: 23, facing: 1 } });
+  glyphs.length = 0;
+  for (const _ of Renderer.prototype.snapshotGlyphs(world, (...glyph) => glyphs.push(glyph))) { /* read both batches */ }
+  assert(glyphs.every(([, , x, y]) => x === 36 && y === 138));
 });
 test('存档合影和字块使用适合读回的画布', async t => {
   const contexts = [], output = [];

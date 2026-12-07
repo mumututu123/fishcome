@@ -490,14 +490,32 @@ export class Renderer {
   *snapshotGlyphs(world, draw) {
     const size = snapshotSize;
     const legend = activeLegend(world.data, world.data.tick); if (legend) for (const c of legendGeometry(world.data, legend, world.data.tick, world.sceneryMap())) if (legend.kind === 'ship' || world.waterAt(c.x, c.y)) draw(c.ch, c.role === 'beam' ? '#a8e5ff' : '#91b3a4', c.x * size, c.y * size);
-    let visited = 0;
+    let visited = 0, fishTable, fishId, fish;
+    const coordinates = {};
     for (const c of Object.values(world.data.rocks || {})) { if (++visited % 256 === 0) yield; draw('岩', '#7c838b', c.x * size, c.y * size); }
     for (const p of Object.values(world.data.population?.predators || {})) for (const c of predatorCells(p)) draw(c.ch, c.color, c.x * size, c.y * size);
     for (const c of Object.values(world.data.population?.eruption?.particles || {})) { const hot = world.data.tick < c.born + POPULATION.cooling; draw(hot ? '浆' : '岩', hot ? '#ff493b' : '#7c838b', c.x * size, c.y * size); }
     for (const id in world.data.chars) {
-      if (++visited % 256 === 0) yield;
+      if (++visited % 256 === 0) {
+        yield;
+        fishTable = undefined;
+      }
       const c = world.data.chars[id]; if (!c) continue;
-      let p; if (c.kind === 'scene') { const s = world.data.scenes[c.entity]; if (s) p = { x: s.x + c.x, y: s.y + c.y }; } else if (c.kind === 'fish') { const f = world.data.fishes[c.entity]; if (f) p = cellPosition(f, c); } else if (c.kind === 'food' || c.kind === 'seaweed') p = c; if (p) draw(c.ch, c.color, wrapX(p.x) * size, p.y * size); }
+      if (c.kind === 'fish') {
+        const fishes = world.data.fishes;
+        if (fishes !== fishTable || c.entity !== fishId) {
+          fishTable = fishes;
+          fishId = c.entity;
+          const slot = SimulationRows.current(fishes)?.at(fishId);
+          fish = slot?.frame && Object.getOwnPropertyDescriptor(fishes, fishId)?.get === slot.read
+            ? slot.frame.readPose(slot.index, coordinates) : fishes[fishId];
+        }
+        if (fish) draw(c.ch, c.color, wrapX(fish.x + fish.facing * c.x) * size, (fish.y + c.y) * size);
+      } else if (c.kind === 'scene') {
+        const scene = world.data.scenes[c.entity];
+        if (scene) draw(c.ch, c.color, wrapX(scene.x + c.x) * size, (scene.y + c.y) * size);
+      } else if (c.kind === 'food' || c.kind === 'seaweed') draw(c.ch, c.color, wrapX(c.x) * size, c.y * size);
+    }
     for (const bubble of Object.values(world.data.bubbles || {})) { const state = bubbleState(bubble, world.data.tick); if (!state) continue; for (let y = 0; y < state.size; y++) for (let x = 0; x < state.size; x++) draw(bubbleGlyph(bubble), BUBBLE_COLOR, wrapX(state.x + x) * size, (state.y + y) * size); }
   }
   *paintSnapshot(world, canvas) {
