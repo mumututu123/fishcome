@@ -596,6 +596,29 @@ test('有效回复落在旧步中间时仍照常发布，下一次提交才选�
   await drain();
   assert.deepEqual(a.calls,b.calls);
 });
+test('伙伴落后三步时等待普通增量，达到共同检查点后才一起结算', async () => {
+  const now = Date.now(), step = 500, { sides: [a, b], drain } = pair(now);
+  b.world.data.tick = now - 3 * step;
+  await a.session.probe();
+  await drain();
+  assert.equal(b.session.current?.base, now);
+  assert.equal(b.session.current?.waiting, true);
+  for (let tick = now - 2 * step; tick < now; tick += step) {
+    b.world.data.tick = tick;
+    await b.session.afterReplica();
+    await drain();
+    assert.deepEqual([a.calls, b.calls], [[], []]);
+  }
+  b.world.data.tick = now;
+  await b.session.afterReplica();
+  await drain();
+  assert.ok(a.session.current.steps);
+  assert.ok(b.session.current.steps);
+  for (const side of [a, b]) assert.equal(side.session.run(now + step), true);
+  await drain();
+  assert.deepEqual(a.calls, [now + step]);
+  assert.deepEqual(b.calls, a.calls);
+});
 test('共同模式首步等待或取消时原广播仍发增量，实际提交后才重建发送基准', async () => {
   const now = Date.now(), { sides: [a,b], drain } = pair(now);
   const updates = [], broadcaster = new WorldBroadcast();

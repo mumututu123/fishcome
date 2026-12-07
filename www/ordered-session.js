@@ -9,6 +9,7 @@ const orderedTables = [...worldTables, 'life.events', 'life.bonds', 'life.storie
   'life.places', 'life.haunts', 'life.bloomThrough', 'life.eventThrough'];
 const tableAt = (data, name) => name.startsWith('life.') ? data.life?.[name.slice(5)] : data[name];
 const observing = s => !!(s?.snapshot || s?.reserved) && !s.steps;
+const admissionWindow = CONFIG.step * 4;
 
 const largeTables = new Set(['chars', 'fishes', 'ops', 'travel']);
 const snapshotPages = new WeakMap();
@@ -508,7 +509,7 @@ export class OrderedSession {
       const missed = this.missedOpening, world = this.io.world();
       if (!missed || this.io.isLeader() || missed.peer !== peer || missed.world !== world || missed.leader !== this.io.leader() ||
           b.replaces !== missed.epoch || typeof b.epoch !== 'string' || b.epoch.length !== 36 || !Number.isSafeInteger(b.base) ||
-          b.base < world.data.tick || b.base > world.data.tick + CONFIG.step * 4 || (b.base - world.data.tick) % CONFIG.step !== 0 ||
+          b.base < world.data.tick || b.base > world.data.tick + admissionWindow || (b.base - world.data.tick) % CONFIG.step !== 0 ||
           s?.steps || s && s.epoch !== missed.epoch && (!missed.previous || s.checkedProof !== missed.previous)) return;
       this.missedOpening = undefined;
       s?.joined?.(false);
@@ -526,7 +527,7 @@ export class OrderedSession {
         return this.io.send(peer, { action: 'missedOpening', epoch: b.epoch, base: b.base });
       }
       if (this.io.isLeader() || typeof b.epoch !== 'string' || b.epoch.length !== 36 || !Number.isSafeInteger(b.base) ||
-          !observed && b.base < this.io.world().data.tick || b.base > this.io.world().data.tick + CONFIG.step * 2 ||
+          !observed && b.base < this.io.world().data.tick || b.base > this.io.world().data.tick + admissionWindow ||
           (b.action === 'open' ? !/^[0-9a-f]{64}$/.test(b.proof) || !/^[0-9a-f]{64}$/.test(b.exceptBonds)
             : !b.order || typeof b.order !== 'object' || Array.isArray(b.order))) return;
       if (s && s.peer === peer && s.epoch !== b.epoch && !s.executed && !s.steps?.next && s.checkedProof &&
