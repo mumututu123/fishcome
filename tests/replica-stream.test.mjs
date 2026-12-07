@@ -115,6 +115,7 @@ test('同毫秒的鱼位置修正和先前日期的运动修正在广播和补�
 });
 
 test('广播跨路径乱序时只交付一次完整版本，拒绝缺失数据和跨发送者拼接', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const received = [];
   const streams = new ReplicaTransfers({ onMessage: msg => received.push(msg) });
   t.after(() => streams.stop());
@@ -123,15 +124,39 @@ test('广播跨路径乱序时只交付一次完整版本，拒绝缺失数据�
   const messages = [...replicaPages(body)].map((p, index) => ({
     kind: 'replicaPage', actor: 'one', from: 'one-1', body: { kind: 'merge', id, index, ...p }
   }));
-  await streams.receive(messages[1], {});
-  await streams.receive(messages[2], {});
+  await streams.receive(messages[2], { node: 'relay-before-reconnect' });
+  await streams.receive(messages[2], { node: 'alternate-relay' });
+  assert.equal(streams.incoming.size, 0, '只有尾页时尚未开始装入世界');
+  assert.equal([...streams.awaitingHead.values()][0].pending.size, 1, '待首块期间同一尾页只暂存一次');
   assert.deepEqual(received, []);
   await assert.rejects(streams.receive({ ...messages[0], actor: 'two' }, {}), /版本不一致/);
-  await streams.receive(messages[0], {});
+  t.mock.timers.tick(110000);
+  await streams.receive(messages[0], { node: 'alternate-relay' });
+  t.mock.timers.tick(20000);
+  assert.equal(streams.incoming.size, 1, '首块到达后等齐余下分块才完成');
+  assert.deepEqual(received, []);
+  await streams.receive(messages[1], { node: 'relay-after-reconnect' });
   await streams.receive(messages[0], {});
   assert.equal(received.length, 1);
+  assert.equal(streams.incoming.size, 0);
   assert.deepEqual(received[0].body, body);
   assert.throws(() => new ReplicaReader().append('["header",{}]\n["table","__proto__"]\n', true));
+});
+
+test('缺少首块的分块也占用接收额度，超时后释放给后续合流', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const streams = new ReplicaTransfers({ onMessage: () => assert.fail('缺少首块的世界不能装入') });
+  t.after(() => streams.stop());
+  function tail() {
+    return streams.receive({ kind: 'replicaPage', actor: 'one', from: 'one-1',
+      body: { id: crypto.randomUUID(), kind: 'merge', index: 1, last: true, text: '' } }, {});
+  }
+  for (let i = 0; i < 16; i++) await tail();
+  assert.equal(streams.incoming.size, 0);
+  await assert.rejects(tail(), /接收队列已满/);
+  t.mock.timers.tick(120000);
+  await tail();
+  assert.equal(streams.incoming.size, 0);
 });
 
 test('三端转发的合流和全量快照允许超过十六页的乱序，仍仅装入一次', async t => {

@@ -187,6 +187,7 @@ export class ReplicaTransfers {
     this.network = network;
     this.outgoing = new Map();
     this.incoming = new Map();
+    this.awaitingHead = new Map();
     this.completed = new Map();
     this.live = new Map();
     this.rowsSent = new WeakMap();
@@ -346,9 +347,9 @@ export class ReplicaTransfers {
     });
     return state.running;
   }
-  expire(key, state) {
+  expire(key, state, receiving) {
     clearTimeout(state.timer);
-    state.timer = setTimeout(() => this.incoming.delete(key), RESUME_MS);
+    state.timer = setTimeout(() => receiving.delete(key), RESUME_MS);
   }
   async applyLive(message, peer, body, frame) {
     const { id, from, actor, key } = message;
@@ -405,12 +406,11 @@ export class ReplicaTransfers {
     const acknowledge = next => direct && this.network.directControl(peer, 'replicaReceipt', { id, index, next });
     const done = this.completed.get(key);
     if (done) { if (kind === 'hello') { peer.confirmedReplica = id; this.resumeLive(peer); } await acknowledge(done.next); return false; }
-    let state = this.incoming.get(key);
+    let state = this.incoming.get(key) ?? this.awaitingHead.get(key);
     if (!state) {
       if (direct && index > 0) { await acknowledge(0); return false; }
-      if (this.incoming.size >= 16) throw new Error('世界分块接收队列已满');
+      if (this.incoming.size + this.awaitingHead.size >= 16) throw new Error('世界分块接收队列已满');
       state = { kind, actor: message.actor, next: 0, pending: new Map(), reader: new ReplicaReader(frame) };
-      this.incoming.set(key, state);
     }
     // Direct handshakes wait for each acknowledgement. Pages on other streams
     // can arrive over different paths or finish verification out of order.
@@ -423,9 +423,15 @@ export class ReplicaTransfers {
       await acknowledge(state.next);
       return false;
     }
-    const inFlight = [...this.incoming.values()].reduce((sum, s) => sum + s.reader.units + s.pending.size * (s.reader.frame ? LIVE_FRAME_UNITS : PAGE_UNITS), 0);
+    const inFlight = [...this.incoming.values(), ...this.awaitingHead.values()].reduce((sum, s) =>
+      sum + s.reader.units + s.pending.size * (s.reader.frame ? LIVE_FRAME_UNITS : PAGE_UNITS), 0);
     if (inFlight + text.length > MAX_STREAM_UNITS) throw new Error('世界分块接收容量已满');
-    this.expire(key, state);
+    // A late edge can see only a suffix. Keep accepting reordered pages,
+    // but begin assembly only after the header actually reaches this peer.
+    const receiving = state.next || index === 0 ? this.incoming : this.awaitingHead;
+    if (index === 0) this.awaitingHead.delete(key);
+    receiving.set(key, state);
+    this.expire(key, state, receiving);
     state.pending.set(index, { text, last });
     try {
       while (state.pending.has(state.next)) {
@@ -445,7 +451,7 @@ export class ReplicaTransfers {
           await state.applying;
         }
         if (kind === 'hello') { peer.confirmedReplica = id; this.resumeLive(peer); }
-        clearTimeout(state.timer); this.incoming.delete(key);
+        clearTimeout(state.timer); receiving.delete(key);
         const timer = setTimeout(() => this.completed.delete(key), RESUME_MS);
         this.completed.set(key, { next: state.next, timer });
         if (live) await this.network.directControl(peer, 'replicaReceipt', { id, index: state.endIndex, next: state.next, ...receipt });
@@ -453,7 +459,7 @@ export class ReplicaTransfers {
       }
       await acknowledge(state.next);
     } catch (error) {
-      clearTimeout(state.timer); this.incoming.delete(key);
+      clearTimeout(state.timer); receiving.delete(key);
       if (live && state.endIndex !== undefined) {
         await this.network.directControl(peer, 'replicaReceipt', { id, index: state.endIndex, next: -1 }).catch(() => {});
       } else await acknowledge(-1);
@@ -470,9 +476,10 @@ export class ReplicaTransfers {
   stop() {
     this.unpublished = new WeakMap();
     for (const s of this.incoming.values()) clearTimeout(s.timer);
+    for (const s of this.awaitingHead.values()) clearTimeout(s.timer);
     for (const s of this.completed.values()) clearTimeout(s.timer);
     for (const s of this.outgoing.values()) clearTimeout(s.expiration);
     for (const peer of this.live.keys()) this.close(peer, new Error('世界分块连接已关闭'));
-    this.incoming.clear(); this.completed.clear(); this.outgoing.clear();
+    this.incoming.clear(); this.awaitingHead.clear(); this.completed.clear(); this.outgoing.clear();
   }
 }

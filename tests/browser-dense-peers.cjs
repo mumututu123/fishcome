@@ -117,7 +117,8 @@ ReplicaTransfers.prototype.receive = async function (message, peer) {
     this.rowsReceived.delete(peer);
     window.denseForgetArmed = false;
   }
-  const state = this.incoming.get(message.from + ':' + message.body.id);
+  const key = message.from + ':' + message.body.id;
+  const state = this.incoming.get(key) ?? this.awaitingHead.get(key);
   const next = state?.next, end = state?.endIndex;
   try { return await receivePage.call(this, message, peer); }
   catch (error) {
@@ -483,7 +484,7 @@ window.denseCheckpointAt = tick => new Promise((resolve, reject) => {
 window.denseJoinSettled = () => {
   if (!network?.replicaPeers().length) return false;
   const full = testData.receives.filter(row => ['hello', 'merge'].includes(row.kind) || row.kind === 'world' && !row.delta).at(-1);
-  return full && Date.now() - full.at >= 800 && !network.replicas.outgoing.size &&
+  return full && !full.failed && Date.now() - full.at >= 800 && !network.replicas.outgoing.size &&
     [...network.replicas.incoming.values()].every(state => state.kind === 'world' || state.kind === 'live');
 };
 window.denseFrameSampleFish = () => {
