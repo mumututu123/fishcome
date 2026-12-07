@@ -17,7 +17,7 @@ export function advanceBond(row, at) {
 const bit = (bits, i) => bits[i >>> 3] & 1 << (i & 7);
 const mark = (bits, i) => { bits[i >>> 3] |= 1 << (i & 7); };
 
-export function compareBondIntervals(before, after, at) {
+export function compareBondIntervals(before, after, at, active) {
   const kept = new Uint8Array(Math.ceil(before.length / 8)), added = new Uint8Array(Math.ceil(after.length / 8));
   const removed = [], keys = [];
   let old = 0, next = 0;
@@ -26,7 +26,7 @@ export function compareBondIntervals(before, after, at) {
   while (old < before.length && next < after.length) {
     if (before[old] === after[next]) {
       mark(kept, old++); next++;
-    } else if (before[old].localeCompare(after[next]) < 0) {
+    } else if (!Object.hasOwn(active, before[old])) {
       removed.push(before[old++]);
     } else {
       mark(added, next); keys.push(after[next++]);

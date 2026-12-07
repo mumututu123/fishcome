@@ -17,17 +17,20 @@ import { makeFishWorld } from './capacity-fish.mjs';
 const start = Date.UTC(2025, 5, 15, 12, 17);
 const root = '00000000-0000-4000-8000-000000000012';
 
-test('连续观察只提交按原次序留下、新增和离开的伙伴', () => {
+test('连续观察用当前伙伴表辨认增减，沿用已经确认的次序', t => {
   const names = Array.from({ length: 300 }, (_, i) => 'a|' + String(i).padStart(4, '0'));
+  const compare = t.mock.method(String.prototype, 'localeCompare');
   for (const [before, after] of [[[], names], [names, []], [names, names],
     [names.filter((_, i) => i % 3), names.filter((_, i) => i % 5)]]) {
-    const { removed, patch } = compareBondIntervals(before, after, start);
+    const active = Object.fromEntries(after.map(key => [key, {}]));
+    const { removed, patch } = compareBondIntervals(before, after, start, active);
     assert.deepEqual(removed, before.filter(key => !after.includes(key)));
     assert.deepEqual(patch.keys, after.filter(key => !before.includes(key)));
     const selected = (rows, bits) => rows.filter((_, i) => bits[i >>> 3] & (1 << (i & 7)));
     assert.deepEqual(selected(before, patch.intervals.kept), after.filter(key => before.includes(key)));
     assert.deepEqual(selected(after, patch.intervals.added), patch.keys);
   }
+  assert.equal(compare.mock.callCount(), 0, '对已经确认次序的伙伴无需再次比较名称');
 });
 
 test('同一步从权威鱼行核对位置、字段顺序、旧档扩展和跨页鱼序', async () => {

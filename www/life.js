@@ -536,7 +536,7 @@ function observeLife(world, now, context, life, elapsed, record) {
   // pair-key ranges disjoint. A previous row outside the cap can still cause
   // a reunion or participate in an event before it leaves the retained table.
   const tail = new Map(), inactive = [];
-  const intervals = spans && compareBondIntervals(spans.keys, head, now);
+  const intervals = spans && compareBondIntervals(spans.keys, head, now, active);
   if (context.orderedPairs) for (const key of intervals ? intervals.removed : Object.keys(previous)) {
     if (!intervals && active[key]) continue;
     const old = previous[key];
