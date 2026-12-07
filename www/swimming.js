@@ -99,30 +99,30 @@ export function foodSight(edible) {
     return view;
   };
 }
-function chooseDirection(world, id, fish, cells, pair, center, now, ambient, foodsNear, canEat, planned, midpoint, direction) {
+function seekMeal(world, id, fish, cells, pair, center, foodsNear, canEat) {
+  if (!(pair ? pair.members.some(member => canEat(member.id)) : canEat(id))) return;
   const midX = fish.x + fish.facing * (center.minX + center.maxX) / 2, midY = fish.y + (center.minY + center.maxY) / 2;
-  if (foodsNear && (pair ? pair.members.some(member => canEat(member.id)) : canEat(id))) {
-    let best, distance, needsRemedy;
-    for (const eye of cells) if (EYES.has(eye.ch)) {
-      const p = cellPosition(fish, eye), radius = sightRadius(p.y);
-      for (const food of foodsNear(p.x, p.y, radius)) {
-        if (food === best || Math.max(Math.abs(deltaX(food.x, p.x)), Math.abs(food.y - p.y)) > radius) continue;
-        const nextDistance = Math.abs(deltaX(food.x, midX)) + Math.abs(food.y - midY);
-        if (best) {
-          needsRemedy ??= pair ? pair.members.some(member => illnessOf(world.data, member.id)) : !!illnessOf(world.data, id);
-          const rank = (needsRemedy ? Number(best.ch === POPULATION.remedy) - Number(food.ch === POPULATION.remedy) : 0) ||
-            nextDistance - distance || food.id.localeCompare(best.id);
-          if (rank >= 0) continue;
-        }
-        best = food; distance = nextDistance;
+  let best, distance, needsRemedy;
+  for (const eye of cells) if (EYES.has(eye.ch)) {
+    const p = cellPosition(fish, eye), radius = sightRadius(p.y);
+    for (const food of foodsNear(p.x, p.y, radius)) {
+      if (food === best || Math.max(Math.abs(deltaX(food.x, p.x)), Math.abs(food.y - p.y)) > radius) continue;
+      const nextDistance = Math.abs(deltaX(food.x, midX)) + Math.abs(food.y - midY);
+      if (best) {
+        needsRemedy ??= pair ? pair.members.some(member => illnessOf(world.data, member.id)) : !!illnessOf(world.data, id);
+        const rank = (needsRemedy ? Number(best.ch === POPULATION.remedy) - Number(food.ch === POPULATION.remedy) : 0) ||
+          nextDistance - distance || food.id.localeCompare(best.id);
+        if (rank >= 0) continue;
       }
+      best = food; distance = nextDistance;
     }
-    if (best) return { dx: Math.sign(deltaX(best.x, midX)), dy: Math.sign(best.y - midY) };
   }
-  if (planned) return planned;
+  if (best) return { dx: Math.sign(deltaX(best.x, midX)), dy: Math.sign(best.y - midY) };
+}
+function swimWhenIdle(world, id, fish, center, now, ambient, midpoint, direction) {
   if (ambient) {
-    midpoint.x = midX;
-    midpoint.y = midY;
+    midpoint.x = fish.x + fish.facing * (center.minX + center.maxX) / 2;
+    midpoint.y = fish.y + (center.minY + center.maxY) / 2;
     return idleMotion(world, fish, now, ambient, midpoint, direction);
   }
   const phase = Math.floor((now - fish.created) / LIFE.wanderPeriod), r = hash(`${id}:${phase}`);
@@ -218,14 +218,15 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     const sight = foodsNear && (!nearFood || swimmer.slot === undefined || nearFood[swimmer.slot]) ? foodsNear : null;
     const intended = freeIntents && swimmer.intended;
     const planned = intended && now - fish.lastFed >= CONFIG.hunger ? intended : undefined;
-    const wander = !sight && planned;
-    if (!sight && !wander && escape === undefined) escape = ambient.packedAvoidance() || false;
-    const direction = wander || !sight && escape && escape(id, fish, swimmer.rank) ||
-      chooseDirection(world, id, fish, cells, null, swimmer.hull.bounds, now, ambient, sight, canEat, planned, midpoint, idleDirection);
+    const center = swimmer.hull.bounds;
+    const meal = sight && seekMeal(world, id, fish, cells, null, center, sight, canEat);
+    if (!meal && !planned && escape === undefined) escape = ambient.packedAvoidance() || false;
+    const direction = meal || planned || escape && escape(id, fish, swimmer.rank) ||
+      swimWhenIdle(world, id, fish, center, now, ambient, midpoint, idleDirection);
     const avoid = avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3];
     if (prepare) packed.put(row, swimmer, direction, avoid, previous);
     else packed.aim(row, direction, avoid);
-    return !!wander;
+    return !sight && !!planned;
   }
   function flush() {
     if (!count) return;
@@ -298,7 +299,8 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     let trail = 4;
     if (!waiting) {
       const center = hull?.bounds || bounds(cells);
-      const direction = !sight && planned || chooseDirection(world, id, f, cells, pair, center, now, ambient, sight, canEat, planned, midpoint, idleDirection);
+      const direction = sight && seekMeal(world, id, f, cells, pair, center, sight, canEat) ||
+        planned || swimWhenIdle(world, id, f, center, now, ambient, midpoint, idleDirection);
       const avoid = swimmer ? avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3] : hash('avoid:' + id + ':' + phase) & 3;
       if (pair) for (const member of pair.members) grid.update(member, groups.get(member.id) || [], true);
       const legacy = slot === undefined ? { world, id, cells, scenery, foodPositions, turningObstacles, center } : null;

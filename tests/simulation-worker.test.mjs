@@ -6,7 +6,7 @@ import { SimulationClient, startSimulationClock, subscribeSimulationChanges } fr
 import { WorkerSimulation, simulationBuffers } from '../www/simulation-worker.js';
 import { expandSimulationPatch } from '../www/simulation-delta.js';
 import { applyBondIntervals, compareBondIntervals } from '../www/bond-interval.js';
-import { LIFE, lifeContext, updateLife } from '../www/life.js';
+import { LIFE, indexSchoolBodies, lifeContext, updateLife } from '../www/life.js';
 import { applyInputRows, setParticipantName, subscribeBeforeSimulationPatch, worldEdited, worldRevision } from '../www/simulation-changes.js';
 import { CONTACT_TIME, updateContacts } from '../www/breeding.js';
 import { orderedCheckpoint } from '../www/ordered-session.js';
@@ -1154,4 +1154,30 @@ test('游动同一步的进食、消亡和行程修订只交付一次，并保�
   sea.data.travel.swam.days = { [day]: 20 };
   worker.receive({ kind: 'step', base: now + CONFIG.step, names: [], foods: [] });
   assert.equal(sea.data.travel.swam.days[day], 21);
+});
+
+test('眼睛没看见食物时可批量避让，看见时仍优先游向食物', t => {
+  const world = new World(start, root, { populate: false }), worker = new WorkerSimulation();
+  for (const [id, x] of [['near', 19], ['near-neighbor', 17], ['far', 40], ['far-neighbor', 38]]) {
+    world.data.fishes[id] = { id, x, y: 30, facing: 1, cx: 0, cy: 0, posAt: start,
+      created: start, lastFed: start, hungerAt: start + CONFIG.hunger };
+    world.data.chars[id] = { id, kind: 'fish', entity: id, x: 0, y: 0, ch: 'o', path: [] };
+  }
+  for (const [id, x, y] of [['visible-food', 15, 35], ['out-of-sight-food', 40, 51]]) {
+    world.data.chars[id] = { id, kind: 'food', entity: '', x, y, born: start, fall: 0, ch: '*', path: [] };
+  }
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, layout = sea.movementGrid(sea.fishGroups()).layout;
+  const geometry = indexSchoolBodies(sea, layout);
+  geometry.denseCrowd = true;
+  const needed = geometry.points.get.bind(geometry.points), searched = [];
+  t.mock.method(geometry.points, 'get', id => { searched.push(id); return needed(id); });
+  world.step(start + CONFIG.step, []);
+  const paths = [];
+  sea.step(start + CONFIG.step, paths);
+  assert.equal(sea.data.fishes.near.y, 31, '眼睛可见的食物优先于避让');
+  assert.equal(sea.data.fishes.far.x, 41, '邻鱼应按原方向避让');
+  assert.deepEqual(sea.data.fishes, world.data.fishes);
+  assert(!searched.includes('far'), '只落入食物粗筛范围的鱼应继续用已计算的避让方向');
 });
