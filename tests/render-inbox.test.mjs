@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RenderInbox } from '../www/render-inbox.js';
+import { RenderClient } from '../www/render-client.js';
+
+test('合流暂时重新装载同一片海时，只由屏幕上可见的画布绘制', () => {
+  const canvas = { style: {} }, render = new RenderClient({ canvas }, () => {});
+  const messages = [], world = { data: { tick: 1000, chars: {} } };
+  Object.assign(render, {
+    worker: { postMessage(message) { messages.push(message); } },
+    surface: { hidden: true }, world, data: world.data, generation: 1, ready: 1, active: true
+  });
+  render.display();
+  assert.equal(render.visible, true);
+  render.changed(world, null, 'merge', true);
+  render.changed(world, { tables: {} }, 'step');
+
+  assert.equal(messages[0].generation, 2);
+  assert.equal(render.surface.hidden, false);
+  assert.equal(canvas.style.opacity, '0');
+  assert.equal(render.visible, true, '上一帧仍在屏幕上时，备用画布无需跟随每次结算再画');
+  assert.equal(render.offer(world, []), undefined, '新一代画布尚未就绪，不接收新的提前结果');
+});
 
 function inbox() {
   const applied = [], prepared = [];

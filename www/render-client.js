@@ -10,7 +10,8 @@ export class RenderClient {
     this.hits = new Map();
   }
 
-  get visible() { return this.worker && this.ready === this.generation && !this.renderer.scene3d; }
+  // The current surface can still be shown while the worker prepares a new world frame.
+  get visible() { return this.worker && !this.surface.hidden && !this.renderer.scene3d; }
 
   setTab(hidden, resume) {
     this.tabHidden = hidden;
@@ -55,8 +56,9 @@ export class RenderClient {
   }
 
   display() {
-    this.surface.hidden = !this.visible;
-    this.renderer.canvas.style.opacity = this.visible ? '0' : '';
+    const ready = this.ready === this.generation && !this.renderer.scene3d;
+    this.surface.hidden = !ready;
+    this.renderer.canvas.style.opacity = ready ? '0' : '';
   }
 
   reset(world, swims, startedAt) {
@@ -102,7 +104,7 @@ export class RenderClient {
   }
 
   offer(world, roster) {
-    if (!this.visible || !this.active || this.pending || this.world !== world || this.data !== world.data) return;
+    if (!this.visible || this.ready !== this.generation || !this.active || this.pending || this.world !== world || this.data !== world.data) return;
     const { port1, port2 } = new MessageChannel();
     const worker = this.worker, id = ++this.offerId, generation = this.generation;
     const offer = {
