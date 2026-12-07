@@ -1473,8 +1473,22 @@ test('同一性别的鱼群进食后，按已确认鱼身提前建立下一轮�
   geometry.denseCrowd = true;
   lifeContext(sea, start, new Map(), before, grid.layout).packedAvoidance();
 
+  const readFish = sea.readFish, contact = grid.foodContacts;
+  let reads = 0, checks = 0;
+  sea.readFish = id => { reads++; return readFish(id); };
+  grid.foodContacts = function (food, scenery, canEat) {
+    return contact.call(this, food, scenery, id => {
+      const before = reads, eligible = canEat(id);
+      assert.equal(reads - before, 1, '同一次进食判断只读取一次后台鱼记录');
+      checks++;
+      return eligible;
+    });
+  };
   worker.receive({ kind: 'step', base: start, names: [], foods: [] });
+  assert(checks > 0);
   assert.equal(sea.data.chars.meal.entity, fish.id);
+  sea.readFish = readFish;
+  grid.foodContacts = contact;
   const fed = sea.fishGroups();
   assert.notEqual(fed, before);
   assert.equal(grid.layout.groups, before, '没有异性鱼时，接触阶段不重建占位网格');

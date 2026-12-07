@@ -643,7 +643,11 @@ export class World {
     populationScenery(this.data, scenery);
     const fishOccupancy = this.movementGrid(groups), captured = capturedFishIds(this.data, now);
     this.applyMealClaims(latestMeals);
-    const canEat = id => !!this.data.fishes[id] && !captured.has(id) && feedingStatus(this.data.fishes[id], now).canEat;
+    const canEat = id => {
+      if (captured.has(id)) return false;
+      const fish = this.readFish(id);
+      return !!fish && feedingStatus(fish, now).canEat;
+    };
     const ambient = this.ambient ? lifeContext(this, now, scenery, groups, fishOccupancy.layout) : null; if (ambient) updateLife(this, now, ambient);
     for (const c of looseFood) if (freshPlankton(c) && now - c.born >= LIFE.planktonLife) { transition(c, { kind: 'burn', entity: '' }, { id: `dissolve:${c.id}`, t: c.born + LIFE.planktonLife, reason: 'dissolve' }); this.dirty = true; }
     const foods = looseFood.filter(c => c.kind === 'food').sort((a, b) => a.born - b.born || a.id.localeCompare(b.id));

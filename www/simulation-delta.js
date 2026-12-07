@@ -157,10 +157,17 @@ class CommittedRows {
     this.length = set.length;
     this.orderedMotion = Boolean(aligned);
     this.offsets = motion && !aligned ? new Int32Array(set.length) : undefined;
-    this.bases = new Array(set.length);
     this.records = undefined;
     this.pendingSlots = aligned ? aligned.slice() : slots && new Array(set.length);
     this.added = [];
+    const prior = aligned?.[0]?.frame;
+    // A materialized row may have received an edit since the preceding step.
+    if (prior?.orderedMotion && !prior.records && set.length === prior.length &&
+        aligned.every((slot, i) => slot.frame === prior && slot.index === i)) {
+      this.bases = prior.bases;
+      return;
+    }
+    this.bases = new Array(set.length);
     if (aligned) {
       for (let i = 0; i < set.length; i++) {
         const slot = aligned[i];

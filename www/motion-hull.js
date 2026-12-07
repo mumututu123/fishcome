@@ -17,8 +17,9 @@ export class BodyLayout {
     const layout = new BodyLayout(groups, this.hulls, this.geometries);
     if (layout.geometries.size >= layout.geometryLimit) layout.pruneGeometries();
     layout.school = this.school;
+    if (changed && this.checkedContacts) layout.contactEdits = changed;
     if (sameOrder) {
-      layout.reshaped = { before: this.groups, ids: changed, checkedContacts: this.checkedContacts };
+      layout.reshaped = { before: this.groups, ids: changed };
       layout.priorOrder = this.byId ?? this.priorOrder;
       return layout;
     }

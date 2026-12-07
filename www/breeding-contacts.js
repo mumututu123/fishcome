@@ -24,10 +24,9 @@ function gridBodies(layout) {
     // Geometric traversal may encounter tied pairs in a different order.
     // Keep the record traversal for identifiers with locale-equivalent spellings.
     let usable = true;
-    const changed = layout.reshaped;
-    const ids = changed?.checkedContacts ? changed.ids : layout.groups.keys();
-    for (const id of ids) {
+    for (const id of layout.contactEdits ?? layout.groups.keys()) {
       const cells = layout.groups.get(id);
+      if (!cells) continue;
       const hull = layout.hull(cells);
       if (!/^[\w:-]+$/.test(id) || !hull || hull.duplicate || !hasNamedGlyphs(cells)) { usable = false; break; }
     }

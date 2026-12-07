@@ -5,6 +5,68 @@ import { indexSchoolBodies, lifeContext } from '../www/life.js';
 import { motionOrder, writeBreedingRecord } from '../www/breeding.js';
 import { BodyLayout, compileHull, fitsHullAt, sweepsHullAt } from '../www/motion-hull.js';
 import { MovementGrid } from '../www/movement-grid.js';
+import { foodSight } from '../www/swimming.js';
+import { indexContactBodies } from '../www/breeding-contacts.js';
+
+test('接触检测在鱼身次序变化后只重查改变的鱼，保留旧形状校验', () => {
+  const first = [{ id: 'a:1', x: 0, y: 0 }], second = [{ id: 'b:1', x: 0, y: 0 }];
+  const original = new BodyLayout(new Map([['a', first], ['b', second]]));
+  const grid = new MovementGrid(original);
+  const roster = { males: [{ id: 'a' }], females: new Set(['b']), probeCount: grid.cells.length };
+  assert(indexContactBodies(grid, roster));
+
+  const extended = [...second, { id: 'b:2', x: 1, y: 0 }];
+  const layout = original.updated(new Map([['b', extended], ['a', first]]), new Set(['b']), false);
+  const hull = layout.hull.bind(layout), inspected = [];
+  layout.hull = cells => { inspected.push(cells); return hull(cells); };
+  grid.layout = layout;
+  assert(indexContactBodies(grid, roster));
+  assert.deepEqual(inspected, [extended]);
+
+  const unnamed = [{ x: 0, y: 0 }];
+  const invalid = new Map([['b', extended], ['a', unnamed]]);
+  grid.layout = layout.updated(invalid, new Set(['a']), false);
+  assert.equal(indexContactBodies(grid, roster), false);
+
+  const unchecked = layout.updated(invalid, new Set(['a']), false);
+  grid.layout = unchecked;
+  assert.equal(indexContactBodies(grid, { ...roster, probeCount: 0 }), false);
+  grid.layout = unchecked.updated(new Map([['a', unnamed], ['b', second]]), new Set(['b']), false);
+  assert.equal(indexContactBodies(grid, roster), false);
+
+  grid.layout = layout.updated(new Map([['a', first]]), new Set(['b']), false);
+  assert(indexContactBodies(grid, roster));
+});
+
+test('食物视线跨海缝时只查有食物的列，仍按原分区顺序返回', t => {
+  const first = { x: 6, y: 11 }, seam = { x: 983, y: 9 }, shared = { x: 1, y: 12 },
+    upper = { x: 982, y: -3 }, outside = { x: 90, y: 10 };
+  const sight = foodSight([first, seam, shared, upper, outside]);
+  const read = Map.prototype.get;
+  let lookups = 0;
+  const observed = t.mock.method(Map.prototype, 'get', function (key) { lookups++; return read.call(this, key); });
+  const visible = sight(995, 10, 20), count = lookups;
+  observed.mock.restore();
+  assert.deepEqual(visible, [upper, seam, first, shared]);
+  assert(count <= 11, `两列食物用了 ${count} 次查找`);
+  assert.equal(sight(991, 19, 20), visible);
+});
+
+test('食物视野只保留实际范围内的鱼，横跨海缝并合并多个目标', () => {
+  const grid = new MovementGrid(new BodyLayout(new Map()));
+  const positions = { left: [997, 2], seam: [1, 2], pastLeft: [996, 2], pastBottom: [1, 3],
+    right: [7, 10], sameSector: [5, 8], pastRight: [8, 10], pastTop: [5, 5] };
+  for (const [id, [x, y]] of Object.entries(positions)) grid.update({ id, x, y, facing: 1 }, [{ x: 0, y: 0 }]);
+  const candidates = grid.ownersNear([{ x: 999, y: 0 }, { x: 5, y: 8 }], 2);
+  assert.deepEqual(Object.keys(positions).filter(id => candidates[grid.slots.get(id)]), ['left', 'seam', 'right', 'sameSector']);
+  assert.equal(grid.ownersNear([{ x: .5, y: 3 }], 2), undefined);
+});
+
+test('旧档超大横坐标的绕海距离仍交给原判定', () => {
+  const grid = new MovementGrid(new BodyLayout(new Map()));
+  grid.update({ id: 'old', x: -9007199254738979, y: 20, facing: 1 }, [{ x: 0, y: 0 }]);
+  assert.equal(grid.ownersNear([{ x: 2000, y: 20 }], 20), undefined);
+});
 import { wrapX } from '../www/geography.js';
 import { WorkerSimulation } from '../www/simulation-worker.js';
 import { makeFishWorld } from './capacity-fish.mjs';

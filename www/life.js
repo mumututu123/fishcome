@@ -451,12 +451,20 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return name;
   }
-  function packedAvoidance() {
+  function packedAvoidance(usesLayoutOrder = false) {
     const event = context.event;
     if (!sharedLayout || event?.kind === 'meeting' || event?.kind === 'parade' || hasActiveBreeding(world.data)) return;
     const packed = neighborhood().packedCrowd();
     if (!packed) return;
     const { result, escapeDirections } = packed;
+    // Every member of the native movement order has the same slot here when
+    // no body was dropped and no swimmer needs line-of-sight checks.
+    if (usesLayoutOrder && ordered.length === layout.ordered.length && !nearObstacle.includes(1)) {
+      return (id, fish, rank) => {
+        if (fish.id !== id || now - fish.lastFed >= CONFIG.hunger) return;
+        return escapeHeadings[escapeDirections[rank]];
+      };
+    }
     return (id, fish, rank) => {
       if (fish.id !== id || now - fish.lastFed >= CONFIG.hunger) return;
       const ranked = ordered[rank];

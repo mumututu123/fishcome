@@ -415,6 +415,11 @@ test('成批游动直接读取已选的避让方向，饥饿和正在配对的�
   }
   assert.equal(avoid(right.id, right, point.slot), rightHeading);
   assert.equal(coordinateReads, 0, '开阔水域复用避让索引的方向，跨海缝也无需重新读取坐标');
+  const rank = point.slot;
+  let slotReads = 0;
+  Object.defineProperty(point, 'slot', { get() { slotReads++; return rank; } });
+  assert.equal(working.packedAvoidance(true)(right.id, right, rank), rightHeading);
+  assert.equal(slotReads, 0, '原生行与避让索引次序对齐时直接读取已选方向');
   w.data.breeding = { pair: { id: 'pair', status: 'active', male: 'left', female: 'right' } };
   assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(), undefined);
 });

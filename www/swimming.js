@@ -77,11 +77,12 @@ function planFreeSwimming(grid, singles, now) {
 }
 export function foodSight(edible) {
   if (!edible.length) return null;
-  const bins = new Map(), views = new Map(), width = CONFIG.width / 10;
+  const columns = [], views = new Map(), width = CONFIG.width / 10;
   for (const food of edible) {
-    const bin = key(Math.floor(wrapX(food.x) / 10), Math.floor(food.y / 10));
-    if (!bins.has(bin)) bins.set(bin, []);
-    bins.get(bin).push(food);
+    const rows = columns[Math.floor(wrapX(food.x) / 10)] ??= new Map();
+    const row = Math.floor(food.y / 10), foods = rows.get(row);
+    if (foods) foods.push(food);
+    else rows.set(row, [food]);
   }
   // Eyes in the same ten-cell square visit the same bins in the same order.
   // The exact distance from each eye is still checked before choosing a meal.
@@ -91,9 +92,13 @@ export function foodSight(edible) {
     if (view) return view;
     view = [];
     const reach = radius / 10;
-    for (let i = bx - reach; i <= bx + reach; i++) for (let j = by - reach; j <= by + reach; j++) {
-      const foods = bins.get(key((i % width + width) % width, j));
-      if (foods) for (const food of foods) view.push(food);
+    for (let i = bx - reach; i <= bx + reach; i++) {
+      const rows = columns[(i % width + width) % width];
+      if (!rows) continue;
+      for (let j = by - reach; j <= by + reach; j++) {
+        const foods = rows.get(j);
+        if (foods) for (const food of foods) view.push(food);
+      }
     }
     views.set(bin, view);
     return view;
@@ -262,7 +267,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     let heading;
     if (intent) heading = swimHeading(intent);
     else if (checkEscape) {
-      if (escape === undefined) escape = ambient.packedAvoidance() ?? null;
+      if (escape === undefined) escape = ambient.packedAvoidance(true) ?? null;
       heading = escape?.(id, fish, swimmer.rank);
     }
     heading ??= swimHeading(swimWhenIdle(world, id, fish, center, now, ambient, midpoint, idleDirection));
@@ -298,7 +303,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       allWander = run.allWander;
       if (!sameDirections || !run.allWander || foodsNear) {
         const canBatchAvoid = !run.allWander && (!foodsNear || nearFood);
-        if (canBatchAvoid && escape === undefined) escape = ambient.packedAvoidance() ?? null;
+        if (canBatchAvoid && escape === undefined) escape = ambient.packedAvoidance(true) ?? null;
         if (canBatchAvoid && escape) allWander = packed.aimAvoidance(run.rank, ordered, index, run.end, nearFood, escape, aimSingle);
         else {
           allWander = true;
