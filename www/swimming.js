@@ -168,10 +168,11 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   const previous = packed && prior?.grid === packed ? prior.index : undefined;
   const phase = String(Math.floor(now / 12000));
   const avoidance = [0, 1, 2, 3].map(seed => hash(phase, seed) & 3);
+  const avoidanceOrder = avoidance[0] | (avoidance[1] << 2) | (avoidance[2] << 4) | (avoidance[3] << 6);
   const schedule = grid.intentPlan, order = ordered === singles ? singles : layout.pairOrder?.entries;
   const oldRuns = packed && previous && packed.runs;
   const runs = oldRuns && now > oldRuns.tick && unchangedRuns(oldRuns, packed, ordered, order, layout.groups, batch.inputs, waitingToEat, captured);
-  const sameDirections = runs && oldRuns.schedule === schedule && oldRuns.next === schedule.next && oldRuns.phase === phase;
+  const sameDirections = runs && oldRuns.schedule === schedule && oldRuns.next === schedule.next;
   const list = packed && [], byOrder = packed && [];
   const midpoint = { x: 0, y: 0 }, idleDirection = { dx: 0, dy: 0 };
   let start = 0, count = 0, rank = 0, allWander = true, travelDay, escape;
@@ -223,9 +224,8 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     if (!meal && !planned && escape === undefined) escape = ambient.packedAvoidance() || false;
     const direction = meal || planned || escape && escape(id, fish, swimmer.rank) ||
       swimWhenIdle(world, id, fish, center, now, ambient, midpoint, idleDirection);
-    const avoid = avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3];
-    if (prepare) packed.put(row, swimmer, direction, avoid, previous);
-    else packed.aim(row, direction, avoid);
+    if (prepare) packed.put(row, swimmer, direction, swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3, previous);
+    else packed.aim(row, direction);
     return !sight && !!planned;
   }
   function flush() {
@@ -235,7 +235,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     list.push(finished);
     byOrder[start] = finished;
     allWander = true;
-    packed.advance(count, dt, rank);
+    packed.advance(count, dt, rank, avoidanceOrder);
     const poses = packed.doubles, trails = packed.words, base = packed.poseOffset / 8 + rank * 5;
     batch.motion.set(poses.subarray(base, base + count * 5), first * 5);
     for (let i = 0; i < count; i++) {
@@ -332,7 +332,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   }
   flush();
   if (packed) {
-    packed.runs = order && schedule ? { order, groups: layout.groups, shapes: packed.shapes, schedule, next: schedule.next, phase, tick: now, list, byOrder } : undefined;
+    packed.runs = order && schedule ? { order, groups: layout.groups, shapes: packed.shapes, schedule, next: schedule.next, tick: now, list, byOrder } : undefined;
   }
   if (batch) world.completeSwimBatch(batch, travelDay, packed);
 }

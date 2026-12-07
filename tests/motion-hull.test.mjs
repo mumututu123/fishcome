@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { World, key } from '../www/engine.js';
+import { World, CONFIG, key } from '../www/engine.js';
 import { lifeContext } from '../www/life.js';
 import { motionOrder, writeBreedingRecord } from '../www/breeding.js';
 import { BodyLayout, compileHull, fitsHullAt, sweepsHullAt } from '../www/motion-hull.js';
@@ -73,6 +73,30 @@ test('游动意向跨过饥饿与换相边界，投食、改时和丢弃缓存�
     assert.deepEqual(JSON.parse(JSON.stringify(worker.world.data)), JSON.parse(JSON.stringify(reference.data)), '第 ' + step + ' 步');
   }
   assert(planned);
+});
+
+test('只更新共同的避让顺序时，原位复用每条鱼尚未换相的游动方向', t => {
+  const boundary = Date.UTC(2025, 5, 15, 12, 17), base = boundary - 1000;
+  const reference = makeFishWorld(World, 12, 1000, { now: base });
+  for (const fish of Object.values(reference.data.fishes)) {
+    fish.created = fish.lastFed = boundary - CONFIG.hunger - 3000;
+    fish.hungerAt = boundary + CONFIG.hunger;
+  }
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: reference.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  function step() {
+    const previous = reference.data.tick;
+    reference.step(previous + CONFIG.step);
+    worker.receive({ kind: 'step', base: previous, names: [], foods: [] });
+    assert.deepEqual(JSON.parse(JSON.stringify(worker.world.data)), JSON.parse(JSON.stringify(reference.data)));
+  }
+  step();
+  const packed = worker.world.currentSwimColumns().grid;
+  assert.equal(packed.runs.list[0].allWander, true);
+  const aim = t.mock.method(packed, 'aim', packed.aim);
+  step();
+  assert.equal(aim.mock.callCount(), 0);
 });
 
 test('可转移的泳姿、独立观察与后续鱼位修正使用各自正确的鱼行', () => {

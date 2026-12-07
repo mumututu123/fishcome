@@ -41,8 +41,36 @@ test('游动表扩容后保留即时占格，跨海界的下一条鱼能看见�
   for (const [i, fish] of [east, west].entries()) {
     large.put(i, { hull, fish, slot: grid.slot(fish.id), speedX: 2, speedY: 2 }, { dx: fish.facing, dy: 0 }, 0);
   }
-  large.advance(2, 0.5);
+  large.advance(2, 0.5, 0, 0b11100100);
   assert.deepEqual([...grid.get(0, 10)], ['east']);
   assert.deepEqual([...grid.get(1, 9)], ['west']);
   assert.equal(grid.get(999, 10), undefined);
+});
+
+test('已有批次只改本步的游动方向和避让顺序，保留每条鱼自己的避让种子', () => {
+  const world = new World(100, 'test', { populate: false });
+  const shape = [{ x: 0, y: 0 }], hull = compileHull(shape);
+  const fishes = [
+    { id: 'first', x: 100, y: 10, facing: 1 },
+    { id: 'second', x: 200, y: 10, facing: 1 }
+  ];
+  const grid = world.movementGrid(new Map());
+  for (const fish of fishes) grid.update(fish, shape);
+  grid.prepareMovement(world.data, new Map([['101,10', {}], ['201,10', {}]]), new Set(), []);
+  const packed = packedGrid(grid, fishes.length);
+  for (const [row, fish] of fishes.entries()) {
+    packed.put(row, { hull, fish, slot: grid.slot(fish.id), speedX: 2, speedY: 2 }, { dx: 0, dy: 0 }, row);
+  }
+  // Slots 0 and 1 prefer north and south respectively. No fish moves yet.
+  packed.advance(fishes.length, 0.5, 0, 0b11100100);
+  for (const fish of fishes) assert.deepEqual(grid.get(fish.x, fish.y), new Set([fish.id]));
+
+  for (const [row] of fishes.entries()) packed.aim(row, { dx: 1, dy: 0 });
+  // Change both priorities without replacing either fish's row.
+  packed.advance(1, 0.5, 0, 0b11010010);
+  packed.advance(1, 0.5, 1, 0b11010010);
+  assert.deepEqual(grid.get(99, 10), new Set(['first']));
+  assert.deepEqual(grid.get(200, 9), new Set(['second']));
+  assert.equal(grid.get(100, 10), undefined);
+  assert.equal(grid.get(200, 10), undefined);
 });

@@ -2,7 +2,7 @@ import { WORLD_WIDTH, MAX_FLOOR } from './geography.js';
 import { swimProgram } from './swim-program.js';
 
 const poseBytes = 5 * Float64Array.BYTES_PER_ELEMENT;
-const inputBytes = 40;
+const inputBytes = 32;
 const pageBytes = 65536;
 const grids = new WeakMap();
 
@@ -95,9 +95,9 @@ class PackedGrid {
     this.shapes.set(hull, ptr);
     return ptr;
   }
-  put(index, swimmer, intent, avoid, previous) {
+  put(index, swimmer, intent, avoidanceSeed, previous) {
     const fish = swimmer.fish, pose = this.poseOffset / 8 + index * 5;
-    const input = this.inputOffset / 8 + index * 5, word = input * 2;
+    const input = (this.inputOffset + index * inputBytes) / 8, word = input * 2;
     if (!previous || this.swimmers[index] !== swimmer || this.hulls[index] !== swimmer.hull) {
       const hull = this.shape(swimmer.hull);
       this.swimmers[index] = swimmer;
@@ -106,6 +106,7 @@ class PackedGrid {
       this.doubles[input + 1] = swimmer.speedY;
       this.words[word + 4] = swimmer.slot;
       this.words[word + 5] = hull;
+      this.words[word + 7] = avoidanceSeed;
     }
     const doubles = this.doubles;
     if (!previous || previous[swimmer.ordinal] !== index + 1) {
@@ -115,16 +116,14 @@ class PackedGrid {
     }
     doubles[pose + 3] = fish.cx || 0;
     doubles[pose + 4] = fish.cy || 0;
-    this.aim(index, intent, avoid);
+    this.aim(index, intent);
   }
-  aim(index, intent, avoid) {
-    const word = this.inputOffset / 4 + index * 10;
-    this.words[word + 6] = intent.dx;
-    this.words[word + 7] = intent.dy;
-    this.words[word + 8] = avoid;
+  aim(index, intent) {
+    const word = (this.inputOffset + index * inputBytes) / 4;
+    this.words[word + 6] = (intent.dx & 3) | ((intent.dy & 3) << 2);
   }
-  advance(count, dt, start = 0) {
+  advance(count, dt, start, avoidanceOrder) {
     this.program.swim(count, this.ownersOffset, this.maskOffset, WORLD_WIDTH, MAX_FLOOR,
-      this.poseOffset + start * poseBytes, this.inputOffset + start * inputBytes, this.trailsOffset + start * 4, dt);
+      this.poseOffset + start * poseBytes, this.inputOffset + start * inputBytes, this.trailsOffset + start * 4, dt, avoidanceOrder);
   }
 }
