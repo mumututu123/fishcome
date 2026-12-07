@@ -1111,7 +1111,8 @@ async function start() {
   const savedWorld = previous?.world;
   if (savedWorld) previous.world = await verifyLocalCheckpoint(savedWorld, await archiveStore.dependencies(savedWorld), archiveStore, { context: 'start', diagnostics });
   if (expires) previous.world.chats = await archiveStore.chats(Infinity, previous.world.chats, previous.world.archives);
-  const restored = restoreCheckpoint(previous, now);
+  // Startup read this checkpoint exclusively. Its live records can become the current world.
+  const restored = restoreCheckpoint(previous, now, { takeOwnership: true });
   world = restored.world; world.data.participants[identity.actor] = identity.nick; lastOnlineAt = now; lastMeter = now;
   if (restored.expired) { const card = previous.picture ? await endedCard(previous, restored.expiresAt) : null; priorCheckpoint = previous; archiveStore = newArchiveStore(); if (card) acceptHistory(card); }
   else {
