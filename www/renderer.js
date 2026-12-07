@@ -323,41 +323,44 @@ export class Renderer {
     const fishes = world.data.fishes, rows = SimulationRows.current(fishes);
     const coordinatesOnly = { x: 0, y: 0, facing: 1 }, progress = this.swimProgress(now);
     const paths = progress >= 1 ? null : this.swimIndex();
-    const drawFish = (run, observed) => {
-      const slot = rows?.at(run.id), frame = slot?.frame;
-      const fish = frame ? frame.readPose(slot.index, coordinatesOnly) : slot ? slot.value : fishes[run.id];
-      if (!fish) return;
-      const direction = paths?.get(run.id, slot);
-      const pose = direction === undefined ? fish : swimPose(coordinatesOnly, fish, direction, progress);
-      let canBatch = batchFish && !observed && run.cells.length > 1, stamp;
-      for (let index = 0; index < run.cells.length; index++) {
-        const cell = run.cells[index], y = pose.y + cell.y;
-        if (y < top || y > bottom) continue;
-        const dx = deltaX(pose.x + pose.facing * cell.x, camera.x);
-        if (Math.abs(dx) > horizontalRange) continue;
-        const pixelX = (camera.x + dx - camera.x) * size + this.width / 2;
-        const pixelY = (y - camera.y) * size + this.height / 2;
-        coordinates[painted * 2] = pixelX;
-        coordinates[painted * 2 + 1] = pixelY;
-        paintedFish[painted] = cell;
-        owners[painted++] = run.id;
-        if (canBatch) {
-          canBatch = false;
-          const first = run.cells[0];
-          const x = pixelX + (first.x - cell.x) * pose.facing * size, y = pixelY + (first.y - cell.y) * size;
-          stamp = (this.fishSprites ??= new FishSprites()).get(this, run, size, pose.facing, x, y);
-          if (stamp) {
-            ctx.drawImage(stamp.image, x + stamp.left, y + stamp.top, stamp.image.width / this.dpr, stamp.image.height / this.dpr);
+    const layers = this.observedFish ? 2 : 1;
+    for (let layer = 0; layer < layers; layer++) {
+      const observed = layer === 1;
+      for (const run of this.fishRuns) {
+        if ((run.id === this.observedFish) !== observed) continue;
+        const slot = rows?.at(run.id), frame = slot?.frame;
+        const fish = frame ? frame.readPose(slot.index, coordinatesOnly) : slot ? slot.value : fishes[run.id];
+        if (!fish) continue;
+        const direction = paths?.get(run.id, slot);
+        const pose = direction === undefined ? fish : swimPose(coordinatesOnly, fish, direction, progress);
+        let canBatch = batchFish && !observed && run.cells.length > 1, stamp;
+        for (let index = 0; index < run.cells.length; index++) {
+          const cell = run.cells[index], y = pose.y + cell.y;
+          if (y < top || y > bottom) continue;
+          const dx = deltaX(pose.x + pose.facing * cell.x, camera.x);
+          if (Math.abs(dx) > horizontalRange) continue;
+          const pixelX = (camera.x + dx - camera.x) * size + this.width / 2;
+          const pixelY = (y - camera.y) * size + this.height / 2;
+          coordinates[painted * 2] = pixelX;
+          coordinates[painted * 2 + 1] = pixelY;
+          paintedFish[painted] = cell;
+          owners[painted++] = run.id;
+          if (canBatch) {
+            canBatch = false;
+            const first = run.cells[0];
+            const x = pixelX + (first.x - cell.x) * pose.facing * size, y = pixelY + (first.y - cell.y) * size;
+            stamp = (this.fishSprites ??= new FishSprites()).get(this, run, size, pose.facing, x, y);
+            if (stamp) {
+              ctx.drawImage(stamp.image, x + stamp.left, y + stamp.top, stamp.image.width / this.dpr, stamp.image.height / this.dpr);
+            }
           }
+          if (stamp) continue;
+          if (observed) { ctx.fillStyle = '#9aeee015'; ctx.fillRect(pixelX, pixelY, size, size); }
+          paint.glyph(ctx, cell.ch, cell.color, pixelX, pixelY, size, 1, EYES.has(cell.ch), cell.kind, cell, pose.facing);
+          if (observed) { ctx.strokeStyle = '#9aeee077'; ctx.lineWidth = 1; ctx.strokeRect(pixelX, pixelY, size, size); }
         }
-        if (stamp) continue;
-        if (observed) { ctx.fillStyle = '#9aeee015'; ctx.fillRect(pixelX, pixelY, size, size); }
-        paint.glyph(ctx, cell.ch, cell.color, pixelX, pixelY, size, 1, EYES.has(cell.ch), cell.kind, cell, pose.facing);
-        if (observed) { ctx.strokeStyle = '#9aeee077'; ctx.lineWidth = 1; ctx.strokeRect(pixelX, pixelY, size, size); }
       }
-    };
-    for (const run of this.fishRuns) if (run.id !== this.observedFish) drawFish(run, false);
-    if (this.observedFish) for (const run of this.fishRuns) if (run.id === this.observedFish) drawFish(run, true);
+    }
     paintedFish.length = owners.length = painted;
     for (const c of characters) if ((c.kind === 'food' || c.kind === 'seaweed') && visible(c)) { const pixel = c.kind === 'seaweed' ? this.seaweedScreen(c) : this.screen(c.x, c.y); paint.glyph(ctx, c.ch, c.color, pixel.x, pixel.y, size, c.kind === 'seaweed' ? weedAlpha(c, world.data.ecology, Date.now()) : 1, false, c.kind); if (c.kind === 'food' && world.data.tick - c.born >= CONFIG.foodLife) { ctx.strokeStyle = '#84a2b355'; ctx.strokeRect(pixel.x + size * .2, pixel.y + size * .2, size * .6, size * .6); } }
     const bubbleNow = Date.now();

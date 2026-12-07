@@ -165,6 +165,28 @@ test('鱼身保持原叠放顺序，只有改变的连续鱼元需要重组', ()
   assert.deepEqual(previous.map(run => run.cells), [[a, b], [c, d], [e]]);
 });
 
+test('观察一条鱼时其各段在普通鱼之后绘制且保持鱼元次序', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const world = new World(Date.now(), 'test', { populate: false, ambient: false });
+  world.data.fishes.a = { id: 'a', x: 20, y: 10, facing: 1 };
+  world.data.fishes.b = { id: 'b', x: 22, y: 10, facing: 1 };
+  const part = (id, entity, x) => ({ id, kind: 'fish', entity, ch: id, x, y: 0 });
+  world.data.chars.first = part('甲', 'a', 0);
+  world.data.chars.second = part('乙', 'b', 0);
+  world.data.chars.third = part('丙', 'a', 1);
+  const order = [], renderer = Object.assign(Object.create(Renderer.prototype), {
+    width: 180, height: 100, scale: 1, cell: 18, dpr: 1, camera: { x: 20, y: 10 },
+    ctx: { fillRect() {}, strokeRect() {} }, background() {}, weather() {},
+    glyph(_ctx, ch, _color, _x, _y, _size, _alpha, _glow, kind) { if (kind === 'fish') order.push(ch); }
+  });
+  renderer.draw(world, 100);
+  assert.deepEqual(order.splice(0), ['甲', '乙', '丙']);
+  renderer.observedFish = 'a';
+  renderer.draw(world, 101);
+  assert.deepEqual(order, ['乙', '甲', '丙']);
+});
+
 test('页面写入完整运动记录，视窗只处理改变占格的鱼，旧帧仍可读取', () => {
   const fishes = { a: { id: 'a', x: 5, y: 5, facing: 1 }, b: { id: 'b', x: 10, y: 5, facing: 1 } };
   const data = { fishes, scenes: {}, chars: {} };
