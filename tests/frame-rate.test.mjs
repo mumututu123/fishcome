@@ -136,6 +136,28 @@ test('较慢的个人帧率继续按自己的时点读取最新结算', () => {
   assert.deepEqual(drawn, [{ tick: 0, now: 0 }, { tick: 1000, now: 1010 }]);
 });
 
+test('被动刷新有新画面的海景仍按每秒一帧，操作镜头可立即呈现', () => {
+  let next, tick = 0;
+  const drawn = [];
+  const frames = new SeaFrames(now => drawn.push({ tick, now }), {
+    step: 500,
+    readTick: () => tick,
+    request: callback => { next = callback; return 1; }
+  });
+  frames.setRate(1);
+  next(0);
+  tick = 500;
+  frames.refresh(false);
+  next(520);
+  assert.deepEqual(drawn, [{ tick: 0, now: 0 }]);
+  tick = 1000;
+  next(1000);
+  assert.deepEqual(drawn.at(-1), { tick: 1000, now: 1000 });
+  frames.refresh();
+  next(1050);
+  assert.deepEqual(drawn.at(-1), { tick: 1000, now: 1050 });
+});
+
 test('确认的鱼位可在同一绘制任务中提交，原本排队的刷新不重复绘制', () => {
   for (const rate of [null, 30]) {
     let pending, tick = 0;

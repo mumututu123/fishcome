@@ -114,7 +114,8 @@ export class SeaFrames {
     // Animation timestamps are rounded by the browser.
     const due = interval && now + 0.1 >= this.deadline - this.lead;
     const early = interval && this.freshStep && this.deadline - now < interval;
-    if (this.dirty || due || early) {
+    const refreshed = this.dirty && (!interval || this.immediate || this.snap || this.resume);
+    if (refreshed || due || early) {
       this.dirty = false;
       if (due || early) {
         // Use the scheduled frame once and return to its phase over the next few draws.
