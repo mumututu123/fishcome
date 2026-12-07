@@ -156,7 +156,7 @@ class CommittedRows {
     this.length = set.length;
     this.offsets = motion && new Int32Array(set.length);
     this.bases = new Array(set.length);
-    this.records = new Array(set.length);
+    this.records = undefined;
     this.pendingSlots = slots && new Array(set.length);
     this.added = [];
     for (let i = 0, offset = 0; i < set.length; i++) {
@@ -170,28 +170,30 @@ class CommittedRows {
         offset += 5;
       } else if (distances && i < distances.length) {
         this.bases[i] = prior ? prior.baseAt(index, true, this.day) : copyBase(slot ? slot.value : table[id], true);
-      } else this.records[i] = expandedRecord(table, row);
+      } else (this.records ??= new Array(this.length))[i] = expandedRecord(table, row);
     }
   }
   get ids() { return this.keys ??= this.set.map(row => rowId(row, this.knownFish)); }
   idAt(i) { return rowId(this.set[i], this.knownFish); }
   ordinalAt(i) { return typeof this.set[i] === 'number' ? this.set[i] : undefined; }
   baseAt(i, travel, day) {
-    const record = this.records[i];
+    const record = this.records?.[i];
     if (record) return copyBase(record, travel);
     return travel && this.day !== day ? this.readForCheckpoint(i) : this.bases[i];
   }
   recordAt(i) {
-    return this.records[i] ??= this.readForCheckpoint(i);
+    const records = this.records ??= new Array(this.length);
+    return records[i] ??= this.readForCheckpoint(i);
   }
   readForCheckpoint(i) {
-    if (this.records[i]) return this.records[i];
+    const record = this.records?.[i];
+    if (record) return record;
     const before = this.bases[i];
     return this.offsets?.[i] ? poseRecord(before, this.motion, this.offsets[i] - 1, this.tick)
       : { ...before, days: { ...before.days, [this.day]: this.distances[i] } };
   }
   readPose(i, coordinates) {
-    const record = this.records[i];
+    const record = this.records?.[i];
     if (record) return record;
     const offset = this.offsets?.[i];
     if (!offset) return this.recordAt(i);

@@ -74,6 +74,31 @@ test('鱼位校验从每条权威记录只读一次位置列，结果与普通�
   assert(Object.values(reads).every(count => count === 1), JSON.stringify(reads));
 });
 
+test('直接读画面鱼位和存档都不为每条鱼预留展开记录', () => {
+  const first = { id: 'first', x: 20, y: 21, facing: 1, cx: 0, cy: 0, posAt: start };
+  const second = { ...first, id: 'second', x: 30 };
+  const third = { ...first, id: 'third', x: 40 };
+  const data = { fishes: { first, second, third } }, tick = start + CONFIG.step;
+  const roster = ['first', 'second', 'third'];
+  const changes = { set: [0, 1, 2], remove: [], motion: Float64Array.of(21, 21, 1, 0, 0, 29, 21, -1, 0, 0, 40, 21, 1, 0, 0) };
+  const { frame } = expandSimulationPatch(data, { values: { tick }, tables: { fishes: changes } }, roster, true).tables.fishes;
+  frame.commit(data.fishes);
+  assert.equal(frame.records, undefined);
+  assert.deepEqual(frame.readPose(1, {}), { x: 29, y: 21, facing: -1 });
+  assert.deepEqual(frame.readForCheckpoint(0), { ...first, x: 21, posAt: tick });
+  assert.equal(frame.records, undefined);
+  assert.deepEqual(data.fishes.second, { ...second, x: 29, facing: -1, posAt: tick });
+  assert.equal(frame.records[1], data.fishes.second);
+
+  const edited = { ...data.fishes.second, lastFed: tick }, nextTick = tick + CONFIG.step;
+  const mixed = { set: [0, ['second', edited], 2], remove: [], motion: Float64Array.of(22, 21, 1, 0, 0, 39, 22, -1, 0, 0) };
+  const next = expandSimulationPatch(data, { values: { tick: nextTick }, tables: { fishes: mixed } }, roster, true).tables.fishes.frame;
+  next.commit(data.fishes);
+  assert.equal(data.fishes.second, edited);
+  assert.deepEqual(next.readForCheckpoint(2), { ...third, x: 39, y: 22, facing: -1, posAt: nextTick });
+  assert.deepEqual(frame.readForCheckpoint(2), { ...third, posAt: tick });
+});
+
 test('半秒时钟对齐存档步，提前醒来只等剩余时间，迟醒也不累积偏移', t => {
   let now = 1320, base = 1000, wake;
   const requested = [], updates = [];
