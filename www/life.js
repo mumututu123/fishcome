@@ -369,17 +369,16 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   function packedAvoidance() {
     const event = context.event;
     if (!sharedLayout || event?.kind === 'meeting' || event?.kind === 'parade' || hasActiveBreeding(world.data)) return;
-    const nearest = neighborhood().packedCrowd();
-    if (!nearest) return;
+    const packed = neighborhood().packedCrowd();
+    if (!packed) return;
+    const { result, escapeDirections } = packed;
     return (id, fish, rank) => {
       if (fish.id !== id || now - fish.lastFed >= 86400000) return;
       const ranked = ordered[rank];
       const point = ranked?.id === id ? ranked : points.get(id);
       if (!point) return;
-      const other = ordered[nearest[point.slot]];
-      if (!other || nearObstacle[point.slot] && !clearLine(point, other, blockedRows)) return;
-      const dx = Math.sign(deltaX(point.x, other.x)), dy = Math.sign(point.y - other.y);
-      return directions[(dy + 1) * 3 + dx + 1];
+      const direction = directions[escapeDirections[point.slot]];
+      if (direction && (!nearObstacle[point.slot] || clearLine(point, ordered[result[point.slot]], blockedRows))) return direction;
     };
   }
   const context = { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,

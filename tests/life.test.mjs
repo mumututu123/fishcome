@@ -211,6 +211,19 @@ test('成批游动直接读取已选的避让方向，饥饿和正在配对的�
   assert.equal(lookups, 0, '排名仍指向这条鱼，可以直接读取位置');
   assert.deepEqual(avoid(right.id, right, point.slot + 1), rightDirection);
   assert.equal(lookups, 1, '缺少或错开的排名仍按鱼号找回正确位置');
+  let coordinateReads = 0;
+  for (const { id } of roster) {
+    const center = getPoint.call(working.points, id);
+    for (const axis of ['x', 'y']) {
+      let value = center[axis];
+      Object.defineProperty(center, axis, {
+        get() { coordinateReads++; return value; },
+        set(next) { value = next; }
+      });
+    }
+  }
+  assert.deepEqual(avoid(right.id, right, point.slot), rightDirection);
+  assert.equal(coordinateReads, 0, '开阔水域复用避让索引的方向，跨海缝也无需重新读取坐标');
   w.data.breeding = { pair: { id: 'pair', status: 'active', male: 'left', female: 'right' } };
   assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(), undefined);
 });

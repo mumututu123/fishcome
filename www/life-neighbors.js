@@ -166,7 +166,6 @@ export function fishNeighbors(geometry, canSeeLine) {
     if (numericOrder && geometry.denseCrowd) packed ??= packCrowdedBodies(geometry, size) || false;
     return packed || undefined;
   }
-  function packedCrowd() { return packedIndex()?.result; }
   function schoolAvailability() { return packedIndex()?.available ?? new Uint8Array(n); }
   function nearestBody(p, radius, obstacle) {
     if (!geometry.denseCrowd) {
@@ -175,13 +174,13 @@ export function fishNeighbors(geometry, canSeeLine) {
       if (inspected < n) return crowded(p, radius, obstacle, bins);
       geometry.denseCrowd = true;
     }
-    const slots = packedCrowd();
+    const slots = packedIndex()?.result;
     if (!slots) return crowded(p, radius, obstacle);
     const best = ordered[slots[p.slot]];
     if (!best || !obstacle || canSeeLine(p, best)) return best;
     return crowded(p, radius, obstacle); // A blocked nearest fish can have a visible runner-up.
   }
-  return { visitPairPartners, sorted, packedCrowd, schoolAvailability, crowded: numericOrder ? nearestBody : crowded };
+  return { visitPairPartners, sorted, packedCrowd: packedIndex, schoolAvailability, crowded: numericOrder ? nearestBody : crowded };
 }
 
 function packCrowdedBodies(geometry, size) {
@@ -198,6 +197,7 @@ function packCrowdedBodies(geometry, size) {
     geometry.crowdIndex = { program, base, link, nearest, gap, head, selection, school, bits, words, hitsAt,
       coordinates: new Int32Array(program.memory.buffer, base, link),
       result: new Int32Array(program.memory.buffer, base + nearest * 4, count),
+      escapeDirections: new Int32Array(program.memory.buffer, base + gap * 4, count),
       selected: new Int32Array(program.memory.buffer, base + selection * 4, 4),
       available: new Uint8Array(program.memory.buffer, base + school * 4, count),
       bondHits: new Int32Array(program.memory.buffer, base + hitsAt * 4, count) };

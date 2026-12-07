@@ -71,6 +71,7 @@ typedef struct { int x, y, half_width, half_height; } Center;
 static int max(int a, int b) { return a > b ? a : b; }
 static int min(int a, int b) { return a < b ? a : b; }
 static int absolute(int x) { return x >= 0 ? x : -x; }
+static int sign(int x) { return (x > 0) - (x < 0); }
 
 typedef struct { int first, last, top, bottom; } NearbyBins;
 static NearbyBins nearby_bins(Center p, int width, int height, int bin, int reach) {
@@ -118,6 +119,15 @@ void nearest_bodies(const Center *fish, int count, int width, int height, int bi
         }
       }
     }
+  }
+  // Gaps are no longer needed. Reuse their storage for the escape directions.
+  for (int i = 0; i < count; i++) {
+    const int j = nearest[i];
+    if (j < 0) { gaps[i] = -1; continue; }
+    int dx = fish[i].x - fish[j].x;
+    if (dx >= width / 2) dx -= width;
+    else if (dx < -width / 2) dx += width;
+    gaps[i] = 4 + sign(dx) + 3 * sign(fish[i].y - fish[j].y);
   }
 }
 
