@@ -1,4 +1,5 @@
 export const bondLimit = 4096;
+export const familiarSeconds = 45;
 
 export function bondSecondsAt(row, at) {
   return row.at === at ? row.seconds : Math.min(3600, row.seconds + (at - row.at) / 1000);

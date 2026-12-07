@@ -1,6 +1,7 @@
 import { hash } from './world-hash.js';
 import { wrapX, deltaX } from './geography.js';
 import { activeLegend } from './legends.js';
+import { familiarSeconds } from './bond-interval.js';
 
 export const EVENTS = Object.freeze({ period: 360000, opening: 2000, limit: 32, chance: 45 });
 export const EVENT_KINDS = Object.freeze(['whale', 'hiccup', 'bottle', 'meeting', 'blossom', 'meteor', 'radio', 'parade']);
@@ -46,7 +47,30 @@ export function radioTranscript(event, now) { return radioLines(event).slice(0, 
 export function eventNarration(kind) {
   return { whale: '看见深处一道巨大的影子，安静地游了过去', hiccup: '听见海打了个嗝：今天的海，好像吃得很饱', bottle: '看见一封信随着水流，去往下一片水域', meeting: '参加了一次临时会议，讨论了一会儿，似乎没有结论', blossom: '看见海草开了花，像亮起一盏小灯', meteor: '看见一颗星星，游得比自己还快', radio: '听见海底电台断断续续地向发呆的鱼问好', parade: '和熟鱼一起转了个头：刚才的方向不算' }[kind] || '';
 }
-export function planEvent(world, schedule, now, context, bondFor = key => world.data.life?.bonds[key]) {
+function* familiarBonds(bonds = {}) {
+  for (const key of Object.keys(bonds)) if (bonds[key]?.seconds >= familiarSeconds) yield key;
+}
+
+function indexCompanions(points, keys) {
+  const companions = new Map();
+  function add(id, other) {
+    if (!companions.has(id)) companions.set(id, new Set());
+    companions.get(id).add(other);
+  }
+  for (const key of keys) {
+    // Older fish IDs can themselves contain a pipe. Match every valid split
+    // of the exact dictionary key used by the original pair lookup.
+    for (let i = key.indexOf('|'); i >= 0; i = key.indexOf('|', i + 1)) {
+      const a = key.slice(0, i), b = key.slice(i + 1);
+      if (a >= b || !points.has(a) || !points.has(b)) continue;
+      add(a, b);
+      add(b, a);
+    }
+  }
+  return companions;
+}
+
+export function planEvent(world, schedule, now, context, familiarKeys = () => familiarBonds(world.data.life?.bonds)) {
   const prefix = hash(schedule.id + ':');
   const ranked = candidates => candidates.map(item => ({ item, rank: hash(item.id, prefix) }))
     .sort((a, b) => a.rank - b.rank || a.item.id.localeCompare(b.item.id)).map(entry => entry.item);
@@ -54,9 +78,12 @@ export function planEvent(world, schedule, now, context, bondFor = key => world.
   const needsGroup = schedule.kind === 'meeting' || schedule.kind === 'parade';
   let focus, ranks, fishes = [], plants = [];
   if (needsGroup) {
-    const points = ranked([...context.points.values()].filter(healthy));
+    const familiar = indexCompanions(context.points, familiarKeys());
+    if (!familiar.size) return null;
+    const points = ranked([...context.points.values()].filter(p => familiar.get(p.id)?.size >= 2 && healthy(p)));
     for (const point of points) {
-      const companions = (context.neighbors.get(point.id) || []).filter(q => healthy(q) && bondFor([point.id, q.id].sort().join('|'))?.seconds >= 45);
+      const friends = familiar.get(point.id);
+      const companions = (context.neighbors.get(point.id) || []).filter(q => friends.has(q.id) && healthy(q));
       const group = [point.id];
       for (const companion of companions) if (group.length < 4 && group.every(id => (context.neighbors.get(companion.id) || []).some(q => q.id === id))) group.push(companion.id);
       if (group.length >= 3) { focus = point; fishes = group; break; }
@@ -96,7 +123,7 @@ export function planEvent(world, schedule, now, context, bondFor = key => world.
   }
   return { id: schedule.id, seed: schedule.seed, slot: schedule.slot, kind: schedule.kind, at: now, x, y, fishes, plants };
 }
-export function updateEvents(world, now, context, continuous, record, bondFor) {
+export function updateEvents(world, now, context, continuous, record, familiarKeys) {
   const life = world.data.life, seed = seedOf(world.data), slot = Math.floor(now / EVENTS.period), started = slot * EVENTS.period;
   life.events ||= {}; life.eventThrough ||= {};
   if (now >= started && (life.eventThrough[seed] ?? -1) < slot) {
@@ -104,7 +131,7 @@ export function updateEvents(world, now, context, continuous, record, bondFor) {
     life.eventThrough[seed] = slot; world.dirty = true;
     const schedule = eventSchedule(world.data.roots, seed, slot);
     if (continuous && now - started < EVENTS.opening && schedule && !activeLegend(world.data, now)) {
-      const event = planEvent(world, schedule, now, context, bondFor);
+      const event = planEvent(world, schedule, now, context, familiarKeys);
       if (event) {
         life.events[event.id] = event;
         context.event = { ...event, ...schedule };

@@ -2,14 +2,14 @@ import { bounds, hash } from './engine.js';
 import { fishNeighbors } from './life-neighbors.js';
 import { schoolMembership } from './fish-school.js';
 import { hasActiveBreeding } from './breeding.js';
-import { advanceBond, bondLimit, compareBondIntervals } from './bond-interval.js';
+import { advanceBond, bondLimit, bondSecondsAt, compareBondIntervals, familiarSeconds } from './bond-interval.js';
 import { WORLD_WIDTH, wrapX, deltaX, worldKey } from './geography.js';
 import { EVENTS, activeEvent, updateEvents, validEvent, eventSchedule, eventNarration, eventMotion } from './random-events.js';
 import { validLegendStory } from './legends.js';
 import { swimHeading } from './swim-kernel.js';
 
 // Ambient life has no player commands. All randomness is tied to world/fish IDs.
-export const LIFE = Object.freeze({ wanderPeriod: 12000, weatherPeriod: 180000, weatherDuration: 55000, familiar: 45, haunt: 45, reunion: 180000, storyLimit: 512, bondLimit, planktonLife: 75000 });
+export const LIFE = Object.freeze({ wanderPeriod: 12000, weatherPeriod: 180000, weatherDuration: 55000, familiar: familiarSeconds, haunt: 45, reunion: 180000, storyLimit: 512, bondLimit, planktonLife: 75000 });
 const TYPES = ['quiet', 'social', 'deep', 'curious'];
 const HABITS = { quiet: '喜欢独自慢慢游', social: '喜欢往热闹的地方凑', deep: '喜欢在海底附近闲逛', curious: '喜欢绕着造景探索' };
 const KINDS = new Set(['arrive', 'meal', 'grass', 'friend', 'reunion', 'haunt', 'birth', 'depart', 'revisit', 'rediscover', 'ambient', 'captured', 'cthulhuDepart', 'atomicSurvivor', 'shipMeal', 'depressed', 'recovered']);
@@ -522,11 +522,18 @@ function observeLife(world, now, context, life, elapsed, record) {
     if (memory.exists) { delete home.displaced; home.away = home.visited = home.found = false; }
     home.at = now; world.dirty = true;
   }
-  updateEvents(world, now, context, dt > 0, record, key => {
-    const row = active[key] ?? tail.get(key);
-    if (row) return spans ? advanceBond(row, now) : row;
-    return spans && previous[key] ? advanceBond(previous[key], previousAt) : previous[key];
-  });
+  function* eventBondKeys() {
+    const secondsAt = (row, at) => spans ? bondSecondsAt(row, at) : row.seconds;
+    for (const key of context.orderedPairs ? head : Object.keys(active)) {
+      if (secondsAt(active[key], now) >= LIFE.familiar) yield key;
+    }
+    for (const key of spans?.keys ?? Object.keys(previous)) {
+      if (Object.hasOwn(active, key)) continue;
+      const current = tail.get(key);
+      if (secondsAt(current ?? previous[key], current ? now : previousAt) >= LIFE.familiar) yield key;
+    }
+  }
+  updateEvents(world, now, context, dt > 0, record, eventBondKeys);
   life.at = now;
   if (context.orderedPairs && !inactive.length) {
     if (world.writeActiveBonds) world.writeActiveBonds(active, head, now, intervals?.patch);
