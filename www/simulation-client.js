@@ -10,6 +10,7 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 export function startSimulationClock(readTick, update, { requestFrame, wakeChannel, waitForDeadline, visible = () => true } = {}) {
   const displayInterval = Math.ceil(1000 / 60);
   const finalCheckWindow = 8;
+  const clockCheckSlice = 0.125;
   let frameWake, clockCheck, deadline, lastWake = -Infinity;
   if (wakeChannel) wakeChannel.port1.onmessage = () => {
     const run = clockCheck;
@@ -60,7 +61,15 @@ export function startSimulationClock(readTick, update, { requestFrame, wakeChann
           // Leave the main thread free until the last clock checks, with room
           // for the browser to deliver the async wake one display pulse late.
           if (waitForDeadline && remaining > finalCheckWindow) waitForDeadline(remaining - finalCheckWindow).then(checkDeadline);
-          else postClockCheck(checkDeadline);
+          else {
+            // Group cheap clock reads before yielding so shared deadlines
+            // don't flood the page with tiny messages.
+            const yieldAt = performance.now() + clockCheckSlice;
+            while (performance.now() < yieldAt) {
+              if (Date.now() >= due) { wake(); return; }
+            }
+            postClockCheck(checkDeadline);
+          }
         }
       }
       function onFrame() {

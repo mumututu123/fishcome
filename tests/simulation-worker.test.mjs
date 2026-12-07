@@ -328,6 +328,31 @@ test('可异步等候时先让出主线程，再检查最后一次显示机会',
   assert.deepEqual(updates, [1500]);
 });
 
+test('同一条唤醒消息内读到到期时刻，不再往页面排一条消息', t => {
+  let now = 1000, elapsed = 0, readsBeforeDue = 0, messages = 0;
+  const timers = [], updates = [], port1 = {};
+  t.mock.method(Date, 'now', () => {
+    if (readsBeforeDue && --readsBeforeDue === 0) now = 1500;
+    return now;
+  });
+  t.mock.method(performance, 'now', () => { elapsed += 0.05; return elapsed; });
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame() {}, wakeChannel: { port1, port2: { postMessage() { messages++; } } }
+  });
+
+  now = 1499;
+  timers.find(timer => timer.at === 1483).run();
+  assert.equal(messages, 1, '时刻未到时应把控制权交回浏览器');
+  assert.deepEqual(updates, []);
+  readsBeforeDue = 3;
+  port1.onmessage();
+  assert.deepEqual(updates, [1500]);
+  assert.equal(messages, 1, '短检查读到到期时刻后直接结算');
+  timers.find(timer => timer.at === 1500).run();
+  assert.deepEqual(updates, [1500]);
+});
+
 test('异步唤醒迟到时，最后一次前台显示回调仍能按期检查', async t => {
   let now = 1000, frame, check, release;
   const timers = [], updates = [], port1 = {};
