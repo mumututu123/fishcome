@@ -135,10 +135,11 @@ function characterPositions(table, pages) {
   return positions;
 }
 
-export function applyResult(world, { patch: delta, foodRevision, display }, knownFish, prepared) {
+export function applyResult(world, { patch: delta, foodRevision, display, motionStartedAt }, knownFish, prepared) {
   const patch = prepared ?? expandSimulationPatch(world.data, delta, knownFish, true);
   patch.workerChanges = delta;
   if (display) patch.display = display;
+  if (motionStartedAt !== undefined) patch.motionStartedAt = motionStartedAt;
   simulationWillApply(world, patch);
   for (const [field, changes] of Object.entries(patch.tables)) {
     const table = world.data[field] ||= {};
@@ -385,12 +386,14 @@ export class SimulationClient {
     this.foods.clear();
     const display = message.kind === 'step' && this.displayStep?.(world, this.knownFish);
     if (display) message.renderPort = display.port;
+    const motionStartedAt = message.kind === 'step' ? performance.timeOrigin + performance.now() : undefined;
     let result;
     try {
       result = await this.request(message);
       if (!result || !valid()) { this.close(); return null; }
       if (!this.foods.size) {
         if (result.renderCut) result.display = display;
+        result.motionStartedAt = motionStartedAt;
         applyResult(world, result, this.knownFish);
         return result;
       }

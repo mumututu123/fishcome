@@ -294,6 +294,8 @@ export function expandSimulationPatch(data, patch, knownFish, commitRows = false
     }
   }
   if (!patch.swims) return { values, tables };
-  const swims = patch.swims.map(ids => ids.map(ref => rowId(ref, knownFish)));
-  return { values, tables, swims };
+  const decode = () => patch.swims.map(ids => ids.map(ref => rowId(ref, knownFish)));
+  if (!commitRows) return { values, tables, swims: decode() };
+  let swims;
+  return { values, tables, get swims() { return swims ??= decode(); } };
 }

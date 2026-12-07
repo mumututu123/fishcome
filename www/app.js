@@ -47,9 +47,9 @@ function presentPageCommit() {
   if (pageFrames.committed() && !renderClient.visible) queueMicrotask(pageFrames.presentCommitted);
 }
 subscribeSimulationChanges((target, patch, origin, merge) => {
-  const shownAt = performance.now();
-  renderClient.changed(target, patch, origin, merge, performance.timeOrigin + shownAt);
-  renderer.worldChanged(target, patch, origin, shownAt);
+  const startedAt = patch?.motionStartedAt ?? performance.timeOrigin + performance.now();
+  renderClient.changed(target, patch, origin, merge, startedAt);
+  renderer.worldChanged(target, patch, origin, startedAt - performance.timeOrigin);
   if (target === world && origin !== 'archive') {
     if (!patch) queueMicrotask(syncSeaView);
     presentPageCommit();

@@ -57,12 +57,16 @@ export class SimulationRows {
       if (prior && Object.getOwnPropertyDescriptor(table, id).get === prior.read) this.byId.set(id, prior);
       else this.add(table, id, table[id]);
     }
-    this.slots = knownFish.map(id => this.byId.get(id));
+    this.slots = knownFish.map((id, ordinal) => {
+      const slot = this.byId.get(id);
+      if (slot) slot.ordinal = ordinal;
+      return slot;
+    });
     tables.set(table, this);
   }
 
   add(table, id, value, ordinal) {
-    const slot = { value, frame: null, index: 0 };
+    const slot = { value, frame: null, index: 0, ordinal };
     slot.read = () => slot.frame ? slot.frame.recordAt(slot.index) : slot.value;
     Object.defineProperty(table, id, { configurable: true, enumerable: true, get: slot.read, set(value) {
       slot.value = value;
@@ -82,6 +86,11 @@ export class SimulationRows {
   at(id, ordinal) {
     const slot = ordinal === undefined ? this.byId.get(id) : this.slots[ordinal];
     return slot?.removed || !slot ? this.byId.get(id) : slot;
+  }
+
+  ordinal(id, slot = this.at(id)) {
+    const ordinal = slot?.ordinal;
+    return ordinal !== undefined && this.knownFish[ordinal] === id ? ordinal : this.knownFish.indexOf(id);
   }
 
   aligned(refs) {

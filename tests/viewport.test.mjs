@@ -5,6 +5,7 @@ import { FishSprites, fishRuns } from '../www/fish-sprites.js';
 import { makeFishWorld } from './capacity-fish.mjs';
 import { simulationApplied, subscribeSimulationChanges, worldEdited } from '../www/simulation-changes.js';
 import { expandSimulationPatch } from '../www/simulation-delta.js';
+import { applyResult } from '../www/simulation-client.js';
 
 test('相同鱼形可共用图像，穿插在其他鱼之后的字符保留叠放顺序', t => {
   const glyph = (entity, x, ch) => ({ entity, kind: 'fish', x, y: 0, ch, color: '#89abcd' });
@@ -425,6 +426,34 @@ test('画面依次播放已结算的横移、下潜，海域接缝上点击跟�
   assert.deepEqual([fish.x, fish.y], [0, 11]);
   renderer.worldChanged(world, null);
   assert.equal(renderer.fishPose(world, 'f', start + 125), fish);
+});
+
+test('已确认的游动按鱼序号取方向，文字编号和后来的改位仍按原规则', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const world = new World(500, 'observed-swims', { populate: false, ambient: false });
+  world.data.fishes.f = { id: 'f', x: 10, y: 10, facing: 1 };
+  world.data.fishes.g = { id: 'g', x: 13, y: 13, facing: 1 };
+  const renderer = Object.assign(Object.create(Renderer.prototype), { frameRate: 30, cell: 10, scale: 1, dpr: 1.5 });
+  renderer.cellIndex(world);
+  const swims = [];
+  swims[0] = [0];
+  swims[5] = [1];
+  swims[8] = ['f'];
+  const patch = applyResult(world, { foodRevision: 0, patch: { values: { tick: 1000 }, swims, tables: {
+    fishes: { set: [0, 1], remove: [], motion: Float64Array.of(13, 13, 1, 0, 0, 10, 10, 1, 0, 0) }
+  } } }, ['g', 'f']);
+  Object.defineProperty(patch, 'swims', { get() { assert.fail('绘制线程无需把所有序号展开成鱼名'); } });
+  renderer.worldChanged(world, patch, 'worker', 100);
+  const first = renderer.fishPose(world, 'f', 100);
+  assert((first.x - 9) * renderer.cell * renderer.dpr >= .5, '提交后的第一帧应已离开旧坐标');
+  const pose = id => { const { x, y } = renderer.fishPose(world, id, 225); return [x, y]; };
+  assert.deepEqual(pose('f'), [9.5, 9]);
+  assert.deepEqual(pose('g'), [13.5, 14]);
+  world.data.fishes.f = { id: 'f', x: 11, y: 10, facing: 1 };
+  renderer.worldChanged(world, { tables: { fishes: { set: [['f', world.data.fishes.f]], remove: [] } }, values: {} });
+  assert.deepEqual(pose('f'), [11, 10]);
+  assert.deepEqual(pose('g'), [13.5, 14]);
 });
 
 test('画面只按鱼体查询一次健康状态，病鱼仍只画一个图标', async () => {

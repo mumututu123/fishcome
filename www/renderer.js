@@ -11,6 +11,7 @@ import { predatorCells, illnessOf, POPULATION } from './population.js';
 import { ViewportCells } from './viewport.js';
 import { FishSprites, finishSprite, fishRuns, spriteCanvas } from './fish-sprites.js';
 import { SimulationRows } from './simulation-rows.js';
+import { rowId } from './simulation-delta.js';
 const FONT = "'Microsoft YaHei',Consolas,monospace";
 const snapshotSize = Math.min(6, 6000 / CONFIG.width);
 
@@ -31,6 +32,40 @@ function swimPose(out, fish, direction, progress) {
   out.y = fish.y - dy * (1 - Math.max(0, along - Math.abs(dx)));
   out.facing = fish.facing;
   return out;
+}
+
+class PackedSwimDirections {
+  constructor(directions, rows) {
+    this.directions = directions;
+    this.rows = rows;
+  }
+  index() {
+    if (!this.directions) return;
+    const { rows } = this;
+    this.codes = new Uint8Array(rows.knownFish.length);
+    this.directions.forEach((refs, direction) => {
+      for (const ref of refs) {
+        const id = typeof ref === 'number' ? undefined : rowId(ref, rows.knownFish);
+        const ordinal = id === undefined ? ref : rows.ordinal(id);
+        if (ordinal < 0) (this.extra ??= new Map()).set(id, direction);
+        else this.codes[ordinal] = direction + 1;
+      }
+    });
+    this.directions = undefined;
+  }
+  get(id, slot) {
+    this.index();
+    const ordinal = this.rows.ordinal(id, slot);
+    if (ordinal < 0) return this.extra?.get(id);
+    const code = this.codes[ordinal];
+    if (code) return code - 1;
+  }
+  delete(id) {
+    this.index();
+    const ordinal = this.rows.ordinal(id);
+    if (ordinal < 0) this.extra?.delete(id);
+    else this.codes[ordinal] = 0;
+  }
 }
 
 export function observationCamera(fish, body, camera, rect, width, height, size) {
@@ -131,7 +166,11 @@ export class Renderer {
       if (!patch.workerChanges) this.fishRuns = this.characters = undefined;
     }
     if (patch.tables?.chars || patch.tables?.scenes || patch.tables?.rocks || patch.values?.population) this.legendSceneryTick = undefined;
-    if (Object.hasOwn(patch.values || {}, 'tick')) this.presentSwims(world, patch.swims, startedAt);
+    if (Object.hasOwn(patch.values || {}, 'tick')) {
+      const raw = patch.workerChanges?.swims;
+      const rows = raw?.length && SimulationRows.current(world.data.fishes);
+      this.presentSwims(world, rows ? new PackedSwimDirections(raw, rows) : patch.swims, startedAt);
+    }
     else if (this.swims && patch.tables?.fishes) {
       const paths = this.swimIndex();
       const { frame, remove } = patch.tables.fishes;
@@ -160,7 +199,7 @@ export class Renderer {
   }
   presentSwims(world, directions, startedAt = performance.now()) {
     if (world !== this.cachedWorld) return;
-    this.swims = directions?.length ? directions : null;
+    this.swims = Array.isArray(directions) && !directions.length ? null : directions ?? null;
     this.swimStart = startedAt;
     this.frameFish?.clear();
   }
@@ -189,7 +228,12 @@ export class Renderer {
     return swimPose(pose, fish, direction, progress);
   }
   swimProgress(now) {
-    return this.frameRate === null ? 1 : Math.max(0, (now - this.swimStart) / CONFIG.step);
+    if (this.frameRate === null) return 1;
+    // The first drawn frame already samples the new swim, even when the
+    // browser can paint immediately. Later frames keep the settlement phase.
+    const cellPixels = this.cell * this.scale * (this.dpr ?? 1);
+    const halfPixel = cellPixels > 0 ? .5 / cellPixels : 0;
+    return Math.max(halfPixel, (now - this.swimStart) / CONFIG.step);
   }
   cellIndex(world) {
     if (this.cachedWorld !== world) {
@@ -255,7 +299,7 @@ export class Renderer {
       const slot = rows?.at(run.id), frame = slot?.frame;
       const fish = frame ? frame.readPose(slot.index, coordinatesOnly) : slot ? slot.value : fishes[run.id];
       if (!fish) return;
-      const direction = paths?.get(run.id);
+      const direction = paths?.get(run.id, slot);
       const pose = direction === undefined ? fish : swimPose(coordinatesOnly, fish, direction, progress);
       let canBatch = batchFish && !observed && run.cells.length > 1, stamp;
       for (let index = 0; index < run.cells.length; index++) {

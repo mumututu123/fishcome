@@ -454,6 +454,24 @@ test('连续八步的在途投喂按提交顺序入海，每步只计算一次',
     for (const id of ids.slice(0, -1)) assert.deepEqual(world.data.chars[id], worker.world.data.chars[id]);
   } finally { client.close(); }
 });
+test('新一步的游动从发起结算时计时，后台结束后接上已过去的时间', async t => {
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const world = new World(start, root, { populate: false });
+  const client = new SimulationClient(() => localWorker(message => {
+    if (message.kind === 'step') now += 10;
+  }));
+  let startedAt;
+  const stop = subscribeSimulationChanges((target, patch) => {
+    if (target === world && patch?.values.tick === start + CONFIG.step) startedAt = patch.motionStartedAt;
+  });
+  try {
+    await client.advance(world, start + CONFIG.step);
+    assert.equal(startedAt, performance.timeOrigin + 100);
+    assert.equal(now, 110);
+  } finally { stop(); client.close(); }
+});
+
 function localWorker(beforeReceive = () => {}, simulation = new WorkerSimulation()) {
   let closed = false;
   return {
