@@ -140,7 +140,7 @@ function trackWorld() {
       membership?.mark(parent.id);
       if (target === raw(source.chars[parent.id])) invalidateCharacterViews(target.kind, value, true);
       ecology = undefined;
-    } else if (target.kind === 'fish' && (key === 'entity' || key === 'x' || key === 'y' || key === 'id')) {
+    } else if (target.kind === 'fish' && (key === 'entity' || key === 'x' || key === 'y' || key === 'id' || key === 'ch')) {
       membership?.mark(parent.id);
       ecology = undefined;
     } else if (key === 'path' && (mealPath(target.path) || mealPath(value)) || key === 'wild' && mealPath(target.path)) {

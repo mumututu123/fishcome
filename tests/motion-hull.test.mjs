@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { World, CONFIG, key } from '../www/engine.js';
+import { World, CONFIG, EYES, key } from '../www/engine.js';
 import { indexSchoolBodies, lifeContext } from '../www/life.js';
 import { motionOrder, writeBreedingRecord } from '../www/breeding.js';
 import { BodyLayout, compileHull, fitsHullAt, sweepsHullAt } from '../www/motion-hull.js';
@@ -190,6 +190,31 @@ test('稳定的批次直接写入紧凑避让方向，剩余鱼仍逐条选方�
   step([[food.id, food]]);
   const bulk = packed.runs.list.reduce((sum, run) => sum + run.lastRank - run.rank, 0);
   assert(aim.mock.callCount() > 0 && aim.mock.callCount() < bulk, '食物附近逐条选方向，远处复用避让方向');
+});
+
+test('已入册鱼身可直接用眼睛追食，原地改字后只重查改过的鱼', t => {
+  const at = Date.UTC(2025, 5, 15, 12, 17);
+  const reference = makeFishWorld(World, 12, 1000, { now: at });
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: reference.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const hasEye = t.mock.method(EYES, 'has', EYES.has);
+  const food = { id: 'food', x: 5, y: 9, kind: 'food', entity: '', ch: '*', color: '#fff', born: at, fall: 0, moveAt: at, path: [] };
+
+  function step(foods, budget) {
+    const base = reference.data.tick;
+    for (const [id, cell] of foods) reference.data.chars[id] = structuredClone(cell);
+    hasEye.mock.resetCalls();
+    worker.receive({ kind: 'step', base, names: [], foods });
+    assert.equal(hasEye.mock.callCount(), budget);
+    reference.step(base + CONFIG.step);
+    assert.deepEqual(JSON.parse(JSON.stringify(worker.world.data)), JSON.parse(JSON.stringify(reference.data)));
+  }
+  step([[food.id, food]], 0);
+  const id = Object.keys(reference.data.fishes)[0] + ':0';
+  reference.data.chars[id].ch = worker.world.data.chars[id].ch = '尾';
+  step([], 2);
+  step([], 0);
 });
 
 test('可转移的泳姿、独立观察与后续鱼位修正使用各自正确的鱼行', () => {

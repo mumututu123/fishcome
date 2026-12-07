@@ -1,9 +1,11 @@
 import { WORLD_WIDTH, MAX_FLOOR, terrainOf, wrapX, worldKey } from './geography.js';
 import { markObstacles } from './motion-hull.js';
+import { EYES } from './engine.js';
 
 const occupancyRows = MAX_FLOOR + 1;
 // deltaX subtracts the query position and then adds half a turn before wrapping.
 const maxExactDelta = Number.MAX_SAFE_INTEGER - 2 * WORLD_WIDTH - WORLD_WIDTH / 2;
+const eyesOf = cells => cells.filter(cell => EYES.has(cell.ch));
 
 export function foreignOwner(owners, id, pair) {
   if (owners) for (const owner of owners) {
@@ -34,7 +36,7 @@ export class MovementGrid {
         this.swimmerBodies.delete(entry[1]);
         const hull = this.layout.hull(cells);
         entry[1] = cells;
-        Object.assign(entry[3], { hull, speedX: hull && speed * hull.bounds.width / cells.length,
+        Object.assign(entry[3], { hull, eyes: eyesOf(cells), speedX: hull && speed * hull.bounds.width / cells.length,
           speedY: hull && speed * hull.bounds.height / cells.length });
         this.swimmerBodies.set(cells, entry);
       }
@@ -51,7 +53,7 @@ export class MovementGrid {
           return cached;
         }
         const hull = this.layout.hull(cells);
-        const entry = [id, cells, null, { fish, rank, ordinal: world.swimOrdinal?.(id), hull, slot: this.slots.get(id),
+        const entry = [id, cells, null, { fish, rank, ordinal: world.swimOrdinal?.(id), hull, eyes: eyesOf(cells), slot: this.slots.get(id),
           speedX: hull && speed * hull.bounds.width / cells.length, speedY: hull && speed * hull.bounds.height / cells.length,
           intended: undefined, avoidanceSeed: undefined }];
         entries.set(cells, entry);

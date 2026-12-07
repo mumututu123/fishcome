@@ -1,4 +1,4 @@
-import { CONFIG, EYES, key, hash, bounds, sightRadius, cellPosition } from './engine.js';
+import { CONFIG, EYES, key, hash, bounds, sightRadius } from './engine.js';
 import { LIFE, idleMotion, wanderDirection } from './life.js';
 import { POPULATION, illnessOf } from './population.js';
 import { motionOrder, commitUnit, nextPoseAt } from './breeding.js';
@@ -104,14 +104,15 @@ export function foodSight(edible) {
     return view;
   };
 }
-function seekMeal(world, id, fish, cells, pair, center, foodsNear, canEat) {
+function seekMeal(world, id, fish, cells, pair, center, foodsNear, canEat, eyes) {
   if (!(pair ? pair.members.some(member => canEat(member.id)) : canEat(id))) return;
   const midX = fish.x + fish.facing * (center.minX + center.maxX) / 2, midY = fish.y + (center.minY + center.maxY) / 2;
   let best, distance, needsRemedy;
-  for (const eye of cells) if (EYES.has(eye.ch)) {
-    const p = cellPosition(fish, eye), radius = sightRadius(p.y);
-    for (const food of foodsNear(p.x, p.y, radius)) {
-      if (food === best || Math.max(Math.abs(deltaX(food.x, p.x)), Math.abs(food.y - p.y)) > radius) continue;
+  for (const eye of eyes ?? cells) {
+    if (!eyes && !EYES.has(eye.ch)) continue;
+    const x = fish.x + fish.facing * eye.x, y = fish.y + eye.y, radius = sightRadius(y);
+    for (const food of foodsNear(x, y, radius)) {
+      if (food === best || Math.max(Math.abs(deltaX(food.x, x)), Math.abs(food.y - y)) > radius) continue;
       const nextDistance = Math.abs(deltaX(food.x, midX)) + Math.abs(food.y - midY);
       if (best) {
         needsRemedy ??= pair ? pair.members.some(member => illnessOf(world.data, member.id)) : !!illnessOf(world.data, id);
@@ -262,7 +263,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     const intended = freeIntents && swimmer.intended;
     const planned = intended && now - fish.lastFed >= CONFIG.hunger ? intended : undefined;
     const center = swimmer.hull.bounds;
-    const meal = sight && seekMeal(world, id, fish, cells, null, center, sight, canEat);
+    const meal = sight && seekMeal(world, id, fish, cells, null, center, sight, canEat, swimmer.eyes);
     const intent = meal || planned;
     let heading;
     if (intent) heading = swimHeading(intent);
@@ -350,7 +351,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     let trail = 4;
     if (!waiting) {
       const center = hull?.bounds || bounds(cells);
-      const direction = sight && seekMeal(world, id, f, cells, pair, center, sight, canEat) ||
+      const direction = sight && seekMeal(world, id, f, cells, pair, center, sight, canEat, swimmer?.eyes) ||
         planned || swimWhenIdle(world, id, f, center, now, ambient, midpoint, idleDirection);
       const avoid = swimmer ? avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3] : hash('avoid:' + id + ':' + phase) & 3;
       if (pair) for (const member of pair.members) grid.update(member, groups.get(member.id) || [], true);
