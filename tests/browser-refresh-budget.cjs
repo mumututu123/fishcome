@@ -85,11 +85,12 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
       performance.clearMarks(prefix + '.end');
     }
     const poses = [];
-    let intermediateFishCells = 0;
+    let intermediateFishCells = 0, stepMotionVisible;
     const cells = renderer.paintedFish || [];
     const coordinates = renderer.paintedCoordinates, visible = coordinates ? cells.length : cells.length / 3;
     const step = Math.max(1, Math.floor(visible / 96));
     const fishes = args[0].data.fishes, slots = checkFishPositions && simulationRows?.current(fishes);
+    const paths = checkFishPositions && renderer.frameRate > 0 && renderer.swimIndex?.();
     if (trace) for (let i = 0; i < visible; i += step) {
       const x = coordinates ? coordinates[i * 2] : cells[i * 3];
       const y = coordinates ? coordinates[i * 2 + 1] : cells[i * 3 + 1], size = renderer.paintedSize;
@@ -99,6 +100,16 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
         const fish = slot?.frame ? slot.frame.readPose(slot.index, authority) : slot?.value ?? fishes[id];
         const end = renderer.screen(fish.x + fish.facing * cell.x, fish.y + cell.y);
         if (Math.abs(x - end.x) > .01 || Math.abs(y - end.y) > .01) intermediateFishCells++;
+        const direction = !stepMotionVisible ? paths?.get?.(id) : undefined;
+        if (direction !== undefined) {
+          const dx = direction % 3 - 1, dy = Math.floor(direction / 3) - 1;
+          const across = dx * (x - end.x) + Math.abs(dx) * size;
+          const down = dy * (y - end.y) + Math.abs(dy) * size;
+          const between = distance => distance >= -.01 && distance <= size + .01;
+          stepMotionVisible = (dx ? between(across) : Math.abs(x - end.x) <= .01) &&
+            (dy ? between(down) : Math.abs(y - end.y) <= .01) && (!dx || across >= size - .01 || down <= .01) &&
+            (across >= .1 || down >= .1);
+        }
       }
       const glyph = (coordinates ? cells[i] : cells[i * 3 + 2]).id;
       let ordinal = glyphIds.get(glyph);
@@ -109,7 +120,7 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
     }
     frames.push({ sequence, at: performance.timeOrigin + start, draw: drawMs, ...(owner && { owner }),
       ...(trace && { beforeMark: performance.timeOrigin + beforeMark, afterMark: performance.timeOrigin + afterMark }),
-      tick: args[0].data.tick, visible, poses, ...(readFishWitness && { poseWitness: readFishWitness() }), ...(checkFishPositions && { intermediateFishCells }) });
+      tick: args[0].data.tick, visible, poses, ...(readFishWitness && { poseWitness: readFishWitness() }), ...(checkFishPositions && { intermediateFishCells, stepMotionVisible }) });
   };
 }
 
@@ -380,7 +391,7 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
   const firstVisible = new Map();
   const witnesses = page.poseWitnesses && new Map(page.poseWitnesses);
   for (const frame of presentations.rows) {
-    if (!frame.poses?.length || firstVisible.has(frame.tick)) continue;
+    if (!frame.poses?.length || frame.stepMotionVisible === false || firstVisible.has(frame.tick)) continue;
     if (witnesses && (!witnesses.has(frame.tick) || witnesses.get(frame.tick) !== frame.poseWitness)) continue;
     firstVisible.set(frame.tick, frame);
   }

@@ -52,14 +52,18 @@ test('默认海景逐步只有一帧，重复绘制和少一步分别计数', ()
 
 test('画布读数对照同一结算步的鱼元位置，可以识别尚在两步之间的游动', () => {
   const world = { data: { tick: 500, fishes: { f: { x: 15, y: 4, facing: -1 } } } };
-  const renderer = { draw() {}, width: 100, height: 100, paintedSize: 1, paintedFishOwners: ['f'],
-    paintedFish: [{ id: 'c', x: 1, y: 3 }], paintedCoordinates: [14, 7], screen(x, y) { return { x, y }; } };
+  const paths = new Map([['f', 8]]);
+  const renderer = { draw() {}, width: 100, height: 100, frameRate: 30, swimIndex: () => paths,
+    paintedSize: 1, paintedFishOwners: ['f'], paintedFish: [{ id: 'c', x: 1, y: 3 }],
+    paintedCoordinates: [13, 6], screen(x, y) { return { x, y }; } };
   const frames = [];
   budget.recordDraw(renderer, frames, 'A', true, false, true);
-  renderer.draw(world);
-  renderer.paintedCoordinates[0] += 0.5;
-  renderer.draw(world);
-  assert.deepEqual(frames.map(row => row.intermediateFishCells), [0, 1]);
+  for (const [x, y] of [[13, 6], [13.5, 6.5], [13.5, 6], [14, 7]]) {
+    renderer.paintedCoordinates = [x, y];
+    renderer.draw(world);
+  }
+  assert.deepEqual(frames.map(row => row.intermediateFishCells), [1, 1, 1, 0]);
+  assert.deepEqual(frames.map(row => row.stepMotionVisible), [false, false, true, true]);
 });
 
 test('采样用真实提交的位置列核对鱼元，无需在画布提交前展开整条鱼记录', () => {
@@ -299,6 +303,17 @@ test('新步号带着旧鱼位的实际呈现不能提前结束计时', () => {
   delete requests[0].display;
   frameSummary(page, { drawn: [], rows: [old], moving: [] }, 0, 100, [], requests);
   assert.equal(requests[0].display, undefined);
+});
+
+test('确认了新鱼位但画面仍在旧坐标时，等到实际游动才停止计时', () => {
+  const request = { tick: 500, committed: true, traceAt: 10000 };
+  const old = { tick: 500, traceTs: 18000, drawStartTs: 16000, drawEndTs: 17000,
+    poses: ['鱼', 4, 6], poseWitness: '新位置', stepMotionVisible: false };
+  const moving = { ...old, traceTs: 33000, drawStartTs: 31000, drawEndTs: 32000,
+    poses: ['鱼', 4.5, 6], stepMotionVisible: true };
+  const page = { node: 'host', leader: 'host', frames: [], steps: [], poseWitnesses: [[500, '新位置']] };
+  frameSummary(page, { drawn: [], rows: [old, moving], moving: [] }, 0, 100, [], [request]);
+  assert.equal(request.display.host.presented, 23);
 });
 
 test('同一步取较迟呈现的一端，任一端缺帧都算缺失', () => {
