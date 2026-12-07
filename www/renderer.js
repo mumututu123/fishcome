@@ -285,7 +285,8 @@ export class Renderer {
     this.paintedLeft = this.camera.x - this.width / (2 * size);
     this.paintedTop = this.camera.y - this.height / (2 * size);
     this.paintedSize = size;
-    const characters = index.query(left - 2, right + 2, top - 2, bottom + 2);
+    // Leave room for a visible fish's swim and for fish that light a nearby memory.
+    const characters = index.query(left - 2, right + 2, top - 2, bottom + 2, !this.scene3d);
     if (this.characters !== characters) {
       this.characters = characters;
       this.echoes = undefined;

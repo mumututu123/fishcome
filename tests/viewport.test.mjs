@@ -305,6 +305,30 @@ test('鱼在同一视野内游近或游远时，远方新增食物的这一步�
   }
 });
 
+test('聊天字所在的分区保持鱼靠近和离开时的回声刷新', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const { CHAT_FLOOR } = await import('../www/chat.js');
+  const world = new World(Date.now(), 'test', { populate: false, ambient: false });
+  const fish = (id, x) => ({ id, x, y: 10, facing: 1 });
+  const a = world.data.fishes.a = fish('a', 103), b = world.data.fishes.b = fish('b', 128);
+  for (const id of ['a', 'b']) world.data.chars[id] = { id, kind: 'fish', entity: id, x: 0, y: 0, ch: '鱼' };
+  world.data.scenes[CHAT_FLOOR] = { x: 100, y: 10 };
+  world.data.chars.memory = { id: 'memory', kind: 'scene', entity: CHAT_FLOOR, x: 0, y: 0, ch: '鱼', chat: 'm' };
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    width: 180, height: 100, scale: 1, cell: 18, camera: { x: 100, y: 10 }, ctx: {},
+    glyph() {}, background() {}, weather() {}
+  });
+  renderer.draw(world, 100);
+  assert.equal(renderer.echoes.has('memory'), false);
+  for (const [x, edge, now] of [[102, 127, 101], [103, 128, 102]]) {
+    a.x = x; b.x = edge;
+    renderer.worldChanged(world, { tables: { fishes: { set: [['a', a], ['b', b]] } } });
+    renderer.draw(world, now);
+    assert.equal(renderer.echoes.has('memory'), x === 102);
+  }
+});
+
 test('仅完全落在查询分区内的鱼体可以省去逐格查找', t => {
   const inside = { id: 'inside', x: 12, y: 10, facing: 1 };
   const outside = { id: 'outside', x: 31, y: 31, facing: 1 };
@@ -319,6 +343,29 @@ test('仅完全落在查询分区内的鱼体可以省去逐格查找', t => {
   index.update({ fishes: { set: [['inside', inside]] } });
   assert.deepEqual(index.query(4, 30, 3, 30), [a, b]);
   assert.equal(checked.mock.callCount(), 2, '鱼体边框相交时仍须检查实际鱼元是否进入视窗');
+});
+
+test('平面海景按实际边界筛鱼，跨接缝的整条鱼和食物仍沿用绘制顺序', () => {
+  const fish = (id, x) => ({ id, x, y: 10, facing: 1 });
+  const part = (id, entity, x) => ({ id, kind: 'fish', entity, x, y: 0 });
+  const a = part('a', 'near', 0), b = part('b', 'far', 0), c = part('c', 'near', 2);
+  const food = { id: 'food', kind: 'food', x: 20, y: 10 };
+  const data = { chars: { a, c, b, food }, fishes: { near: fish('near', 999), far: fish('far', 20) }, scenes: {} };
+  const index = new ViewportCells(data);
+  assert.deepEqual(index.query(994, 1003, 8, 12), [a, c, b, food]);
+  assert.deepEqual(index.query(994, 1003, 8, 12, true), [a, c, food]);
+  assert.deepEqual(index.query(994, 994, 8, 12, true), []);
+  assert.deepEqual(index.query(999, 1000, 8, 12, true), [a, c, food]);
+  assert.deepEqual(index.query(1019, 1020, 8, 12, true), [b, food]);
+  assert.deepEqual(index.query(994, 1003, 8, 12), [a, c, b, food]);
+});
+
+test('平面裁剪保留被别的鱼隔开的绘制段', () => {
+  const fish = (id, x) => ({ id, x, y: 10, facing: 1 });
+  const part = (id, entity, x) => ({ id, kind: 'fish', entity, x, y: 0 });
+  const a = part('a', 'near', 0), b = part('b', 'far', 0), c = part('c', 'near', 2);
+  const index = new ViewportCells({ chars: { a, b, c }, fishes: { near: fish('near', 999), far: fish('far', 20) }, scenes: {} });
+  assert.deepEqual(fishRuns(index.query(994, 1003, 8, 12, true)).map(run => run.cells), [[a], [b], [c]]);
 });
 
 test('旧档的文本朝向仍按实际鱼元判断是否进入视窗', () => {

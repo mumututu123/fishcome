@@ -1,3 +1,4 @@
+import { CHAT_FLOOR } from './chat.js';
 import { WORLD_WIDTH, wrapX } from './geography.js';
 import { SimulationRows } from './simulation-rows.js';
 
@@ -59,10 +60,20 @@ function fishSectorCoverage(bounds, x, y, facing, x1, x2, y1, y2, wraps, all) {
     if (containedRows && (left >= x1 && right < WORLD_WIDTH || left >= 0 && right < x2)) return inside;
     return left < x2 || right >= x1 ? partial : outside;
   }
-  if (containedRows && left >= x1 && right < x2) return inside;
-  return (left < x2 && right >= x1) ||
-    (left + WORLD_WIDTH < x2 && right + WORLD_WIDTH >= x1) ||
+  if (left < x2 && right >= x1) return containedRows && left >= x1 && right < x2 ? inside : partial;
+  if (left >= 0 && right < WORLD_WIDTH) return outside;
+  return (left + WORLD_WIDTH < x2 && right + WORLD_WIDTH >= x1) ||
     (left - WORLD_WIDTH < x2 && right - WORLD_WIDTH >= x1) ? partial : outside;
+}
+
+function mayJoinFishRuns(entries) {
+  let previous;
+  for (const entry of entries) {
+    if (entry.kind !== 'fish') continue;
+    if (previous && previous.entity === entry.entity && previous.order + 1 !== entry.order) return true;
+    previous = entry;
+  }
+  return false;
 }
 
 // Fish groups read their committed poses when queried. Other cells retain
@@ -252,12 +263,14 @@ export class ViewportCells {
     for (const group of this.owners.scene.values()) for (const entry of group) yield entry.cell;
   }
 
-  query(left, right, top, bottom) {
+  query(left, right, top, bottom, clipFish = false) {
     const first = Math.floor(wrapX(left) / side), last = Math.floor(wrapX(right) / side);
     const upper = Math.floor(top / side), lower = Math.floor(bottom / side);
     const all = right - left >= WORLD_WIDTH;
     const wraps = Math.floor(left / WORLD_WIDTH) !== Math.floor(right / WORLD_WIDTH);
-    const key = [first, last, upper, lower, all, wraps].join(',');
+    const clipLeft = Math.floor(left), clipRight = Math.floor(right) + 1;
+    const clipTop = Math.floor(top), clipBottom = Math.floor(bottom) + 1;
+    const key = (clipFish ? [clipLeft, clipRight, clipTop, clipBottom] : [first, last, upper, lower, all, wraps]).join(',');
     if (key === this.queryKey && !this.fishQueryDirty) return this.result;
     const previous = key === this.queryKey && this.result;
     // Fish belong to owner groups. Other entries occupy one sector each.
@@ -269,14 +282,21 @@ export class ViewportCells {
       for (let row = upper; row <= lower; row++) for (let col = a; col <= b; col++) {
         const id = row * columns + col;
         sectors.add(id);
-        for (const entry of this.sectors.get(id) || []) entries[count++] = entry;
+        for (const entry of this.sectors.get(id) || []) {
+          entries[count++] = entry;
+          if (clipFish && entry.entity === CHAT_FLOOR && entry.cell.chat) clipFish = false;
+        }
       }
     };
     // A nearly full turn can reach the same sector from both sides.
     if (all || (wraps && first <= last)) visit(0, columns - 1);
     else if (wraps) { visit(first, columns - 1); visit(0, last); }
     else visit(first, last);
-    const x1 = first * side, x2 = Math.min(WORLD_WIDTH, (last + 1) * side), y1 = upper * side, y2 = (lower + 1) * side;
+    const x1 = clipFish ? wrapX(clipLeft) : first * side;
+    const x2 = clipFish ? wrapX(clipRight) || WORLD_WIDTH : Math.min(WORLD_WIDTH, (last + 1) * side);
+    const y1 = clipFish ? clipTop : upper * side, y2 = clipFish ? clipBottom : (lower + 1) * side;
+    const fishAll = clipFish ? clipRight - clipLeft >= WORLD_WIDTH : all;
+    const fishWrap = clipFish ? Math.floor(clipLeft / WORLD_WIDTH) !== Math.floor((clipRight - 1) / WORLD_WIDTH) : wraps;
     const { fishes } = this.data, rows = SimulationRows.current(fishes), coordinates = {};
     if (!this.fishGroups || this.fishRows !== rows) {
       this.fishGroups = [...this.owners.fish.values()];
@@ -291,7 +311,7 @@ export class ViewportCells {
       if (pose?.x === undefined) continue;
       const { x, y, facing } = pose;
       const bounds = group.bounds ??= bodyBounds(group);
-      const coverage = fishSectorCoverage(bounds, x, y, facing, x1, x2, y1, y2, wraps, all);
+      const coverage = fishSectorCoverage(bounds, x, y, facing, x1, x2, y1, y2, fishWrap, fishAll);
       if (coverage === outside) continue;
       if (coverage === partial) {
         let visible = false;
@@ -305,9 +325,15 @@ export class ViewportCells {
     this.queryKey = key;
     entries.length = count;
     const sameLength = previous?.length === count, matches = (entry, i) => entry.cell === previous[i];
-    if (sameLength && entries.every(matches)) return previous;
-    entries.sort((a, b) => a.order - b.order);
-    if (!sameLength || !entries.every(matches)) this.result = entries.map(entry => entry.cell);
+    const sameOrder = sameLength && entries.every(matches);
+    if (!sameOrder) entries.sort((a, b) => a.order - b.order);
+    // A clipped body can stand between two parts of another fish in paint order.
+    if (clipFish && mayJoinFishRuns(entries)) {
+      const unclipped = this.query(left, right, top, bottom);
+      this.queryKey = key;
+      return unclipped;
+    }
+    if (!sameOrder && (!sameLength || !entries.every(matches))) this.result = entries.map(entry => entry.cell);
     return this.result;
   }
 }
