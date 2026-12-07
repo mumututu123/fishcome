@@ -549,12 +549,16 @@ test('连续两次已核合流只更新热线程里变过的鱼元，保留旧�
     const unchanged = { ...op, id: crypto.randomUUID(), t: start };
     assert.ok(replica.apply(unchanged).ok);
     assert.ok(authority.apply(unchanged).ok);
+    const unchangedRow = replica.data.chars[unchanged.id], changedRow = replica.data.chars[op.id];
     hello.chars[unchanged.id] = authority.data.chars[unchanged.id];
     hello.ops[unchanged.id] = authority.data.ops[unchanged.id];
     // A locally winning claim can still take the earlier grace time from its
     // peer. An equal new foreground operation remains in the client's input queue.
     const joined = replica.merge(hello, {}, undefined, 'join');
     assert.deepEqual([...joined.chars], [op.id]);
+    assert.equal(replica.data.chars[unchanged.id], unchangedRow, '已确认相同的本地鱼元不复制');
+    assert.notEqual(replica.data.chars[op.id], changedRow, '补齐保护时刻须生成独立记录');
+    assert.equal(changedRow.ecoGraceAt, start + 1000);
     await client.followVerifiedReplica(replica, start, revisionAtHello, joined, () => true);
     assert.equal(workers.length, 1);
     assert.equal(JSON.stringify(workers[0].world.data.chars), JSON.stringify(replica.data.chars));

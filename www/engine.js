@@ -855,7 +855,9 @@ export class World {
     if (cellIndex && (cellIndex.table !== this.data.chars || cellIndex.tick !== this.data.tick || cellIndex.mealRevision !== this.archives?.mealRevision ||
         Object.values(other.breeding || {}).some(record => record.status === 'born') ||
         Object.values(archived.breeding || {}).some(record => record.status === 'born'))) cellIndex = undefined;
-    for (const [id, c] of Object.entries(other.chars)) {
+    for (const id in other.chars) {
+      if (!Object.hasOwn(other.chars, id)) continue;
+      const c = other.chars[id];
       const live = this.data.chars[id], cold = archived.chars?.[id], previous = live || cold;
       const old = previous && reconcilePath(previous), next = reconcilePath(c);
       const chosen = old ? chooseClaim(old, next) : next;
@@ -864,12 +866,18 @@ export class World {
       // A newly visible older row or a new array-index key may change iteration order.
       if (changedChars && (live?.kind === 'burn' && chosen.kind !== 'burn' ||
         !live && String(Number(id) >>> 0) === id && Number(id) < 0xffffffff)) changedChars = undefined;
-      this.data.chars[id] = clone(chosen);
-      const grace = [old?.ecoGraceAt, c.ecoGraceAt].filter(Number.isFinite);
-      if (grace.length) this.data.chars[id].ecoGraceAt = Math.min(...grace);
-      // A complete hello includes rows already won by our validated replica.
-      // The new row is detached as usual, while the worker can retain its copy.
-      if (!joining || chosen !== live || live.ecoGraceAt !== this.data.chars[id].ecoGraceAt) changedChars?.add(id);
+      const localGrace = old?.ecoGraceAt, remoteGrace = c.ecoGraceAt;
+      const grace = Number.isFinite(localGrace) && Number.isFinite(remoteGrace)
+        ? Math.min(localGrace, remoteGrace) : Number.isFinite(localGrace) ? localGrace : remoteGrace;
+      const hasGrace = Number.isFinite(grace);
+      const changed = chosen !== live || hasGrace && !Object.is(chosen.ecoGraceAt, grace);
+      // A complete hello can include tens of thousands of locally owned rows.
+      // Detach only a new winner or a record that needs the earlier grace time.
+      if (changed) {
+        const record = this.data.chars[id] = clone(chosen);
+        if (hasGrace) record.ecoGraceAt = grace;
+      }
+      if (!joining || changed) changedChars?.add(id);
     }
     if (competingBirths.size) for (const [id, c] of Object.entries(this.data.chars)) if (!Object.hasOwn(other.chars, id)) {
       const next = reconcilePath(c);
