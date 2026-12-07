@@ -24,6 +24,20 @@ test('相同鱼形可共用图像，穿插在其他鱼之后的字符保留叠�
   assert.deepEqual(paints, [['鱼', 6, 6], ['口', 24, 6], ['鱼', 24, 6], ['口', 6, 6]]);
 });
 
+test('浏览器的近似一倍像素比仍以一倍绘制，真实的非整数缩放保持原样', async () => {
+  const { Renderer } = await import('../www/renderer.js');
+  const transforms = [], canvas = { getContext: () => ({ setTransform: (...args) => transforms.push(args) }) };
+  const dimensions = { width: 1280, height: 800, dpr: 1.0000000298023224 };
+  const renderer = new Renderer(canvas, dimensions);
+  assert.equal(renderer.dpr, 1);
+  assert.deepEqual([canvas.width, canvas.height], [1280, 800]);
+  assert.deepEqual(transforms[0], [1, 0, 0, 1, 0, 0]);
+  renderer.resize({ ...dimensions, dpr: 1.25 });
+  assert.equal(renderer.dpr, 1.25);
+  assert.deepEqual([canvas.width, canvas.height], [1600, 1000]);
+  assert.deepEqual(transforms[1], [1.25, 0, 0, 1.25, 0, 0]);
+});
+
 test('鱼身保持原叠放顺序，只有改变的连续鱼元需要重组', () => {
   const cell = (id, entity) => ({ id, entity, kind: 'fish' });
   const a = cell('a', '甲'), b = cell('b', '甲'), c = cell('c', '乙'), d = cell('d', '乙'), e = cell('e', '甲');

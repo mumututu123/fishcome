@@ -54,7 +54,15 @@ export class Renderer {
     this.resize(dimensions);
     if (!dimensions) window.addEventListener('resize', () => this.resize());
   }
-  resize(dimensions = { width: innerWidth, height: innerHeight, dpr: Math.min(2, devicePixelRatio || 1) }) { this.width = dimensions.width; this.height = dimensions.height; this.dpr = dimensions.dpr; this.canvas.width = this.width * this.dpr; this.canvas.height = this.height * this.dpr; this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); }
+  resize({ width, height, dpr } = { width: innerWidth, height: innerHeight, dpr: Math.min(2, devicePixelRatio || 1) }) {
+    this.width = width;
+    this.height = height;
+    // Chromium can report a nominal 1x scale with a subpixel rounding error.
+    this.dpr = Math.fround(dpr) === 1 ? 1 : dpr;
+    this.canvas.width = width * this.dpr;
+    this.canvas.height = height * this.dpr;
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+  }
   point(x, y) { const s = this.cell * this.scale; return { x: wrapX(Math.floor(this.camera.x + (x - this.width / 2) / s)), y: Math.floor(this.camera.y + (y - this.height / 2) / s) }; }
   screen(x, y) { const s = this.cell * this.scale; return { x: (nearX(x, this.camera.x) - this.camera.x) * s + this.width / 2, y: (y - this.camera.y) * s + this.height / 2 }; }
   seaweedScreen(cell) { const progress = Math.max(0, Math.min(1, (Date.now() - (cell.swayAt || 0)) / CONFIG.step)), x = Number.isFinite(cell.swayFromX) ? cell.swayFromX + deltaX(cell.x, cell.swayFromX) * progress : cell.x; return this.screen(x, cell.y); }
