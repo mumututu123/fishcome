@@ -425,8 +425,15 @@ export class SimulationClient {
     return this.startTask(world, async () => {
       const result = await this.compute(world, { kind: 'step', base: prepared.base, agreed: true }, valid);
       if (!result) return null;
-      this.tick = world.data.tick;
-      const tick = this.tick, changesDigest = await this.request({ kind: 'step-proof', tick });
+      const tick = this.tick = world.data.tick;
+      if (result.display?.permitted && !globalThis.document?.hidden) {
+        // Give the canvas and compositor the first-frame budget before the
+        // worker starts hashing the committed rows for the next agreement.
+        await new Promise(resolve => setTimeout(resolve, 20));
+        if (this.worker !== prepared.worker || world.data.tick !== tick ||
+            worldRevision(world) !== prepared.revision || !stillValid()) return null;
+      }
+      const changesDigest = await this.request({ kind: 'step-proof', tick });
       return changesDigest && stillValid() ? { tick, changesDigest } : null;
     });
   }

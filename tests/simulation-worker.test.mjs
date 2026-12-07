@@ -194,13 +194,18 @@ function localWorker(beforeReceive = () => {}, simulation = new WorkerSimulation
   let closed = false;
   return {
     terminate() { closed = true; },
-    postMessage(value) {
-      const message = structuredClone(value);
+    postMessage(value, transfer) {
+      const message = structuredClone(value, { transfer });
       setImmediate(async () => {
         try {
           await beforeReceive(message);
           if (!closed) {
             const result = await simulation.receive(message);
+            if (result?.patch && message.renderPort) {
+              message.renderPort.postMessage(result.patch);
+              message.renderPort.close();
+              result.renderCut = true;
+            }
             this.onmessage({ data: { result: structuredClone(result, { transfer: simulationBuffers(result?.patch) }) } });
           }
         }
@@ -464,6 +469,48 @@ test('确认输入只装载基准，到点双方各提交一个相同的生态�
     assert.equal(await advance(0, next + CONFIG.step, stale), null);
     assert.equal(worlds[0].data.tick, next);
   } finally { for (const client of clients) client.close(); }
+});
+
+test('已授权的海景先画鱼位再计算校验，中途切换世界不校验旧结果', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const world = new World(start, root, { populate: false, ambient: false });
+  const events = [];
+  const client = new SimulationClient(() => localWorker(message => {
+    if (message.kind === 'step-proof') events.push('proof');
+  }));
+  const ports = [];
+  client.displayStep = () => {
+    const { port1, port2 } = new MessageChannel();
+    ports.push(port1);
+    return { port: port2, done() {} };
+  };
+  const unsubscribe = subscribeSimulationChanges((target, patch) => {
+    if (target !== world || !patch?.display) return;
+    patch.display.permitted = true;
+    events.push('permit');
+  });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    const ready = await client.prepareAgreed(world, () => true);
+    const first = client.advanceAgreed(world, start + CONFIG.step, () => true, ready);
+    await flush();
+    await flush();
+    assert.deepEqual(events, ['permit']);
+    assert.equal(world.data.tick, start + CONFIG.step);
+    t.mock.timers.tick(20);
+    assert.match((await first).changesDigest, /^[0-9a-f]{64}$/);
+    assert.deepEqual(events, ['permit', 'proof']);
+
+    const next = await client.prepareAgreed(world, () => true);
+    const second = client.advanceAgreed(world, start + 2 * CONFIG.step, () => true, next);
+    await flush();
+    await flush();
+    assert.deepEqual(events, ['permit', 'proof', 'permit']);
+    client.close();
+    t.mock.timers.tick(20);
+    assert.equal(await second, null);
+    assert.equal(events.filter(event => event === 'proof').length, 1);
+  } finally { for (const port of ports) port.close(); unsubscribe(); client.close(); }
 });
 
 test('按实际鱼逐步确认结果，老线程保留已经离开的鱼的序号也能接入同一海洋', async () => {
