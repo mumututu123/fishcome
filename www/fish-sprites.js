@@ -51,12 +51,14 @@ export class FishSprites {
     const dpr = renderer.dpr ?? 1, pad = 6;
     let phaseX = 0, phaseY = 0;
     if (dpr !== 1) {
-      const px = x * dpr, py = y * dpr;
+      const px = x * dpr * 2, py = y * dpr * 2;
+      const halfX = Math.round(px), halfY = Math.round(py);
       // Match the glyphs' sampling on the destination before blending them.
-      // Only whole and half device pixels can share a stamp across frames.
-      if (!Number.isInteger(px * 2) || !Number.isInteger(py * 2) || !Number.isInteger(pad * dpr)) return;
-      phaseX = px - Math.floor(px);
-      phaseY = py - Math.floor(py);
+      // A half-pixel offset interpolated in world coordinates can round a
+      // few ulps away from that same half pixel in the canvas transform.
+      if (!(Math.abs(px - halfX) < 1e-8 && Math.abs(py - halfY) < 1e-8 && Number.isInteger(pad * dpr))) return;
+      phaseX = (halfX & 1) / 2;
+      phaseY = (halfY & 1) / 2;
     }
     const phase = phaseX + 2 * phaseY;
     const cached = run.sprite;

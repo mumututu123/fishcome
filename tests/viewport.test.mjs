@@ -42,6 +42,7 @@ test('高分屏鱼眼和相邻鱼元在设备像素上合成，再按同一相�
   assert.equal((49 + stamp.left) * 1.5, 64);
   assert.equal((51 + stamp.top) * 1.5, 67);
   assert.equal(sprites.get(renderer, run, 18, 1, 51, 53), stamp);
+  assert.equal(sprites.get(renderer, run, 18, 1, 51 + 1e-12, 53 - 1e-12), stamp);
   assert.equal(sprites.get(renderer, run, 18, 1, -1, -1), stamp);
   assert.equal((-1 + stamp.left) * 1.5, -11);
   assert.notEqual(sprites.get(renderer, run, 18, 1, 50, 52), stamp);
