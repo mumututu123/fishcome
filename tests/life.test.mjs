@@ -333,7 +333,7 @@ test('移开挡住靠前候选的墙后，即使原入选路径全通，也要�
 });
 
 test('已确认的近邻和伙伴表在空闲时准备观察，改过的伙伴表在结算时重读', () => {
-  const w = world(), groups = new Map(), now = Math.ceil(t / 60000) * 60000 + 16500;
+  const w = world(), groups = new Map(), now = Math.ceil(t / 180000) * 180000 + 16500;
   w.data.tick = now - CONFIG.step;
   w.data.life.at = now - 1000;
   for (const [i, id] of ['a', 'b', 'c'].entries()) {
@@ -356,7 +356,7 @@ test('已确认的近邻和伙伴表在空闲时准备观察，改过的伙伴�
   const snapshot = table => ({ table, keys: ['a|b'], retain(row) { reads++; return row; } });
   let spans = snapshot(w.data.life.bonds = previous(44));
   w.activeBondSpans = at => at === now - 1000 && spans;
-  w.writeActiveBonds = (table, keys, at, patch) => { written = { table, keys, at, patch }; };
+  w.writeActiveBonds = (table, keys, at, patch, familiar) => { written = { table, keys, at, patch, familiar }; };
 
   prepareDenseNeighbors(w, now);
   assert.equal(reads, 1, '现有伙伴记录在空闲时已检查过');
@@ -368,6 +368,7 @@ test('已确认的近邻和伙伴表在空闲时准备观察，改过的伙伴�
   assert.deepEqual(written.keys, ['a|b', 'a|c', 'b|c']);
   assert.equal(written.table['a|b'].seconds, 44);
   assert.deepEqual(written.patch.keys, ['a|c', 'b|c']);
+  assert.deepEqual(written.familiar, new Set(['a', 'b']));
   assert(Object.values(w.data.life.stories).some(story => story.kind === 'friend' && story.fish === 'a' && story.other === 'b'));
 
   w.data.life.at = now - 1000;
@@ -378,14 +379,17 @@ test('已确认的近邻和伙伴表在空闲时准备观察，改过的伙伴�
   updateLife(w, now, lifeContext(w, now, scenery, groups, layout));
   assert.equal(reads, 3);
   assert.equal(written.table['a|b'].seconds, 8, '伙伴表在结算前改过时不能采用已过时的观察');
+  assert.equal(written.familiar, undefined);
 
   w.data.life.at = now - 1000;
   w.data.life.stories = {};
   spans = snapshot(w.data.life.bonds = previous(44));
   prepareDenseNeighbors(w, now);
+  written = undefined;
   const wall = new Map([['21,20', { scene: { id: 'wall', x: 21, y: 20 }, cell: cell(0, 0) }]]);
   updateLife(w, now, lifeContext(w, now, wall, groups, layout));
   assert.deepEqual(w.data.life.stories, {}, '新墙挡住相处时不能发布已准备的熟鱼故事');
+  assert.equal(written?.familiar, undefined, '新墙挡住相处时也丢弃预备熟鱼集合');
   assert.equal(w.data.life.bonds['a|b'].seconds, 44);
   assert.equal(w.data.life.bonds['b|c'].at, now);
 });

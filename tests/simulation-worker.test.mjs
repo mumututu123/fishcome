@@ -1484,6 +1484,33 @@ test('连续游动复用同一张熟鱼表，直接编辑和换表后按最新�
   assert(!knownAt(start + CONFIG.step)('d'));
 });
 
+test('提前准备的相处观察交付新熟鱼，直接编辑后重新读取', () => {
+  const at = Math.ceil(start / 180000) * 180000 + 20500;
+  const world = makeFishWorld(World, 3, CONFIG.width, { now: at - 4 * CONFIG.step, spacingX: 4 });
+  const [a, b] = Object.keys(world.data.fishes), key = `${a}|${b}`;
+  const before = world.data.tick;
+  world.data.life.bonds[key] = { a, b, seconds: LIFE.familiar - 2, at: before, lastNear: before, run: 0 };
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, groups = sea.fishGroups(), grid = sea.movementGrid(groups);
+  indexSchoolBodies(sea, grid.layout).denseCrowd = true;
+  lifeContext(sea, before, sea.sceneryMap(), groups, grid.layout).packedAvoidance();
+  for (let base = before; base < at - CONFIG.step; base += CONFIG.step) {
+    worker.receive({ kind: 'step', base, names: [], foods: [] });
+  }
+  const write = sea.writeActiveBonds;
+  let known;
+  sea.writeActiveBonds = (...args) => { known = args[4]; return write(...args); };
+  prepareDenseNeighbors(sea, at);
+  assert.deepEqual(sea.readFamiliarFish(), new Set(), '预备时未提交的熟鱼仍不可见');
+  worker.receive({ kind: 'step', base: at - CONFIG.step, names: [], foods: [] });
+  assert.deepEqual(known, new Set([a, b]));
+  assert.strictEqual(sea.readFamiliarFish(), known, '选游向直接使用本步确认的熟鱼集合');
+  sea.data.life.bonds[key].seconds = 0;
+  assert.deepEqual(sea.readFamiliarFish(), new Set(), '直接编辑伙伴关系后不再使用预备集合');
+});
+
 test('游动同一步的进食、消亡和行程修订只交付一次，并保留其余鱼的位置', () => {
   const world = new World(start, root, { populate: false }), worker = new WorkerSimulation();
   const ids = ['gone', 'fed', 'swam'], day = '2025-06-15', now = start + CONFIG.step;

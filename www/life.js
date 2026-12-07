@@ -10,6 +10,7 @@ import { swimHeading } from './swim-kernel.js';
 
 // Ambient life has no player commands. All randomness is tied to world/fish IDs.
 export const LIFE = Object.freeze({ wanderPeriod: 12000, weatherPeriod: 180000, weatherDuration: 55000, familiar: familiarSeconds, haunt: 45, reunion: 180000, storyLimit: 512, bondLimit, planktonLife: 75000 });
+const followsFamiliar = now => now % 180000 < 45000;
 const TYPES = ['quiet', 'social', 'deep', 'curious'];
 const HABITS = { quiet: '喜欢独自慢慢游', social: '喜欢往热闹的地方凑', deep: '喜欢在海底附近闲逛', curious: '喜欢绕着造景探索' };
 const KINDS = new Set(['arrive', 'meal', 'grass', 'friend', 'reunion', 'haunt', 'birth', 'depart', 'revisit', 'rediscover', 'ambient', 'captured', 'cthulhuDepart', 'atomicSurvivor', 'shipMeal', 'depressed', 'recovered']);
@@ -309,7 +310,13 @@ export function prepareDenseNeighbors(world, tick, initial = false) {
     pairs = [];
     visitNeighborPairs(ordered, neighbors, [], (a, b) => pairs.push(a, b, bondKey(geometry, a, b)));
     const spans = elapsed === 1000 && world.activeBondSpans?.(previousAt);
-    if (spans) bonds = observeOrderedBonds(visit => visitPreparedPairs(pairs, visit), spans.table, tick, previousAt, 1, spans);
+    if (spans) {
+      bonds = observeOrderedBonds(visit => visitPreparedPairs(pairs, visit), spans.table, tick, previousAt, 1, spans);
+      if (followsFamiliar(tick)) {
+        const { active, head } = bonds;
+        bonds.familiar = familiarFishIds(head.filter(key => bondSecondsAt(active[key], tick) >= LIFE.familiar));
+      }
+    }
   }
   if (prepareSchools) {
     const scenery = world.sceneryMap();
@@ -644,7 +651,7 @@ function observeLife(world, now, context, life, elapsed, record) {
   updateEvents(world, now, context, dt > 0, record, eventBondKeys);
   life.at = now;
   if (context.orderedPairs && !inactive.length) {
-    if (world.writeActiveBonds) world.writeActiveBonds(active, head, now, intervals?.patch);
+    if (world.writeActiveBonds) world.writeActiveBonds(active, head, now, intervals?.patch, ordered?.familiar);
     else life.bonds = active;
   } else {
     if (spans) for (const key of head) active[key] = advanceBond(active[key], now);
@@ -698,7 +705,7 @@ export function idleMotion(world, fish, now, context, center, direction) {
   if (crowded) return writeDirection(direction, Math.sign(deltaX(point.x, crowded.x)), Math.sign(point.y - crowded.y));
   const school = body && (context.schoolFor ? context.schoolFor(body) : context.school.get(fish.id)); if (school) return school;
   let neighbors;
-  if (now % 180000 < 45000 && (!context.knowsFish || context.knowsFish(fish.id))) for (const q of neighbors = context.neighbors.get(fish.id) || []) {
+  if (followsFamiliar(now) && (!context.knowsFish || context.knowsFish(fish.id))) for (const q of neighbors = context.neighbors.get(fish.id) || []) {
     const pair = fish.id < q.id ? fish.id + '|' + q.id : q.id + '|' + fish.id;
     if (!(life.bonds[pair]?.seconds >= LIFE.familiar)) continue;
     const motion = hash(`companion:${pair}:${Math.floor(now / 12000)}`);

@@ -605,12 +605,13 @@ function trackWorld() {
     },
     readStories: () => raw(source.life.stories),
     activeBondSpans: at => publishedBonds?.at === at && publishedBonds.table === raw(source.life.bonds) ? publishedBonds : null,
-    writeActiveBonds(table, keys, at, intervals) {
+    writeActiveBonds(table, keys, at, intervals, familiar) {
       const previous = raw(source.life.bonds);
       previousBonds ??= previous;
       raw(source.life).bonds = watch(table, { field: 'life', part: 'bonds' });
       orderedBonds = true;
       bondTimes.set(table, intervals ? at : null);
+      if (familiar) familiarFish = { table, ids: familiar };
       activeBonds = { table, keys, at, intervals };
     },
     ecologyCharacters,
