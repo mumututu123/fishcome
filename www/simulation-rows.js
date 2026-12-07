@@ -83,4 +83,14 @@ export class SimulationRows {
     const slot = ordinal === undefined ? this.byId.get(id) : this.slots[ordinal];
     return slot?.removed || !slot ? this.byId.get(id) : slot;
   }
+
+  aligned(refs) {
+    const slots = this.slots;
+    if (refs.length !== slots.length) return;
+    for (let i = 0; i < refs.length; i++) {
+      const slot = slots[i];
+      if (refs[i] !== i || !slot || slot.removed) return;
+    }
+    return slots;
+  }
 }

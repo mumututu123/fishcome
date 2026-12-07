@@ -574,6 +574,11 @@ async function withLaunchers(run) {
   });
 }
 async function openPage(browser, origin, options, assets) {
+  const { headers: policy } = await fetch(origin, { method: 'HEAD' });
+  const headers = {};
+  for (const name of ['cross-origin-opener-policy', 'cross-origin-embedder-policy']) {
+    if (policy.has(name)) headers[name] = policy.get(name);
+  }
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   if (clockShift) await context.addInitScript(shiftGameClock, clockShift);
   await context.addInitScript(({ label, stepBoundariesOnly }) => {
@@ -594,11 +599,12 @@ async function openPage(browser, origin, options, assets) {
   }, { label: options, stepBoundariesOnly: values['step-boundaries-only'] });
   await context.route(`${origin}/**`, async route => {
     const { pathname } = new URL(route.request().url());
-    if (pathname === '/fixture') return route.fulfill({ contentType: 'text/html', body: '<title>密集海验收</title>' });
-    if (pathname === '/capacity-fish.mjs') return route.fulfill({ contentType: 'text/javascript', path: path.join(__dirname, 'capacity-fish.mjs') });
+    const fulfill = options => route.fulfill({ headers, ...options });
+    if (pathname === '/fixture') return fulfill({ contentType: 'text/html', body: '<title>密集海验收</title>' });
+    if (pathname === '/capacity-fish.mjs') return fulfill({ contentType: 'text/javascript', path: path.join(__dirname, 'capacity-fish.mjs') });
     if (pathname.startsWith('/local/') || pathname === '/health') return route.continue();
     const file = path.resolve(assets, '.' + (pathname === '/' ? '/index.html' : pathname));
-    if (!file.startsWith(assets + path.sep)) return route.fulfill({ status: 404 });
+    if (!file.startsWith(assets + path.sep)) return fulfill({ status: 404 });
     try {
       if (pathname === '/app.js') {
         // These injections exercise dropped or incompatible world frames.
@@ -610,22 +616,22 @@ const modernMember = member;
 member = () => { const claim = modernMember(); delete claim.orderedSteps; return claim; };
 if (typeof ordered !== 'undefined') ordered.io.peer = () => undefined;
 ` : '';
-        return route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + legacyPresence + instrument });
+        return fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + legacyPresence + instrument });
       }
-      if (pathname === '/ordered-steps.js') return route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + `
+      if (pathname === '/ordered-steps.js') return fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + `
 const completeStep = OrderedSteps.prototype.complete;
 OrderedSteps.prototype.complete = async function (slot, result) {
   const proof = await completeStep.call(this, slot, result);
   if (proof) (window.denseProofs ||= []).push({ tick: slot.tick, epoch: this.epoch, proof });
   return proof;
 };` });
-      if (pathname === '/replica-stream.js') return route.fulfill({ contentType: 'text/javascript',
+      if (pathname === '/replica-stream.js') return fulfill({ contentType: 'text/javascript',
         body: readFileSync(file, 'utf8') + observeReplicaPages + (values['step-boundaries-only'] ? '' : observeFirstReplicaPage) });
-      if (pathname === '/simulation-changes.js') return route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + observeCommit });
+      if (pathname === '/simulation-changes.js') return fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + observeCommit });
       if (pathname === '/render-owner.js') {
         const source = readFileSync(file, 'utf8'), anchor = 'if (data.canvas) painter = new Renderer(data.canvas, data.view.dimensions);';
         assert(source.includes(anchor), '未找到正式绘制线程入口');
-        return route.fulfill({ contentType: 'text/javascript', body: "import { SimulationRows as DenseSimulationRows } from './simulation-rows.js';\n" + source.replace(anchor, `
+        return fulfill({ contentType: 'text/javascript', body: "import { SimulationRows as DenseSimulationRows } from './simulation-rows.js';\n" + source.replace(anchor, `
 if (data.canvas) {
   painter = new Renderer(data.canvas, data.view.dimensions);
   ${clockShift ? '(' + shiftGameClock.toString() + ')(' + clockShift + ');' : ''}
@@ -641,7 +647,7 @@ if (data.canvas) {
   (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)}, ${strictBudget ? "() => poseWitness" : "undefined"}, DenseSimulationRows);
 }`) });
       }
-      if (pathname === '/simulation-worker.js') return route.fulfill({
+      if (pathname === '/simulation-worker.js') return fulfill({
         contentType: 'text/javascript', body: readFileSync(file, 'utf8') + `
 ${clockShift ? "if (typeof document === 'undefined') (" + shiftGameClock.toString() + ")(" + clockShift + ");" : ''}
 const timedStep = World.prototype.step;
@@ -665,17 +671,17 @@ WorkerSimulation.prototype.receive = function (message) {
 };` });
       if (pathname === '/network.js' && ['both', options].includes(values['plain-live'])) {
         const source = readFileSync(file, 'utf8').replace('const replicaRowsVersion = 1;', 'const replicaRowsVersion = 0;');
-        return route.fulfill({ contentType: 'text/javascript', body: source });
+        return fulfill({ contentType: 'text/javascript', body: source });
       }
       if (!values['step-boundaries-only'] && Object.hasOwn(phaseModules, pathname)) {
         const observe = Object.entries(phaseModules[pathname]).map(([name, context]) => {
           const argument = context ? ', ' + context : '';
           return `\nif (globalThis.denseObserve) { const original = ${name}; ${name} = (...args) => globalThis.denseObserve('${name}', original, undefined, args${argument}); }`;
         }).join('');
-        return route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + observe });
+        return fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + observe });
       }
-      return await route.fulfill({ path: file });
-    } catch { return route.fulfill({ status: 404 }); }
+      return await fulfill({ path: file });
+    } catch { return fulfill({ status: 404 }); }
   });
   const page = await context.newPage();
   observed.push(page);
@@ -759,6 +765,10 @@ async function main([urlA, urlB], assets) {
     return observationNow() - began;
   }));
   console.log(`app ready ${cold.join(', ')}`);
+  if (strictBudget) {
+    const isolated = await Promise.all([a, b].map(page => page.evaluate(() => globalThis.crossOriginIsolated)));
+    assert(isolated.every(Boolean), '两端页面必须保留启动器的跨源隔离设置');
+  }
   await b.locator('#connect').click();
   await b.locator('#peerUrl').fill(urlA);
   const joining = observationNow();

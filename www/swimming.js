@@ -154,7 +154,7 @@ function unchangedRuns(old, packed, ordered, order, groups, inputs, waiting, cap
   return matched;
 }
 export function advanceSwimming(world, now, dt, grid, groups, ambient, captured, waitingToEat, foodsNear, canEat, scenery,
-  foodPositions, turningObstacles, edible, magma, magmaVictims, swims, paths) {
+  foodPositions, turningObstacles, edible, magma, magmaVictims, swims, paths, swimOrdinals) {
   const layout = grid.layout, { fishes, breeding } = world.data;
   const singles = grid.swimmers(world, CONFIG.speed);
   const freeIntents = ambient && world.stableFishRoster;
@@ -199,7 +199,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   }
   function recordTrail(id, pair, ordinal, trail, facing, oldFacing) {
     if (trail === 4) return;
-    if (swims && !pair && oldFacing === facing) (paths[trail] ||= []).push(id);
+    if (swims && !pair && oldFacing === facing) (paths[trail] ||= []).push(swimOrdinals ? ordinal ?? id : id);
     travelDay ??= shanghaiDay(now);
     const distance = (trail & 1) ? 1 : DIAGONAL_SWIM;
     if (pair) {

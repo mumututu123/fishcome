@@ -5,6 +5,7 @@ import { ARCHIVE_FIELDS, ArchiveStore, encodeArchive, prepareCompaction } from '
 import { SimulationClient, startSimulationClock, subscribeSimulationChanges } from '../www/simulation-client.js';
 import { WorkerSimulation, simulationBuffers } from '../www/simulation-worker.js';
 import { expandSimulationPatch } from '../www/simulation-delta.js';
+import { SimulationRows } from '../www/simulation-rows.js';
 import { applyBondIntervals, compareBondIntervals } from '../www/bond-interval.js';
 import { LIFE, indexSchoolBodies, lifeContext, prepareDenseNeighbors, updateLife } from '../www/life.js';
 import { applyInputRows, setParticipantName, subscribeBeforeSimulationPatch, worldEdited, worldRevision } from '../www/simulation-changes.js';
@@ -74,7 +75,28 @@ test('鱼位校验从每条权威记录只读一次位置列，结果与普通�
   assert(Object.values(reads).every(count => count === 1), JSON.stringify(reads));
 });
 
-test('直接读画面鱼位和存档都不为每条鱼预留展开记录', () => {
+test('后台输出游动轨迹时沿用移动行的序号，不再逐鱼查名册', () => {
+  const reference = makeFishWorld(World, 36, CONFIG.width, { now: start, spacingX: 4 });
+  reference.data.fishes = Object.fromEntries(Object.entries(reference.data.fishes).reverse());
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: reference.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const lookup = worker.tracker.swimOrdinal;
+  let lookups = 0, seen = 0;
+  worker.tracker.swimOrdinal = id => { lookups++; return lookup(id); };
+  for (let i = 1; i <= 4; i++) {
+    const tick = reference.data.tick + CONFIG.step, paths = [];
+    reference.step(tick, paths);
+    const cut = worker.receive({ kind: 'step', base: tick - CONFIG.step, names: [], foods: [] });
+    const sent = cut.patch.swims || [];
+    seen += sent.reduce((count, ids) => count + ids.length, 0);
+    assert.deepEqual(sent, paths.map(ids => ids.map(id => lookup(id) ?? id)));
+  }
+  assert(seen > 0);
+  assert.equal(lookups, 0);
+});
+
+test('顺序完整的鱼位直接使用固定行宽，稀疏编辑仍按各自的泳姿读取', () => {
   const first = { id: 'first', x: 20, y: 21, facing: 1, cx: 0, cy: 0, posAt: start };
   const second = { ...first, id: 'second', x: 30 };
   const third = { ...first, id: 'third', x: 40 };
@@ -83,6 +105,7 @@ test('直接读画面鱼位和存档都不为每条鱼预留展开记录', () =>
   const changes = { set: [0, 1, 2], remove: [], motion: Float64Array.of(21, 21, 1, 0, 0, 29, 21, -1, 0, 0, 40, 21, 1, 0, 0) };
   const { frame } = expandSimulationPatch(data, { values: { tick }, tables: { fishes: changes } }, roster, true).tables.fishes;
   frame.commit(data.fishes);
+  assert.equal(frame.offsets, undefined, '连续位置列不必逐条保存偏移');
   assert.equal(frame.records, undefined);
   assert.deepEqual(frame.readPose(1, {}), { x: 29, y: 21, facing: -1 });
   assert.deepEqual(frame.readForCheckpoint(0), { ...first, x: 21, posAt: tick });
@@ -94,9 +117,25 @@ test('直接读画面鱼位和存档都不为每条鱼预留展开记录', () =>
   const mixed = { set: [0, ['second', edited], 2], remove: [], motion: Float64Array.of(22, 21, 1, 0, 0, 39, 22, -1, 0, 0) };
   const next = expandSimulationPatch(data, { values: { tick: nextTick }, tables: { fishes: mixed } }, roster, true).tables.fishes.frame;
   next.commit(data.fishes);
+  assert.equal(next.offsets.length, 3);
   assert.equal(data.fishes.second, edited);
   assert.deepEqual(next.readForCheckpoint(2), { ...third, x: 39, y: 22, facing: -1, posAt: nextTick });
   assert.deepEqual(frame.readForCheckpoint(2), { ...third, posAt: tick });
+  const shuffled = { ...changes, set: [2, 1, 0] };
+  const reordered = expandSimulationPatch(data, { values: { tick: nextTick }, tables: { fishes: shuffled } }, roster, true).tables.fishes.frame;
+  reordered.commit(data.fishes);
+  assert.equal(reordered.offsets.length, 3);
+  assert.equal(data.fishes.third.x, 21);
+  assert.equal(data.fishes.first.x, 40);
+  assert.equal(data.fishes.second.lastFed, edited.lastFed);
+
+  const slots = SimulationRows.current(data.fishes);
+  slots.remove('second');
+  slots.add(data.fishes, 'second', { ...edited, lastFed: nextTick });
+  const restored = expandSimulationPatch(data, { values: { tick: nextTick + CONFIG.step }, tables: { fishes: changes } }, roster, true).tables.fishes.frame;
+  restored.commit(data.fishes);
+  assert.equal(restored.offsets.length, 3);
+  assert.equal(data.fishes.second.lastFed, nextTick, '已经撤下的索引槽不会覆盖重新加入的记录');
 });
 
 test('半秒时钟对齐存档步，提前醒来只等剩余时间，迟醒也不累积偏移', t => {
@@ -219,6 +258,94 @@ test('到期前十四毫秒已是最后一次显示回调时，前台通过同�
   advance(1508);
   frame();
   assert.deepEqual(updates, [1500], '原定时器和下一帧晚到时不能重复结算');
+});
+
+test('可异步等候时先让出主线程，再检查最后一次显示机会', async t => {
+  let now = 1000, check, release;
+  const timers = [], waits = [], updates = [], port1 = {};
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame() {},
+    wakeChannel: { port1, port2: { postMessage() { check = port1.onmessage; } } },
+    waitForDeadline(delay) {
+      waits.push(delay);
+      return new Promise(resolve => { release = resolve; });
+    }
+  });
+  now = 1483;
+  timers.find(timer => timer.at === now).run();
+  assert.deepEqual(waits, [9]);
+  assert.equal(check, undefined, '异步等候期间不往页面队列发轮询消息');
+
+  now = 1498;
+  release();
+  await Promise.resolve();
+  assert.deepEqual(updates, []);
+  now = 1499;
+  check();
+  assert.deepEqual(updates, []);
+  now = 1500;
+  check();
+  timers.find(timer => timer.at === now).run();
+  assert.deepEqual(updates, [1500]);
+});
+
+test('异步唤醒迟到时，最后一次前台显示回调仍能按期检查', async t => {
+  let now = 1000, frame, check, release;
+  const timers = [], updates = [], port1 = {};
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame(run) { frame = run; },
+    wakeChannel: { port1, port2: { postMessage() { check = port1.onmessage; } } },
+    waitForDeadline: () => new Promise(resolve => { release = resolve; })
+  });
+  for (now of [1466, 1483]) timers.find(timer => timer.at === now).run();
+  now = 1499;
+  frame();
+  assert.equal(typeof check, 'function');
+  now = 1500;
+  check();
+  now = 1508;
+  release();
+  await Promise.resolve();
+  now = 1516;
+  timers.find(timer => timer.at === 1500).run();
+  assert.deepEqual(updates, [1500]);
+});
+
+test('异步等待期间隐藏页面或回拨时钟时，只由实际到期的任务结算', async t => {
+  let now = 1000, visible = true, release;
+  const timers = [], updates = [], port1 = {};
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame() {},
+    visible: () => visible,
+    wakeChannel: { port1, port2: { postMessage() { assert.fail('隐藏或尚远离到期时不应轮询'); } } },
+    waitForDeadline: () => new Promise(resolve => { release = resolve; })
+  });
+  now = 1483;
+  timers.find(timer => timer.at === now).run();
+  visible = false;
+  now = 1498;
+  release();
+  await Promise.resolve();
+  now = 1500;
+  timers.find(timer => timer.at === now).run();
+
+  visible = true;
+  now = 1983;
+  timers.find(timer => timer.at === now).run();
+  now = 1750;
+  release();
+  await Promise.resolve();
+  timers.find(timer => timer.at === 2000).run();
+  assert.deepEqual(updates, [1500]);
+  now = 2005;
+  timers.at(-1).run();
+  assert.deepEqual(updates, [1500, 2005]);
 });
 
 test('页面长时间停发显示脉冲时，计时器继续结算且只保留一个待处理脉冲', t => {

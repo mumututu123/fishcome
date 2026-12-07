@@ -616,10 +616,10 @@ export class World {
     if (op.kind === 'fish' && op.genesis === undefined) recordStory(this, 'arrive', op.id, op.t);
     this.dirty = true; return { ok: true };
   }
-  step(now, swims) {
-    return withStoryBatch(this, () => this.#advanceEcology(now, swims));
+  step(now, swims, { swimOrdinals = false } = {}) {
+    return withStoryBatch(this, () => this.#advanceEcology(now, swims, swimOrdinals));
   }
-  #advanceEcology(now, swims) {
+  #advanceEcology(now, swims, swimOrdinals) {
     this.initializeTracking(now);
     // Only an unchanged body can replay its confirmed path from the preceding frame.
     const changedBodies = swims && capturedFishIds(this.data, this.data.tick), paths = [];
@@ -710,7 +710,7 @@ export class World {
     fishOccupancy.prepareMovement(this.data, scenery, foodPositions, seaweed);
     const layout = fishOccupancy.layout;
     advanceSwimming(this, now, dt, fishOccupancy, groups, ambient, captured, waitingToEat, foodsNear, canEat,
-      scenery, foodPositions, turningObstacles, edible, magma, magmaVictims, swims, paths);
+      scenery, foodPositions, turningObstacles, edible, magma, magmaVictims, swims, paths, swimOrdinals);
     this.retainMovementGrid(groups, fishOccupancy);
     let bodyChanged = magmaVictims.size > 0;
     for (const id of magmaVictims) killFish(this, id, now, 'magma', changeCell, groups);
@@ -743,6 +743,11 @@ export class World {
     }
     normalizeBreeding(this, now);
     updateContacts(this, now, bodyChanged ? this.fishGroups() : groups, scenery, captured, bodyChanged ? undefined : fishOccupancy);
+    // A body edit must also suppress paths using that fish's shared ordinal.
+    if (swimOrdinals && changedBodies?.size) for (const id of [...changedBodies]) {
+      const ordinal = this.swimOrdinal?.(id);
+      if (ordinal !== undefined) changedBodies.add(ordinal);
+    }
     paths.forEach((ids, direction) => {
       const stable = changedBodies.size ? ids.filter(id => !changedBodies.has(id)) : ids;
       if (stable.length) swims[direction] = stable;

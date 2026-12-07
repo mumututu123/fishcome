@@ -147,6 +147,7 @@ class CommittedRows {
   constructor(table, change, knownFish, tick, commitRows) {
     const { set, motion, distances } = change;
     const slots = commitRows && SimulationRows.for(table, knownFish);
+    const aligned = motion?.length === set.length * 5 && slots && slots.aligned(set);
     this.set = set;
     this.knownFish = knownFish;
     this.tick = tick;
@@ -154,11 +155,19 @@ class CommittedRows {
     this.distances = distances;
     this.day = change.day;
     this.length = set.length;
-    this.offsets = motion && new Int32Array(set.length);
+    this.orderedMotion = Boolean(aligned);
+    this.offsets = motion && !aligned ? new Int32Array(set.length) : undefined;
     this.bases = new Array(set.length);
     this.records = undefined;
-    this.pendingSlots = slots && new Array(set.length);
+    this.pendingSlots = aligned ? aligned.slice() : slots && new Array(set.length);
     this.added = [];
+    if (aligned) {
+      for (let i = 0; i < set.length; i++) {
+        const slot = aligned[i];
+        this.bases[i] = slot.frame ? slot.frame.baseAt(slot.index, false) : copyBase(slot.value, false);
+      }
+      return;
+    }
     for (let i = 0, offset = 0; i < set.length; i++) {
       const row = set[i], id = this.idAt(i), slot = slots && slots.at(id, this.ordinalAt(i));
       if (slots) this.pendingSlots[i] = slot;
@@ -185,17 +194,19 @@ class CommittedRows {
     const records = this.records ??= new Array(this.length);
     return records[i] ??= this.readForCheckpoint(i);
   }
+  offsetAt(i) { return this.orderedMotion ? i * 5 + 1 : this.offsets?.[i]; }
   readForCheckpoint(i) {
     const record = this.records?.[i];
     if (record) return record;
     const before = this.bases[i];
-    return this.offsets?.[i] ? poseRecord(before, this.motion, this.offsets[i] - 1, this.tick)
+    const offset = this.offsetAt(i);
+    return offset ? poseRecord(before, this.motion, offset - 1, this.tick)
       : { ...before, days: { ...before.days, [this.day]: this.distances[i] } };
   }
   readPose(i, coordinates) {
     const record = this.records?.[i];
     if (record) return record;
-    const offset = this.offsets?.[i];
+    const offset = this.offsetAt(i);
     if (!offset) return this.recordAt(i);
     coordinates.x = this.motion[offset - 1];
     coordinates.y = this.motion[offset];

@@ -496,13 +496,16 @@ function observeLife(world, now, context, life, elapsed, record) {
     return { a, b, seconds, at: now, lastNear: now, run: old && now - old.lastNear <= 2500 ? Math.min(120, old.run + dt) : 0 };
   }
   const limit = LIFE.bondLimit;
-  const active = {}, head = [];
+  const active = context.orderedPairs ? Object.create(null) : {}, head = [];
   let newKeys;
   if (context.orderedPairs) {
     context.visitBonds((a, b, key) => {
       active[key] = near(a, b, key, previous[key]);
       head.push(key);
     });
+    // Accumulate thousands of arbitrary keys directly in a dictionary, then
+    // expose the same ordinary object as the rest of the world data.
+    Object.setPrototypeOf(active, Object.prototype);
   } else {
     newKeys = new Set();
     let cutoff;

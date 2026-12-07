@@ -60,6 +60,19 @@ test('密集鱼群只保留规定数量的关系，已熟悉的鱼即使最终�
   assert(!w.data.life.bonds[lastPair]);
   assert(w.data.life.stories['friend:fish-158:fish-159']);
 });
+
+test('有序关系写入自己的鱼对记录，并保留普通存档字典', () => {
+  const w = new World(t, 'bond-order', { populate: false }), key = 'bond-first|bond-second';
+  const context = { orderedPairs: true, scenes: new Map(), visitBonds(visit) { visit('bond-first', 'bond-second', key); } };
+  Object.defineProperty(Object.prototype, key, { configurable: true, set() { assert.fail('不能将鱼对写入继承的属性'); } });
+  try {
+    updateLife(w, t + 1000, context);
+    const bonds = w.data.life.bonds;
+    assert.equal(Object.getPrototypeOf(bonds), Object.prototype);
+    assert.deepEqual(Object.keys(bonds), [key]);
+    assert.deepEqual(bonds[key], { a: 'bond-first', b: 'bond-second', seconds: 1, at: t + 1000, lastNear: t + 1000, run: 0 });
+  } finally { delete Object.prototype[key]; }
+});
 const cell = (x, y, ch = 'o') => ({ x, y, ch, color: '#88aacc' });
 function world() { return new World(t, crypto.randomUUID(), { populate: false }); }
 function fish(w, x = 20, y = 20, actor = 'alice', id = crypto.randomUUID(), ch = 'o') {

@@ -7,8 +7,9 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 
 // The stored sea supplies the phase of the simulation clock. An independent
 // half-second interval can fire just before a step is due, then skip a whole turn.
-export function startSimulationClock(readTick, update, { requestFrame, wakeChannel, visible = () => true } = {}) {
+export function startSimulationClock(readTick, update, { requestFrame, wakeChannel, waitForDeadline, visible = () => true } = {}) {
   const displayInterval = Math.ceil(1000 / 60);
+  const finalCheckWindow = 8;
   let frameWake, clockCheck, deadline, lastWake = -Infinity;
   if (wakeChannel) wakeChannel.port1.onmessage = () => {
     const run = clockCheck;
@@ -56,14 +57,17 @@ export function startSimulationClock(readTick, update, { requestFrame, wakeChann
         if (remaining <= 0) wake();
         else if (remaining <= displayInterval) {
           checking = true;
-          postClockCheck(checkDeadline);
+          // Leave the main thread free until the last clock checks, with room
+          // for the browser to deliver the async wake one display pulse late.
+          if (waitForDeadline && remaining > finalCheckWindow) waitForDeadline(remaining - finalCheckWindow).then(checkDeadline);
+          else postClockCheck(checkDeadline);
         }
       }
       function onFrame() {
         if (triggered) return;
         const remaining = due - Date.now();
         if (remaining <= 0 || !wakeChannel && remaining <= 2) wake();
-        else if (wakeChannel && !checking && remaining <= displayInterval) checkDeadline();
+        else if (wakeChannel && remaining <= displayInterval && (!checking || waitForDeadline && remaining <= finalCheckWindow)) checkDeadline();
         if (!triggered) observeFrame(onFrame);
       }
       // A timer can be dispatched one interval late.
