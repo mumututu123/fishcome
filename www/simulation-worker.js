@@ -583,6 +583,10 @@ function trackWorld() {
     illnessSchedule,
     witherSchedule,
     readBonds: () => materializeBonds(raw(source.life.bonds)),
+    readBond(key) {
+      const table = raw(source.life.bonds), row = raw(table[key]), at = bondTimes.get(table);
+      return row && at != null ? advanceBond(row, at) : row;
+    },
     *familiarBondKeys() {
       const table = raw(source.life.bonds), at = bondTimes.get(table);
       for (const key in table) {
@@ -909,7 +913,8 @@ if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlob
     try {
       const result = await simulation.receive(data), patch = result?.patch;
       if (patch && data.renderPort) {
-        data.renderPort.postMessage(renderEdits(patch));
+        const { readBond, readStories } = simulation.tracker;
+        data.renderPort.postMessage(renderEdits(patch, { stories: readStories() }, readBond));
         data.renderPort.close();
         result.renderCut = true;
       }

@@ -1009,6 +1009,11 @@ test('连续关系只交付进出名单，时间跳变、逐项编辑和回滚�
   assert(changed.intervals && changed.keys.length > 0 && changed.keys.length < changed.intervals.length);
   assert.deepEqual(update(start + 3000, 32).keys, []);
   const key = Object.keys(replica.life.bonds)[100];
+  const { table } = worker.tracker.activeBondSpans(start + 3000);
+  const anchor = table[key];
+  assert(anchor.at < start + 3000);
+  assert.deepEqual(worker.tracker.readBond(key), replica.life.bonds[key]);
+  assert.equal(table[key], anchor, '给画布读关系时不应物化或改写权威的关系锚点');
   assert.deepEqual(worker.world.data.life.bonds[key], replica.life.bonds[key]);
   worker.tracker.reset();
   worker.world.data.life.bonds[key].custom = true;

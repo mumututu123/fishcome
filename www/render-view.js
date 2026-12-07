@@ -1,6 +1,11 @@
+import { hasFriendSecret } from './easter-eggs.js';
+import { pairKey } from './life.js';
+import { lifeBond, visitLifeStories } from './simulation-delta.js';
+
 const tables = ['fishes', 'chars', 'scenes', 'rocks', 'bubbles'];
 const fields = [...tables, 'tick', 'roots', 'terrain', 'life', 'legends', 'population', 'ecology'];
 const glyphFields = ['id', 'kind', 'entity', 'x', 'y', 'ch', 'color', 'chat', 'born', 'created', 'swayAt', 'swayFromX', 'ecoGraceAt'];
+const lifeFields = ['events'];
 
 function pick(source, keys) {
   const selected = {};
@@ -8,22 +13,49 @@ function pick(source, keys) {
   return selected;
 }
 
+function renderValues(source, keys) {
+  const values = pick(source, keys);
+  if (values.life) values.life = { ...pick(values.life, lifeFields), ...renderGreetings(values.life) };
+  return values;
+}
+
+function renderGreetings(life, readBond) {
+  const stories = [], bonds = {};
+  visitLifeStories(life, story => {
+    if (!hasFriendSecret(story)) return;
+    const { id, kind, fish, other, at } = story;
+    stories.push([id, { id, kind, fish, other, at }]);
+    const key = pairKey(fish, other), bond = readBond ? readBond(key) : lifeBond(life, key);
+    if (bond) bonds[key] = { seconds: bond.seconds, lastNear: bond.lastNear };
+  });
+  return { stories: Object.fromEntries(stories), bonds };
+}
+
 export function renderBase(data) {
-  const result = pick(data, fields);
+  const result = renderValues(data, fields);
   result.chars = {};
   for (const id in data.chars) result.chars[id] = pick(data.chars[id], glyphFields);
   return result;
 }
 
-export function renderEdits(patch) {
+export function renderEdits(patch, life, readBond) {
   const raw = patch.workerChanges ?? patch;
-  const changes = { values: pick(raw.values, fields), tables: pick(raw.tables, tables) };
-  for (const key of ['life', 'population', 'swims']) if (Object.hasOwn(raw, key)) changes[key] = raw[key];
+  const changes = { values: renderValues(raw.values, fields), tables: pick(raw.tables, tables) };
+  for (const key of ['population', 'swims']) if (Object.hasOwn(raw, key)) changes[key] = raw[key];
+  // The canvas reads ambient events and the records needed for reunion signals.
+  if (raw.life) {
+    const [set, remove = []] = raw.life.properties;
+    const updates = pick(set, lifeFields), removed = remove.filter(field => lifeFields.includes(field));
+    if (raw.life.bonds || raw.life.stories || ['bonds', 'stories'].some(field => Object.hasOwn(set, field) || remove.includes(field))) {
+      Object.assign(updates, renderGreetings(life, readBond));
+    }
+    if (Object.keys(updates).length || removed.length) changes.life = { properties: [updates, removed] };
+  }
   return changes;
 }
 
 export function renderMerge(data, change) {
-  const values = pick(data, fields.filter(key => !tables.includes(key)));
+  const values = renderValues(data, fields.filter(key => !tables.includes(key)));
   values.rocks = data.rocks;
   values.bubbles = data.bubbles;
   const edits = { values, tables: {} };

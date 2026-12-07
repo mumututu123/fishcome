@@ -121,7 +121,7 @@ export class RenderClient {
       const offer = patch.display;
       const message = { generation: this.generation, startedAt };
       if (offer?.worker === this.worker && offer.generation === this.generation) message.permit = offer.id;
-      else message.changes = renderEdits(patch);
+      else message.changes = renderEdits(patch, world.data.life);
       if (roster && roster !== this.roster) message.roster = this.roster = roster;
       this.worker.postMessage(message);
       if (message.permit !== undefined) offer.permitted = true;
