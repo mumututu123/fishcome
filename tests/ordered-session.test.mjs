@@ -184,6 +184,35 @@ test('双方持有同一尚无伙伴表的旧基准时仍验证整个世界', as
   assert.ok(a.session.current.steps); assert.ok(b.session.current.steps);
   assert.equal(a.session.current.steps.proof,b.session.current.steps.proof);
 });
+test('第一次共同结算后释放接入缓存，下次接入重新核对当前内容', async () => {
+  const now = Date.now(), { sides, drain } = pair(now);
+  const [a, b] = sides;
+  const before = { id: 'before', kind: 'burn', path: [] }, cuts = [];
+  for (const { world } of sides) applyInputRows(world, [['chars', before.id, { ...before }]]);
+  await a.session.probe(); await drain();
+  for (const { world, session } of sides) {
+    cuts.push(capturedCharacterProof(world));
+    assert(capturedCharacterProof(world, 'ops'));
+    assert.equal(session.run(now + 500), true);
+  }
+  await drain();
+  for (const { world } of sides) {
+    assert.equal(capturedCharacterProof(world), undefined, '热结算不持有接入时的鱼元编码');
+    assert.equal(capturedCharacterProof(world, 'ops'), undefined, '热结算不持有接入时的签名操作副本');
+  }
+  for (const cut of cuts) assert.deepEqual(cut.materialize(), { before });
+  a.session.stop('重新接入'); await drain();
+  for (const { world } of sides) applyInputRows(world, [['chars', 'after', { id: 'after', kind: 'burn', path: [] }]]);
+  a.session.retryAt = 0;
+  await a.session.probe(); await drain();
+  const digest = await jsonDigest(Object.entries(a.world.data.chars));
+  for (const { world, session } of sides) {
+    assert.deepEqual(await capturedCharacterProof(world).hashes, [digest]);
+    assert.equal(session.run(now + 1000), true);
+  }
+  await drain();
+  assert.equal(a.session.current.steps.proof, b.session.current.steps.proof);
+});
 test('一批两份签名依业务编号各取自己的归档凭据', async () => {
   const { sides: [a,b], drain } = pair(Date.now());
   const first = await earn(a.world, 3), second = await earn(a.world, 5);

@@ -2,7 +2,7 @@ import { CONFIG } from './engine.js';
 import { OrderedSteps, stepDigest } from './ordered-steps.js';
 import { jsonDigest } from './step-digest.js';
 import { characterRevision, worldTables } from './simulation-changes.js';
-import { capturedCharacterProof, prepareCharacterProof } from './ordered-characters.js';
+import { capturedCharacterProof, prepareCharacterProof, releaseCharacterProof } from './ordered-characters.js';
 import { AdmissionJournal } from './admission-journal.js';
 
 const orderedTables = [...worldTables, 'life.events', 'life.bonds', 'life.stories',
@@ -211,6 +211,7 @@ export class OrderedSession {
     s.executed = true;
     s.snapshot = undefined;
     s.journal = undefined;
+    releaseCharacterProof(s.world);
     this.io.firstCommit?.(s.world);
   }
   begin(peer, epoch, base) {

@@ -26,6 +26,15 @@ test('分批检查归档大小保留 UTF-8 字节阈值和原有归档选择', a
   assert.equal(await reachesArchiveThreshold(w.data, bytes + 1), false);
   assert.deepEqual(await archivePlanAsync(w.data, now, { pressure: true }), archivePlan(w.data, now, { pressure: true }));
 });
+test('归档压力检查无需给每个短键和值分配编码缓冲，长记录仍按完整字节计数', async t => {
+  const data = { chars: { '鱼🌊': { ch: '鱼' }, old: { text: '\ud800\n' }, long: '🌊鱼'.repeat(3000) } };
+  const bytes = Buffer.byteLength(JSON.stringify(data));
+  const encode = t.mock.method(TextEncoder.prototype, 'encode');
+  assert.equal(await reachesArchiveThreshold(data, bytes), true);
+  assert.equal(await reachesArchiveThreshold(data, bytes + 1), false);
+  assert.equal(encode.mock.callCount(), 2, '只有超出临时缓冲的长记录需要完整编码');
+  assert(encode.mock.calls.every(call => call.arguments[0] === JSON.stringify(data.chars.long)));
+});
 const blank = () => Object.fromEntries(ARCHIVE_FIELDS.map(f => [f, {}]));
 
 test('同一轮归档复用依赖检查，提交前新出现的引用保留在线记录', async () => {
