@@ -169,6 +169,13 @@ export function fishNeighbors(geometry, canSeeLine, halfGrid) {
     return packed || undefined;
   }
   function schoolAvailability() { return packedIndex()?.available ?? new Uint8Array(n); }
+  function packedSchools() {
+    if (!packed) return;
+    const { program, base, head, link, school, leadersAt, schoolLeaders } = packed;
+    program.school_leaders(base, n, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2,
+      base + head * 4, base + link * 4, base + school * 4, base + leadersAt * 4);
+    return schoolLeaders;
+  }
   function nearestBody(p, radius, obstacle) {
     if (!geometry.denseCrowd) {
       const bins = collect(p, radius);
@@ -182,7 +189,7 @@ export function fishNeighbors(geometry, canSeeLine, halfGrid) {
     if (!best || !obstacle || canSeeLine(p, best)) return best;
     return crowded(p, radius, obstacle); // A blocked nearest fish can have a visible runner-up.
   }
-  return { visitPairPartners, sorted, packedCrowd: packedIndex, schoolAvailability, crowded: numericOrder ? nearestBody : crowded };
+  return { visitPairPartners, sorted, packedCrowd: packedIndex, schoolAvailability, packedSchools, crowded: numericOrder ? nearestBody : crowded };
 }
 
 function packCrowdedBodies(geometry, size) {
@@ -193,16 +200,17 @@ function packCrowdedBodies(geometry, size) {
     const link = count * 4, nearest = link + count, gap = nearest + count, head = gap + count;
     const selection = head + bins, school = selection + 4;
     const bits = school + Math.ceil(count / 4), words = Math.ceil(count / 32), hitsAt = bits + words;
-    const bytes = base + (hitsAt + count) * Int32Array.BYTES_PER_ELEMENT;
+    const leadersAt = hitsAt + count, bytes = base + (leadersAt + count) * Int32Array.BYTES_PER_ELEMENT;
     const pages = Math.ceil((bytes - program.memory.buffer.byteLength) / 65536);
     if (pages > 0) program.memory.grow(pages);
-    geometry.crowdIndex = { program, base, link, nearest, gap, head, selection, school, bits, words, hitsAt,
+    geometry.crowdIndex = { program, base, link, nearest, gap, head, selection, school, bits, words, hitsAt, leadersAt,
       coordinates: new Int32Array(program.memory.buffer, base, link),
       result: new Int32Array(program.memory.buffer, base + nearest * 4, count),
       escapeDirections: new Int32Array(program.memory.buffer, base + gap * 4, count),
       selected: new Int32Array(program.memory.buffer, base + selection * 4, 4),
       available: new Uint8Array(program.memory.buffer, base + school * 4, count),
-      bondHits: new Int32Array(program.memory.buffer, base + hitsAt * 4, count) };
+      bondHits: new Int32Array(program.memory.buffer, base + hitsAt * 4, count),
+      schoolLeaders: new Int32Array(program.memory.buffer, base + leadersAt * 4, count) };
   }
   const { program, base, link, nearest, gap, head, coordinates } = geometry.crowdIndex;
   let widest = 0;

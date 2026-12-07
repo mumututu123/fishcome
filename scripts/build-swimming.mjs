@@ -16,7 +16,7 @@ try {
   execFileSync(zig, ['cc', '-target', 'wasm32-freestanding', '-O3', '-ffp-contract=off', '-nostdlib',
     '-Wl,--no-entry', '-Wl,--strip-all', '-Wl,--export=swim', '-Wl,--export=swim_one', '-Wl,--export=density_prefix',
     '-Wl,--export=adjacent_pairs', '-Wl,--export=canonical_midpoint', '-Wl,--export=nearest_bodies', '-Wl,--export=school_companions',
-    '-Wl,--export=bond_neighbors', '-Wl,--export=__heap_base',
+    '-Wl,--export=school_leaders', '-Wl,--export=bond_neighbors', '-Wl,--export=__heap_base',
     '-o', output, 'native/swimming.c', 'native/contacts.c'], { cwd: root, stdio: 'inherit' });
   const encoded = readFileSync(output).toString('base64');
   const hash = createHash('sha256');

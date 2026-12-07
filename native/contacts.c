@@ -161,6 +161,23 @@ int school_companions(const Center *fish, int i, int width, int height, int bin,
   return count;
 }
 
+void school_leaders(const Center *fish, int count, int width, int height, int bin,
+                    const int *heads, const int *links, byte *available, int *leaders) {
+  for (int i = 0; i < count; i++) leaders[i] = 0;
+  for (int i = 0; i < count; i++) {
+    if (!available[i]) continue;
+    int picked[4];
+    const int size = school_companions(fish, i, width, height, bin, heads, links, available, picked);
+    if (size < 2) continue;
+    available[i] = 0;
+    leaders[i] = i + 1;
+    for (int j = 0; j < size; j++) {
+      available[picked[j]] = 0;
+      leaders[picked[j]] = i + 1;
+    }
+  }
+}
+
 // In open water, pair order is simply the order of the occupied slot bits.
 int bond_neighbors(const Center *fish, int i, int width, int height, int bin,
                    const int *heads, const int *links, word *bits, int words, int limit, int *picked) {

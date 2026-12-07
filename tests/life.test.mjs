@@ -84,12 +84,22 @@ test('密集队形只为实际查询到的领队计算游向', () => {
     groups.set(id, [cell(0, 0)]);
   }
   const layout = w.bodyLayout(groups), scenery = new Map();
+  const roster = Object.values(w.data.fishes);
+  w.stableFishRoster = () => roster;
   const expected = lifeContext(w, at, scenery, groups).school;
+  indexSchoolBodies(w, layout).denseCrowd = true;
   const working = lifeContext(w, at, scenery, groups, layout);
   const id = 'fish-1199';
+  let slotReads = 0;
+  for (const point of working.points.values()) {
+    const slot = point.slot;
+    Object.defineProperty(point, 'slot', { get() { slotReads++; return slot; } });
+  }
   assert(expected.has(id));
   assert.deepEqual(working.schoolFor(working.points.get(id)), expected.get(id));
+  assert(slotReads < 10, `密集开阔水域按批次计算队形，读取序号 ${slotReads} 次`);
   assert.equal(layout.school.leaders.filter(Boolean).length, 1);
+  for (const point of working.points.values()) assert.deepEqual(working.schoolFor(point), expected.get(point.id));
   assert.deepEqual([...working.school], [...expected]);
 });
 
