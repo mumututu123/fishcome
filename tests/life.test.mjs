@@ -159,8 +159,17 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
 
   w.data.tick = at;
   const next = at + CONFIG.step;
+  const available = geometry.crowdIndex.available, fill = available.fill.bind(available);
+  let resets = 0;
+  available.fill = (...args) => { resets++; return fill(...args); };
   prepareDenseNeighbors(w, next);
   assert.ok(geometry.prepared?.schools, '上一轮确实查过队形时提前准备下一轮');
+  const nearbyWall = { id: 'beside', x: 21, y: 21 }, resetsAfterPrepare = resets;
+  const beside = lifeContext(w, next, new Map([['21,21', { scene: nearbyWall, cell: cell(0, 0) }]]), groups, layout);
+  assert.equal(beside.schoolFor(middle).leader, 'left');
+  assert.equal(resets, resetsAfterPrepare, '近处有造景但没有挡住所选同伴时不用重算队形');
+
+  prepareDenseNeighbors(w, next);
   const divider = { id: 'divider', x: 21, y: 20 };
   const blocked = lifeContext(w, next, new Map([['21,20', { scene: divider, cell: cell(0, 0) }]]), groups, layout);
   assert.equal(blocked.schoolFor(middle), undefined);

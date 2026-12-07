@@ -312,11 +312,16 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   function assignSchools(onGroup) {
     if (!onGroup) geometry.schoolsAt = now;
     const breeding = hasActiveBreeding(world.data);
-    if (!onGroup && !breeding && prepared?.tick === now && prepared.schools && !nearObstacle.includes(1)) return prepared.schools;
+    const hasWalls = !onGroup && nearObstacle.includes(1);
+    const schools = !onGroup && !breeding && prepared?.tick === now && prepared.schools;
+    // A barrier can only remove candidates. The same groups win while all
+    // the selected companions are still visible to their respective leaders.
+    if (schools && (!hasWalls || schools.every((leader, member) =>
+      !leader || leader === member + 1 || !nearObstacle[leader - 1] || clearLine(ordered[leader - 1], ordered[member], blockedRows)))) return schools;
     const { sorted, schoolAvailability, packedSchools } = neighborhood();
     const available = schoolAvailability().fill(1);
     if (breeding) for (const p of ordered) if (world.breedingState(p.id)) available[p.slot] = 0;
-    return (!onGroup && !nearObstacle.includes(1) && packedSchools()) ||
+    return (!onGroup && !hasWalls && packedSchools()) ||
       schoolMembership(ordered, available, (point, free, out) => sorted(point, nearObstacle[point.slot], free, out), onGroup);
   }
   const schoolOpen = now % 60000 < 18000;
