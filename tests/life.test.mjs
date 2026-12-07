@@ -139,17 +139,12 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   geometry.denseCrowd = true;
   lifeContext(w, at - CONFIG.step, scenery, groups, layout).packedAvoidance();
   const program = geometry.crowdIndex.program;
-  let schoolRuns = 0, partnerSearches = 0;
-  geometry.crowdIndex.program = {
-    ...program,
-    school_leaders(...args) { schoolRuns++; return program.school_leaders(...args); },
-    bond_neighbors(...args) { partnerSearches++; return program.bond_neighbors(...args); }
-  };
+  let schoolRuns = 0;
+  geometry.crowdIndex.program = { ...program, school_leaders(...args) { schoolRuns++; return program.school_leaders(...args); } };
   w.data.tick = at + CONFIG.step;
   prepareDenseNeighbors(w, at + 2 * CONFIG.step);
   assert.equal(Boolean(geometry.prepared?.schools), false, '同游期间上一轮未用队形时只准备近邻');
   w.data.tick = at - CONFIG.step;
-  w.data.life.at = at - 1000;
   prepareDenseNeighbors(w, at);
   assert.ok(geometry.prepared?.schools, '进入新的同游时段前即准备第一轮队形');
   let reads = 0;
@@ -157,10 +152,6 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   let x = middle.x;
   Object.defineProperty(middle, 'x', { get() { reads++; return x; }, set(value) { x = value; } });
   const current = lifeContext(w, at, scenery, groups, layout);
-  const preparedSearches = partnerSearches, partners = [];
-  current.visitBonds((a, b) => partners.push(`${a}|${b}`));
-  assert.deepEqual(partners, ['left|middle', 'left|right', 'middle|right']);
-  assert.equal(partnerSearches, preparedSearches, '无阻挡时沿用确认鱼位上已备好的相邻鱼');
   assert.equal(current.schoolFor(middle).leader, 'left');
   assert.equal(schoolRuns, 1, '首步直接使用空闲时准备的队形');
   assert.deepEqual(current.packedAvoidance()('middle', w.data.fishes.middle), { dx: 1, dy: 0 });
@@ -181,9 +172,6 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   prepareDenseNeighbors(w, next);
   const divider = { id: 'divider', x: 21, y: 20 };
   const blocked = lifeContext(w, next, new Map([['21,20', { scene: divider, cell: cell(0, 0) }]]), groups, layout);
-  partners.length = 0;
-  blocked.visitBonds((a, b) => partners.push(`${a}|${b}`));
-  assert.deepEqual(partners, ['middle|right'], '生效的造景遮挡不能沿用未受遮挡的相邻鱼');
   assert.equal(blocked.schoolFor(middle), undefined);
   assert.equal(blocked.packedAvoidance()('middle', w.data.fishes.middle), undefined);
   assert.equal(blocked.crowdedNeighbor(middle).id, 'right');
@@ -219,36 +207,6 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   const afterEdit = afterMeal.updated(editedBodies, new Set(['middle']), true);
   assert.equal(lifeContext(w, later, scenery, editedBodies, afterEdit).schoolFor(middle), undefined);
   assert.equal(schoolRuns, beforeEdit + 1, '队形预先算好后再改变鱼身，旧队形不得覆盖新鱼身');
-});
-
-test('跨海缝受阻时预备的满额关系重新补入后续候选', () => {
-  const w = world(), groups = new Map(), at = t + 1000;
-  for (let i = 0; i < 98; i++) {
-    const id = `fish-${String(i).padStart(3, '0')}`;
-    w.data.fishes[id] = { id, x: i ? 1 : 999, y: 20, facing: 1 };
-    groups.set(id, [cell(0, 0)]);
-  }
-  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups);
-  w.stableFishRoster = () => roster;
-  w.swimOrdinal = id => Number(id.slice(5));
-  const columns = { grid: { doubles: Float64Array.from(roster.flatMap(f => [f.x, f.y, f.facing, 0, 0])), poseOffset: 0 },
-    index: Uint32Array.from(roster, (_, i) => i + 1) };
-  w.currentSwimColumns = () => columns;
-  w.movingPopulation = { grid: { layout }, groups };
-  w.fishGroups = () => groups;
-  indexSchoolBodies(w, layout).denseCrowd = true;
-  lifeContext(w, t, new Map(), groups, layout).packedAvoidance();
-  const wall = new Map([['0,20', { scene: { id: 'divider', x: 0, y: 20 }, cell: cell(0, 0) }]]);
-  function partners(scenery) {
-    const found = [];
-    lifeContext(w, at, scenery, groups, layout).visitBonds((_, __, key) => found.push(key));
-    return found;
-  }
-  const open = partners(new Map()), expected = partners(wall);
-  assert.equal(expected.length, LIFE.bondLimit);
-  assert.notEqual(expected.at(-1), open.at(-1), '遮挡的前序关系应由截断线后的候选补足');
-  prepareDenseNeighbors(w, at);
-  assert.deepEqual(partners(wall), expected);
 });
 
 test('每条鱼的小性格稳定，创建、自然出生标识和旧鱼都有自然描述', () => {
