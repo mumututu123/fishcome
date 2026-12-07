@@ -1,7 +1,7 @@
 import { WORLD_WIDTH, MAX_FLOOR, deltaX } from './geography.js';
 import { gridProgram } from './swim-kernel.js';
 
-export function fishNeighbors(geometry, canSeeLine, halfGrid) {
+export function fishNeighbors(geometry, canSeeLine, halfGrid, packed) {
   const { ordered, ranks } = geometry, n = ordered.length;
   const uniqueRanks = n === 0 || ranks.get(ordered[n - 1]) === n - 1;
   const size = uniqueRanks ? 5 : 10;
@@ -163,7 +163,7 @@ export function fishNeighbors(geometry, canSeeLine, halfGrid) {
     }
     return best;
   }
-  let inspected = 0, packed;
+  let inspected = 0;
   function packedIndex() {
     if (numericOrder && geometry.denseCrowd) packed ??= packCrowdedBodies(geometry, size) || false;
     return packed || undefined;

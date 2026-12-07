@@ -187,6 +187,41 @@ export function indexSchoolBodies(world, layout) {
   if (previous?.groups === layout.groups && previous.roster === roster) return previous;
   return layout.school = schoolGeometry(world, layout, roster, previous);
 }
+
+function readSchoolCenters(geometry, poses) {
+  const data = poses?.grid.doubles, base = poses?.grid.poseOffset / 8;
+  let halfGrid = true;
+  for (const { fish, point: p, ordinal, localX, localY } of geometry.centers) {
+    const row = poses?.index[ordinal];
+    if (row) {
+      const i = base + (row - 1) * 5;
+      p.x = wrapX(data[i] + data[i + 2] * localX);
+      p.y = data[i + 1] + localY;
+    } else {
+      p.x = wrapX(fish.x + fish.facing * localX);
+      p.y = fish.y + localY;
+    }
+    halfGrid &&= Number.isInteger(2 * p.x) && Number.isInteger(2 * p.y);
+  }
+  return halfGrid;
+}
+
+export function prepareDenseNeighbors(world, tick) {
+  const layout = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
+  if (!layout?.school?.denseCrowd || !poses) return;
+  const geometry = indexSchoolBodies(world, layout);
+  if (!geometry.denseCrowd) return;
+  const halfGrid = readSchoolCenters(geometry, poses);
+  const neighbors = fishNeighbors(geometry, undefined, halfGrid), packed = neighbors.packedCrowd();
+  if (!packed) return;
+  let schools;
+  if (tick % 60000 < 18000 && !hasActiveBreeding(world.data)) {
+    neighbors.schoolAvailability().fill(1);
+    schools = neighbors.packedSchools();
+  }
+  geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools };
+}
+
 export function lifeContext(world, now, scenery, groups, sharedLayout) {
   const layout = sharedLayout || world.bodyLayout(groups);
   // Only the simulation loop lends its workspace to the next tick. Public
@@ -215,19 +250,12 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   }
   const nearScenery = sceneryPoints.length ? indexPoints(sceneryPoints) : null;
   const nearObstacle = geometry.obstacles ??= new Uint8Array(ordered.length);
-  let halfGrid = true;
-  const poses = world.currentSwimColumns?.(), data = poses?.grid.doubles, base = poses?.grid.poseOffset / 8;
-  for (const { fish, point: p, ordinal, localX, localY } of geometry.centers) {
-    const row = poses?.index[ordinal];
-    if (row) {
-      const i = base + (row - 1) * 5;
-      p.x = wrapX(data[i] + data[i + 2] * localX);
-      p.y = data[i + 1] + localY;
-    } else {
-      p.x = wrapX(fish.x + fish.facing * localX);
-      p.y = fish.y + localY;
-    }
-    halfGrid &&= Number.isInteger(2 * p.x) && Number.isInteger(2 * p.y);
+  const poses = world.currentSwimColumns?.(), ready = geometry.prepared;
+  const prepared = ready?.poses === poses && ready?.groups === groups ? ready : undefined;
+  geometry.prepared = undefined;
+  const halfGrid = prepared?.halfGrid ?? readSchoolCenters(geometry, poses);
+  if (!scenery.size) nearObstacle.fill(0);
+  else for (const p of points.values()) {
     nearObstacle[p.slot] = nearWalls[Math.floor(p.y / sectorSize)]?.[Math.floor(p.x / sectorSize)] || 0;
     if (!nearScenery || !nearObstacle[p.slot]) continue;
     const spots = nearScenery(p, 16);
@@ -242,7 +270,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     if (closest) scenes.set(p.id, closest);
   }
   let spatial;
-  const neighborhood = () => spatial ??= fishNeighbors(geometry, (p, q) => clearLine(p, q, blockedRows), halfGrid);
+  const neighborhood = () => spatial ??= fishNeighbors(geometry, (p, q) => clearLine(p, q, blockedRows), halfGrid, prepared?.packed);
   if (!sharedLayout) neighborhood();
   const neighbors = {
     get(id) {
@@ -270,9 +298,11 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     return geometry.leaders[p.slot];
   }
   function assignSchools(onGroup) {
+    const breeding = hasActiveBreeding(world.data);
+    if (!onGroup && !breeding && prepared?.tick === now && prepared.schools && !nearObstacle.includes(1)) return prepared.schools;
     const { sorted, schoolAvailability, packedSchools } = neighborhood();
     const available = schoolAvailability().fill(1);
-    if (hasActiveBreeding(world.data)) for (const p of ordered) if (world.breedingState(p.id)) available[p.slot] = 0;
+    if (breeding) for (const p of ordered) if (world.breedingState(p.id)) available[p.slot] = 0;
     return (!onGroup && !nearObstacle.includes(1) && packedSchools()) ||
       schoolMembership(ordered, available, (point, free, out) => sorted(point, nearObstacle[point.slot], free, out), onGroup);
   }

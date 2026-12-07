@@ -2,7 +2,7 @@ import { BodyMembership } from './body-membership.js';
 import { BodyLayout } from './motion-hull.js';
 import { contactRoster } from './breeding.js';
 import { indexContactBodies } from './breeding-contacts.js';
-import { LIFE, indexSchoolBodies } from './life.js';
+import { LIFE, indexSchoolBodies, prepareDenseNeighbors } from './life.js';
 import { World, CONFIG, indexEcologyCharacters } from './engine.js';
 import { shanghaiDay } from './fish-status.js';
 import { characterPositionFields, worldTables } from './simulation-changes.js';
@@ -915,6 +915,17 @@ if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlob
       // The page owns display columns. The signed proof reads the independent
       // authoritative records and changed IDs still held by this worker.
       postMessage({ result }, simulationBuffers(patch));
+      if (data.kind === 'step-proof') {
+        const world = simulation.world, next = data.tick + CONFIG.step;
+        const delay = next - CONFIG.step / 2 - Date.now();
+        if (delay > 0 && delay <= CONFIG.step / 2) setTimeout(() => {
+          // Index the committed positions between steps. Leave the next step
+          // to build its own index if the clock, world, or geometry changed.
+          if (simulation.world === world && world.data.tick === data.tick && Date.now() < next - CONFIG.step / 4) {
+            prepareDenseNeighbors(world, next);
+          }
+        }, delay);
+      }
     }
     catch (error) { postMessage({ error: error.message }); }
   };

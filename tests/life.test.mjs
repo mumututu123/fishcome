@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { World, CONFIG, clone, hash } from '../www/engine.js';
 import { restoreCheckpoint } from '../www/lifecycle.js';
-import { LIFE, personality, personalityText, weatherAt, indexSchoolBodies, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
+import { LIFE, personality, personalityText, weatherAt, indexSchoolBodies, prepareDenseNeighbors, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
 import { fishCatalog } from '../www/fish-profile.js';
 const t = Math.floor((Date.now() - 3600000) / 180000) * 180000 + 80000;
 
@@ -101,6 +101,41 @@ test('密集队形只为实际查询到的领队计算游向', () => {
   assert.equal(layout.school.leaders.filter(Boolean).length, 1);
   for (const point of working.points.values()) assert.deepEqual(working.schoolFor(point), expected.get(point.id));
   assert.deepEqual([...working.school], [...expected]);
+});
+
+test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的结算', () => {
+  const w = world(), groups = new Map(), at = Math.ceil(t / 60000) * 60000;
+  w.data.tick = at - CONFIG.step;
+  for (const [i, id] of ['left', 'middle', 'right'].entries()) {
+    w.data.fishes[id] = { id, x: 20 + 2 * i, y: 20, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups), scenery = new Map();
+  w.stableFishRoster = () => roster;
+  const ordinals = new Map(roster.map((fish, i) => [fish.id, i]));
+  w.swimOrdinal = id => ordinals.get(id);
+  const poses = Float64Array.from(roster.flatMap(fish => [fish.x, fish.y, fish.facing, 0, 0]));
+  let columns = { grid: { doubles: poses, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3) };
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  const geometry = indexSchoolBodies(w, layout);
+  geometry.denseCrowd = true;
+  prepareDenseNeighbors(w, at);
+  let reads = 0;
+  const middle = geometry.points.get('middle');
+  let x = middle.x;
+  Object.defineProperty(middle, 'x', { get() { reads++; return x; }, set(value) { x = value; } });
+  const current = lifeContext(w, at, scenery, groups, layout);
+  assert.equal(current.schoolFor(middle).leader, 'left');
+  assert.deepEqual(current.packedAvoidance()('middle', w.data.fishes.middle), { dx: 1, dy: 0 });
+  assert.equal(reads, 0, '相同鱼位的近邻读取直接复用空闲时的索引');
+
+  w.data.fishes.middle.x = poses[5] = 100;
+  columns = { ...columns };
+  const edited = lifeContext(w, at, scenery, groups, layout);
+  assert.equal(edited.schoolFor(middle), undefined);
+  assert.equal(edited.packedAvoidance()('middle', w.data.fishes.middle), undefined);
+  assert(reads > 0, '权威鱼位改变后重新读取鱼体中心');
 });
 
 test('每条鱼的小性格稳定，创建、自然出生标识和旧鱼都有自然描述', () => {
