@@ -7,7 +7,7 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 
 // The stored sea supplies the phase of the simulation clock. An independent
 // half-second interval can fire just before a step is due, then skip a whole turn.
-export function startSimulationClock(readTick, update, { requestFrame, postTask } = {}) {
+export function startSimulationClock(readTick, update, { requestFrame, armDeadline } = {}) {
   const displayInterval = Math.ceil(1000 / 60);
   let frameWake;
   function observeFrame(wake) {
@@ -37,22 +37,14 @@ export function startSimulationClock(readTick, update, { requestFrame, postTask 
     }
     setTimeout(wake, delay);
     if (requestFrame) {
-      let checking = false;
-      function checkDeadline() {
-        if (triggered) return;
-        const remaining = due - Date.now();
-        if (remaining <= 0) wake();
-        else if (remaining <= displayInterval) postTask(checkDeadline);
-      }
+      let armed = false;
       function onFrame() {
         if (triggered) return;
         const remaining = due - Date.now();
-        if (remaining <= 0 || !postTask && remaining <= 2) wake();
-        else if (postTask && !checking && remaining <= displayInterval) {
-          // Chromium can delay even a short timer to the next display pulse.
-          // Yield to separate tasks until this deadline instead.
-          checking = true;
-          postTask(checkDeadline);
+        if (remaining <= 0) wake();
+        else if (!armed && remaining <= displayInterval) {
+          armed = armDeadline?.(due, wake);
+          if (!armed && remaining <= 2) wake();
         }
         if (!triggered) observeFrame(onFrame);
       }
@@ -163,6 +155,7 @@ export class SimulationClient {
     this.generation = undefined;
     this.followed = false;
     this.characterOwner = null;
+    this.clockAlarm = null;
     this.failure = null;
     const pending = this.pending;
     this.pending = null;
@@ -173,6 +166,12 @@ export class SimulationClient {
       this.pending = { resolve, reject };
       this.worker.postMessage(message, message.renderPort ? [message.renderPort] : undefined);
     });
+  }
+  armDeadline(due, wake) {
+    if (!this.worker) return false;
+    this.clockAlarm = { due, wake };
+    this.worker.postMessage({ clockDue: due });
+    return true;
   }
   atStepBoundary(commit) {
     return new Promise((resolve, reject) => {
@@ -282,7 +281,16 @@ export class SimulationClient {
   bindWorker(world, worker) {
     this.worker = worker;
     worker.onmessage = ({ data }) => {
-      if (this.worker !== worker || !this.pending) return;
+      if (this.worker !== worker) return;
+      if (data.clockDue !== undefined) {
+        const alarm = this.clockAlarm;
+        if (alarm?.due === data.clockDue) {
+          this.clockAlarm = null;
+          alarm.wake();
+        }
+        return;
+      }
+      if (!this.pending) return;
       const { resolve, reject } = this.pending;
       this.pending = null;
       if (data.error) reject(new Error(data.error)); else resolve(data.result);
