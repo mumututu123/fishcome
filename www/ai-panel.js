@@ -358,11 +358,11 @@ export function mountLocalAIPanel({
   });
 
   el.replyBtn.addEventListener('click', async () => {
-    const draftAtClick = String(getDraftText?.() || '').trim();
+    const draftAtClick = String(getDraftText?.() || '');
     cancelledByUser = false;
     try {
       const recent = (await getRecentChats?.()) || [];
-      const promptInput = buildReplyContextInput(recent, draftAtClick, activeProfile.defaultSeedPrompt);
+      const promptInput = buildReplyContextInput(recent, draftAtClick.trim(), activeProfile.defaultSeedPrompt);
       const reply = await bot.generate(promptInput);
       if (!reply) {
         if (!cancelledByUser) onToast('嘴替一时没接上梗，可以再试一次');

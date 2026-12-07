@@ -127,3 +127,44 @@ test('脱落海草沉积、编辑和付费造景复制后仍有有效来源', ()
   assert(world.apply({ id: crypto.randomUUID(), actor, t: now + 500, kind: 'sceneScale', scene: cell.entity, factor: 2, cost: 3 }).ok);
   assert(world.sceneCells(cell.entity).filter(c => c.id !== cell.id).every(c => !c.wild && c.payer === actor));
 });
+
+test('合流后的人工造景避让完整草茎，两边得到相同的新位置', () => {
+  const garden = new World(now), builder = new World(now, garden.id);
+  const plant = stem(garden, 30, 2);
+  const scene = { id: crypto.randomUUID(), actor: 'builder', t: now, kind: 'scene',
+    x: plant[0].x, y: plant[0].y - 1, cells: [glyph(0, 0, '#'), glyph(0, 1, '#')], cost: 2 };
+  assert.equal(garden.apply(scene).ok, false);
+  assert.equal(builder.apply(scene).ok, true);
+
+  const gardenBeforeJoin = garden.serialize();
+  garden.merge(builder.serialize());
+  builder.merge(gardenBeforeJoin);
+  for (const joined of [garden, builder]) {
+    assert.equal(joined.reconcileGeometry(now).waiting, 0);
+    assert.equal(joined.sceneCells(scene.id).length, 2);
+    for (const cell of plant) {
+      assert.equal(joined.data.chars[cell.id].kind, 'seaweed');
+      assert.equal(joined.sceneryMap().has(`${cell.x},${cell.y}`), false, '造景仍然覆盖海草');
+    }
+  }
+  assert.deepEqual(garden.data.scenes[scene.id], builder.data.scenes[scene.id]);
+});
+
+test('合流后聊天沉积避让仍然生长的海草，保留原字元身份', () => {
+  const old = new World(now);
+  const chat = { id: crypto.randomUUID(), kind: 'chat', actor: 'alice',
+    body: { nick: '甲', t: now, roots: [old.id], text: '鱼' } };
+  assert(old.addChat(chat).ok);
+  const { world } = restoreCheckpoint({ world: old.serialize(), lastOnlineAt: now }, now + CONFIG.offlineLife);
+  const [memory] = world.sceneCells('chat-floor');
+  const garden = new World(world.data.terrain.createdAt, world.data.terrain.seed);
+  const plant = stem(garden, memory.x, garden.floorAt(memory.x) - memory.y);
+  assert.equal(plant.at(-1).y, memory.y);
+  world.merge(garden.serialize());
+  world.reconcileGeometry();
+  assert.equal(world.data.chars[memory.id].ch, '鱼');
+  for (const cell of plant) {
+    assert.equal(world.data.chars[cell.id].kind, 'seaweed');
+    assert.equal(world.sceneryMap().has(`${cell.x},${cell.y}`), false, '聊天沉积仍然覆盖海草');
+  }
+});

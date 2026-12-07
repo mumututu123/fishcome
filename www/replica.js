@@ -1,4 +1,4 @@
-import { CONFIG, chooseClaim, hash, replicaSourceRows, validateLifeAndLegends, validGlyph, validateOperation } from './engine.js';
+import { CONFIG, World, chooseClaim, hash, replicaSourceRows, validateLifeAndLegends, validGlyph, validateOperation } from './engine.js';
 import { subscribeSimulationChanges } from './simulation-changes.js';
 import { verifyEnvelope } from './storage.js';
 import { verifyReferral } from './referral.js';
@@ -35,24 +35,38 @@ export async function verifyChats(messages = {}, store, current = {}, roots) {
     } else if (!await verifyEnvelope(message)) throw new Error('聊天签名无效');
   }
 }
-// Local starts and explicit imports can repair recognizable legacy data.
-// Every correction goes back through the full network verifier.
+// Only a local checkpoint can carry derived cells created with the browser's
+// previous Unicode tables. Incoming peers must already use the shared rules.
+const legacyChatFloor = Symbol('local chat floor migration');
+async function verifyLocalFloor(data, archived, store, options) {
+  const migration = { needed: false };
+  await verifyReplica(data, archived, store, { ...options, [legacyChatFloor]: migration });
+  if (!migration.needed) return data;
+
+  await verifyChats(data.chatSources);
+  const world = new World(data.tick, undefined, { populate: false });
+  world.data = { ...data, chars: { ...data.chars }, scenes: { ...data.scenes } };
+  world.reconcileChatFloor();
+  await verifyReplica(world.data, archived, store, options);
+  options.diagnostics?.record('info', options.context ?? 'checkpoint', '已按聊天原文恢复旧版海底文字');
+  return world.data;
+}
 export async function verifyLocalCheckpoint(data, archived, store, options = {}) {
   const { diagnostics, context = 'checkpoint' } = options;
-  try { await verifyReplica(data, archived, store, options); return data; }
+  try { return await verifyLocalFloor(data, archived, store, options); }
   catch (error) {
     const birth = repairLocalBirthTimes(data, archived), repaired = repairLocalMagma(birth);
     if (repaired === data) {
       diagnostics?.record('warn', context, `本地自动修复未命中：${error.message}`);
       throw error;
     }
-    await verifyReplica(repaired, archived, store, { ...options, context: `${context}:repaired` });
+    const verified = await verifyLocalFloor(repaired, archived, store, { ...options, context: `${context}:repaired` });
     if (birth !== data) diagnostics?.record('info', context, '本地旧版出生时间已自动修复');
     if (repaired !== birth) diagnostics?.record('info', context, '本地旧版岩浆移动记录已自动修复');
-    return repaired;
+    return verified;
   }
 }
-export async function verifyReplica(data, extra = {}, store, { current = {}, context: ctx = 'replica', diagnostics, mergeCut = false } = {}) {
+export async function verifyReplica(data, extra = {}, store, { current = {}, context: ctx = 'replica', diagnostics, mergeCut = false, [legacyChatFloor]: migration } = {}) {
   const version = sourceVersions.get(current), archiveRevision = store?.revision;
   if (!data || data.protocol !== 1 || !data.roots || !data.chars || !data.fishes || !data.scenes || !data.ops || Object.keys(data.chars).length > 100000 || Object.keys(data.ops).length > 500000) throw new Error('世界快照不兼容或超出首版规模');
   if (data.terrain && !validTerrain(data.terrain, data.roots)) throw new Error('固定海底地形被修改或无效');
@@ -111,7 +125,13 @@ export async function verifyReplica(data, extra = {}, store, { current = {}, con
     if (c.chat) {
       const message = data.chatSources?.[c.chat] || current.chatSources?.[c.chat] || extra.chatSources?.[c.chat] || extra.chats?.[c.chat], floor = data.scenes[CHAT_FLOOR] || current.scenes?.[CHAT_FLOOR] || extra.scenes?.[CHAT_FLOOR];
       if (message && !sourceGlyphs.has(c.chat)) sourceGlyphs.set(c.chat, new Map(chatGlyphs(message.body.text).map(glyph => [glyph.index, glyph.ch])));
-      if (!message || id !== chatCellId(message, c.chatIndex) || sourceGlyphs.get(c.chat).get(c.chatIndex) !== c.ch || c.color !== chatColor(hash(message.actor)) || c.payer !== '' || c.kind !== 'scene' || c.entity !== CHAT_FLOOR || c.path.length || c.x < 0 || c.x >= CONFIG.width || c.y < 0 || c.y >= CONFIG.depth || floor?.x !== 0 || floor?.y !== 0 || !floor.fixed) throw new Error('聊天沉积缺少合法来源或被修改');
+      if (!message || id !== chatCellId(message, c.chatIndex) || c.color !== chatColor(hash(message.actor)) || c.payer !== '' || c.kind !== 'scene' || c.entity !== CHAT_FLOOR || c.path.length || c.x < 0 || c.x >= CONFIG.width || c.y < 0 || c.y >= CONFIG.depth || floor?.x !== 0 || floor?.y !== 0 || !floor.fixed) throw new Error('聊天沉积缺少合法来源或被修改');
+      if (sourceGlyphs.get(c.chat).get(c.chatIndex) !== c.ch) {
+        if (!migration || message !== data.chatSources?.[c.chat] || typeof c.ch !== 'string' || !c.ch ||
+            !Number.isInteger(c.chatIndex) || c.chatIndex < 0 || c.chatIndex >= message.body.text.length ||
+            !message.body.text.includes(c.ch)) throw new Error('聊天沉积缺少合法来源或被修改');
+        migration.needed = true;
+      }
       continue;
     }
     if (c.ghost) {

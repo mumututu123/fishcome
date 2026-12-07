@@ -404,6 +404,8 @@ export function beginCheckpoint(store, prior, checkpoint, options, done, fail) {
       sources.set(field, world[field]); world[field] = {};
     }
   }
+  // The sender publishes this row to its live world only after the transaction commits.
+  if (options.chat) sources.set('chats', { ...data.chats, [options.chat.id]: options.chat });
   const head = { format: FORMAT, revision: crypto.randomUUID(), legacy: prior?.legacy, lengths: {}, checkpoint: structuredClone({ ...checkpoint, world }) };
   let mirror = false;
   if (options.legacyBundle) {

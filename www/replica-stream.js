@@ -1,7 +1,7 @@
 import { worldTables } from './simulation-changes.js';
 import { CONFIG } from './engine.js';
 import { DAY, shanghaiDay } from './fish-status.js';
-import { decodeReplicaRowDelta, encodeReplicaRowDelta, replicaRowBase } from './replica-row-delta.js';
+import { coalesceStepFields, committedStepFields, decodeReplicaRowDelta, defineTravelRows, encodeReplicaRowDelta, replicaRowBase } from './replica-row-delta.js';
 
 // One record per line lets the receiver assemble tables without retaining the wire text.
 // A record may span several signed pages, including in the middle of a surrogate pair.
@@ -167,11 +167,18 @@ export async function fitsLegacyEnvelope(body, budget) {
 export function coalesceWorld(pending, next) {
   if (!pending || !next.delta) return next;
   const { swims, ...header } = next;
-  const world = { ...next.world };
-  for (const field of worldTables) {
-    if (field === 'roots' || field === 'bubbles' || field === 'contacts' || !pending.world[field]) continue;
-    world[field] = { ...pending.world[field], ...world[field] };
+  const step = pending.delta && coalesceStepFields(pending.world, next.world);
+  const world = {};
+  for (const field of new Set([...Object.keys(next.world), ...worldTables])) {
+    if (step?.poses && field === 'fishes') {
+      Object.defineProperty(world, field, { enumerable: true, get: () => step.poses.table() });
+    } else if (step?.trips && field === 'travel') {
+      defineTravelRows(world, step.trips);
+    } else if (worldTables.has(field) && field !== 'roots' && field !== 'bubbles' && field !== 'contacts' && pending.world[field]) {
+      world[field] = { ...pending.world[field], ...next.world[field] };
+    } else if (Object.hasOwn(next.world, field)) world[field] = next.world[field];
   }
+  if (step) committedStepFields.set(world, step);
   return { ...header, ...(Number.isFinite(pending.fromTick) && { fromTick: pending.fromTick }), delta: pending.delta, world };
 }
 
@@ -401,13 +408,14 @@ export class ReplicaTransfers {
     let state = this.incoming.get(key);
     if (!state) {
       if (direct && index > 0) { await acknowledge(0); return false; }
-      if (this.incoming.size >= 16 || !live && index > 16) throw new Error('世界分块接收队列已满');
+      if (this.incoming.size >= 16) throw new Error('世界分块接收队列已满');
       state = { kind, actor: message.actor, next: 0, pending: new Map(), reader: new ReplicaReader(frame) };
       this.incoming.set(key, state);
     }
-    // A live edge has one update in flight, but decompressing and verifying
-    // its pages can finish out of order. The shared byte budget below still applies.
-    if (state.kind !== kind || state.actor !== message.actor || state.reader.frame !== frame || !live && index > state.next + 16 ||
+    // Direct handshakes wait for each acknowledgement. Pages on other streams
+    // can arrive over different paths or finish verification out of order.
+    // Those streams share the same receive memory limit below.
+    if (state.kind !== kind || state.actor !== message.actor || state.reader.frame !== frame || direct && index > state.next + 16 ||
         state.endIndex !== undefined && (index > state.endIndex || last && index !== state.endIndex)) throw new Error('世界分块版本不一致');
     if (last) state.endIndex = index;
     if (index < state.next || state.pending.has(index)) {

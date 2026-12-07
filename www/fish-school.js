@@ -5,10 +5,16 @@ export function schoolMembership(ordered, sources, neighbors, eligible, motion, 
   const positions = new Uint32Array(ordered.length), possible = new Array(ordered.length);
   // For dense dependencies or many requests the ordinary forward pass is cheaper.
   let budget = Math.min(256, ordered.length), full;
+  let remainingCandidates = ordered.length;
   function assignedBefore(point, stop) {
     const i = point.slot;
     if (owners[i]) return owners[i] <= stop;
-    const leaders = possible[i] ??= sources(point);
+    let leaders = possible[i];
+    if (!leaders) {
+      leaders = possible[i] = sources(point);
+      remainingCandidates -= leaders.length;
+      if (remainingCandidates <= 0) { full = all(); return true; }
+    }
     let cursor = positions[i];
     while (!full && cursor < leaders.length && leaders[cursor] < stop) {
       resolve(leaders[cursor++]);
