@@ -1,5 +1,5 @@
 import { CONFIG, EYES, key, hash, bounds, sightRadius } from './engine.js';
-import { LIFE, idleMotion, wanderDirection } from './life.js';
+import { LIFE, idleMotion, openPlanktonCells, wanderDirection, weatherAt } from './life.js';
 import { POPULATION, illnessOf } from './population.js';
 import { motionOrder, commitUnit, nextPoseAt } from './breeding.js';
 import { WORLD_WIDTH, MAX_FLOOR, wrapX, deltaX } from './geography.js';
@@ -125,6 +125,26 @@ function seekMeal(world, id, fish, cells, pair, center, foodsNear, canEat, eyes)
   }
   if (best) return { dx: Math.sign(deltaX(best.x, midX)), dy: Math.sign(best.y - midY) };
 }
+const planktonSight = new WeakMap();
+const maxSight = () => Math.max(CONFIG.sightShallow, CONFIG.sightDeep);
+export function preparePlanktonSight(world, tick) {
+  const weather = weatherAt(world.data, tick), publication = world.movingPopulation;
+  if (weather.type !== 'plankton' || (world.data.life?.bloomThrough?.[weather.seed] ?? -1) >= weather.slot ||
+      !publication || publication.version !== world.poseRevision?.() || world.charValues('food', 'seaweed').length) return;
+  const { grid, groups, version } = publication;
+  const foods = Array.from(openPlanktonCells(world, weather, grid, world.sceneryMap()), ([, food]) => food);
+  if (!foods.length) return;
+  const nearby = grid.ownersNear(foods, maxSight());
+  if (!nearby) return;
+  const visible = foodSight(foods), directions = [], canPursue = () => true;
+  // Newly released plankton has one glyph. The distance ranking therefore
+  // doesn't need the fish's feeding or illness state until settlement.
+  for (const [id, cells, , swimmer] of grid.swimmers(world, CONFIG.speed)) if (swimmer?.hull && nearby[swimmer.slot]) {
+    directions[swimmer.slot] = seekMeal(world, id, swimmer.fish, cells, null, swimmer.hull.bounds, visible, canPursue, swimmer.eyes) ?? null;
+  }
+  planktonSight.set(world, { tick, grid, groups, version, foods, nearby, directions });
+}
+
 function swimWhenIdle(world, id, fish, center, now, ambient, midpoint, direction) {
   if (ambient) {
     midpoint.x = fish.x + fish.facing * (center.minX + center.maxX) / 2;
@@ -200,7 +220,14 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   const layout = grid.layout, { fishes, breeding } = world.data;
   const singles = grid.swimmers(world, CONFIG.speed);
   const freeIntents = ambient && world.stableFishRoster;
-  const nearFood = freeIntents && foodsNear && grid.ownersNear(edible, Math.max(CONFIG.sightShallow, CONFIG.sightDeep));
+  const ready = planktonSight.get(world);
+  if (ready) planktonSight.delete(world);
+  const prepared = ready?.tick === now && ready.grid === grid && ready.groups === groups && ready.version === world.poseRevision?.() &&
+    ready.foods.length === edible.length && edible.every((food, i) => {
+      const expected = ready.foods[i];
+      return food.id === expected.id && food.x === expected.x && food.y === expected.y && food.ch === expected.ch;
+    }) ? ready : undefined;
+  const nearFood = freeIntents && foodsNear && (prepared?.nearby ?? grid.ownersNear(edible, maxSight()));
   if (freeIntents) planFreeSwimming(grid, singles, now);
   const ordered = motionOrder(world, groups, layout, singles);
   const prior = world.currentSwimColumns?.(), batch = world.beginSwimBatch?.();
@@ -219,6 +246,12 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   const list = packed && [], byOrder = packed && [];
   const midpoint = { x: 0, y: 0 }, idleDirection = { dx: 0, dy: 0 };
   let start = 0, count = 0, rank = 0, allWander = true, travelDay, escape;
+
+  function mealFor(id, fish, cells, pair, center, sight, swimmer) {
+    const direction = !pair && prepared ? prepared.directions[swimmer?.slot] : undefined;
+    if (direction !== undefined) return direction && canEat(id) ? direction : undefined;
+    return seekMeal(world, id, fish, cells, pair, center, sight, canEat, swimmer?.eyes);
+  }
 
   function publishPose(fish, ordinal, rank) {
     const { x, y, facing, cx, cy } = fish;
@@ -263,7 +296,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     const intended = freeIntents && swimmer.intended;
     const planned = intended && now - fish.lastFed >= CONFIG.hunger ? intended : undefined;
     const center = swimmer.hull.bounds;
-    const meal = sight && seekMeal(world, id, fish, cells, null, center, sight, canEat, swimmer.eyes);
+    const meal = sight && mealFor(id, fish, cells, null, center, sight, swimmer);
     const intent = meal || planned;
     let heading;
     if (intent) heading = swimHeading(intent);
@@ -359,7 +392,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     let trail = 4;
     if (!waiting) {
       const center = hull?.bounds || bounds(cells);
-      const direction = sight && seekMeal(world, id, f, cells, pair, center, sight, canEat, swimmer?.eyes) ||
+      const direction = sight && mealFor(id, f, cells, pair, center, sight, swimmer) ||
         planned || swimWhenIdle(world, id, f, center, now, ambient, midpoint, idleDirection);
       const avoid = swimmer ? avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3] : hash('avoid:' + id + ':' + phase) & 3;
       if (pair) for (const member of pair.members) grid.update(member, groups.get(member.id) || [], true);

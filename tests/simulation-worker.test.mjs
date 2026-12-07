@@ -7,11 +7,12 @@ import { WorkerSimulation, simulationBuffers } from '../www/simulation-worker.js
 import { expandSimulationPatch } from '../www/simulation-delta.js';
 import { SimulationRows } from '../www/simulation-rows.js';
 import { applyBondIntervals, compareBondIntervals } from '../www/bond-interval.js';
-import { LIFE, indexSchoolBodies, lifeContext, prepareDenseNeighbors, updateLife } from '../www/life.js';
+import { LIFE, indexSchoolBodies, lifeContext, planktonSource, prepareDenseNeighbors, updateLife, weatherAt } from '../www/life.js';
 import { applyInputRows, setParticipantName, subscribeBeforeSimulationPatch, worldEdited, worldRevision } from '../www/simulation-changes.js';
 import { CONTACT_TIME, updateContacts } from '../www/breeding.js';
 import { orderedCheckpoint } from '../www/ordered-session.js';
 import { FishStepProof } from '../www/fish-step-proof.js';
+import { preparePlanktonSight } from '../www/swimming.js';
 import { makeFishWorld } from './capacity-fish.mjs';
 
 const start = Date.UTC(2025, 5, 15, 12, 17);
@@ -1620,6 +1621,40 @@ test('眼睛没看见食物时可批量避让，看见时仍优先游向食物',
   assert(!searched.includes('far'), '只落入食物粗筛范围的鱼应继续用已计算的避让方向');
   assert.equal(sea.data.fishes.still.x, 80);
   assert(!searched.includes('still'), '预先算出的静止方向也应跳过逐鱼计算');
+});
+
+test('浮游食物只复用已确认的视野，按结算时的进食状态选择', t => {
+  const tick = 1796627880433, base = tick - CONFIG.step;
+  const world = makeFishWorld(World, 3, CONFIG.width, { now: base, spacingX: 20 });
+  const weather = weatherAt(world.data, tick);
+  assert.equal(weather.type, 'plankton');
+  const source = planktonSource(world.data, weather.seed, weather.slot, 0), [id] = Object.keys(world.data.fishes);
+  Object.assign(world.data.fishes[id], { x: (source.x + 12) % CONFIG.width, y: source.y });
+  function open() {
+    const worker = new WorkerSimulation();
+    worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+    worker.receive({ kind: 'ready' });
+    return worker;
+  }
+  const extra = { id: 'late-food', kind: 'food', entity: '', x: (source.x + 11) % CONFIG.width, y: source.y, born: base, fall: 0, ch: '食', path: [] };
+  for (const change of ['fed', 'food', 'pose']) {
+    const normal = open(), prepared = open(), sea = prepared.world;
+    const snapshot = () => JSON.stringify([sea.data.tick, sea.data.life.bloomThrough, sea.data.chars, sea.data.fishes]);
+    const before = snapshot(), grid = sea.movementGrid(sea.fishGroups());
+    const near = t.mock.method(grid, 'ownersNear');
+    preparePlanktonSight(sea, tick);
+    assert.equal(snapshot(), before, '预备不生成食物或更改鱼位');
+    assert.equal(near.mock.callCount(), 1, '按已确认的占位预备一次视野');
+    for (const worker of [normal, prepared]) {
+      const fish = worker.world.data.fishes[id];
+      if (change === 'fed') fish.lastFed = base;
+      if (change === 'pose') fish.x = (fish.x + 4) % CONFIG.width;
+    }
+    const foods = change === 'food' ? [[extra.id, extra]] : [];
+    const step = { kind: 'step', base, names: [], foods };
+    assert.deepEqual(prepared.receive(structuredClone(step)), normal.receive(structuredClone(step)));
+    assert.equal(near.mock.callCount(), change === 'fed' ? 1 : 2, '鱼位或食物名单改变后须重查视野');
+  }
 });
 
 test('大鱼群接入时为首步准备已确认鱼位，接入后改位则重新建索引', () => {

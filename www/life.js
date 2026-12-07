@@ -739,14 +739,20 @@ export function idleMotion(world, fish, now, context, center, direction) {
   if (context.weather.type === 'light' && phase % 3 === 0) dy = Math.sign(lightDepth(context.weather) - point.y);
   return writeDirection(direction, dx, dy);
 }
+export function* openPlanktonCells(world, weather, fish, occupied) {
+  for (let index = 0; index < 10; index++) {
+    const initial = planktonSource(world.data, weather.seed, weather.slot, index);
+    if (initial && !world.data.chars[initial.id] && world.waterAt(initial.x, initial.y) &&
+        !fish.has(initial.x, initial.y) && !occupied.has(worldKey(initial.x, initial.y))) yield [index, initial];
+  }
+}
 export function spawnPlankton(world, now) {
   const life = state(world, now), weather = weatherAt(world.data, now);
   if (weather.type !== 'plankton' || (life.bloomThrough[weather.seed] ?? -1) >= weather.slot) return;
   life.bloomThrough[weather.seed] = weather.slot;
   const fish = world.movementGrid(world.fishGroups()), occupied = world.sceneryMap();
   for (const cell of world.charValues('food', 'seaweed')) occupied.set(worldKey(cell.x, cell.y), cell);
-  for (let index = 0; index < 10; index++) {
-    const initial = planktonSource(world.data, weather.seed, weather.slot, index); if (!initial || world.data.chars[initial.id] || !world.waterAt(initial.x, initial.y) || fish.get(initial.x, initial.y) || occupied.has(worldKey(initial.x, initial.y))) continue;
+  for (const [index, initial] of openPlanktonCells(world, weather, fish, occupied)) {
     world.data.chars[initial.id] = { ...initial, created: initial.born, payer: '', kind: 'food', entity: '', fall: 0, path: [], plankton: { seed: weather.seed, slot: weather.slot, index } }; world.dirty = true;
   }
 }

@@ -3,6 +3,7 @@ import { BodyLayout } from './motion-hull.js';
 import { contactRoster } from './breeding.js';
 import { indexContactBodies } from './breeding-contacts.js';
 import { LIFE, familiarFishIds, indexSchoolBodies, prepareDenseNeighbors } from './life.js';
+import { preparePlanktonSight } from './swimming.js';
 import { World, CONFIG, indexEcologyCharacters } from './engine.js';
 import { shanghaiDay } from './fish-status.js';
 import { characterPositionFields, worldTables } from './simulation-changes.js';
@@ -940,6 +941,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlob
           // to build its own index if the clock, world, or geometry changed.
           if (simulation.world === world && world.data.tick === data.tick && Date.now() < next - CONFIG.step / 4) {
             prepareDenseNeighbors(world, next);
+            preparePlanktonSight(world, next);
           }
         }, delay);
       }
