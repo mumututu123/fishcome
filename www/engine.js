@@ -897,7 +897,9 @@ export class World {
         if (!Object.hasOwn(incomingRows, id)) continue;
         const incoming = incomingRows[id];
         const obj = type === 'fishes' && id.startsWith('born:') ? canonicalBirthFish(incoming, birthOf(id)) : incoming, old = table[id];
-        if (!old || (obj.posAt || 0) > (old.posAt || 0) || ((obj.posAt || 0) === (old.posAt || 0) && JSON.stringify(obj).localeCompare(JSON.stringify(old)) > 0)) {
+        const at = obj.posAt || 0, previousAt = old?.posAt || 0;
+        if (!old || at > previousAt || at === previousAt &&
+          !sameRecord(obj, old) && JSON.stringify(obj).localeCompare(JSON.stringify(old)) > 0) {
           if (changes && (!old || old.x !== obj.x || old.y !== obj.y || old.facing !== obj.facing)) changes[type].add(id);
           if (winners) winners[id] = obj;
           else table[id] = detachReplicaRecord(obj);

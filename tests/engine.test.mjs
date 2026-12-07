@@ -88,6 +88,29 @@ test('同一食物的更新位置在副本合并中保留', () => {
   const w = new World(t), f = op('food', { x: 10, y: 0, ch: '口', color: '#ffeeaa', cost: 1 }); w.apply(f);
   const old = w.serialize(); w.data.chars[f.id].y = 10; w.data.chars[f.id].moveAt = t + 1000; w.merge(old); assert.equal(w.data.chars[f.id].y, 10);
 });
+test('合流时未变的同刻鱼位和造景可直接保留，同刻冲突仍按原顺序裁决', tctx => {
+  const world = new World(t), id = fish(world, [cell(0, 0), cell(1, 0)]);
+  const scene = op('scene', { x: 60, y: 20, cells: [cell(0, 0), cell(1, 0)], cost: 2 });
+  assert(world.apply(scene).ok);
+  const incoming = world.serialize(), localFish = world.data.fishes[id], localScene = world.data.scenes[scene.id];
+  const unchanged = new Set([localFish, localScene, incoming.fishes[id], incoming.scenes[scene.id]]);
+  const stringify = JSON.stringify;
+  const observed = tctx.mock.method(JSON, 'stringify', (value, ...args) => {
+    if (unchanged.has(value)) throw new Error('未变的位置无需重新编码');
+    return stringify(value, ...args);
+  });
+  world.merge(incoming);
+  observed.mock.restore();
+  assert.equal(world.data.fishes[id], localFish);
+  assert.equal(world.data.scenes[scene.id], localScene);
+  for (const [table, key] of [['fishes', id], ['scenes', scene.id]]) {
+    const local = world.data[table][key], remote = incoming[table][key];
+    remote.x += 10;
+    const winner = stringify(remote).localeCompare(stringify(local)) > 0 ? remote : local;
+    world.merge(incoming);
+    assert.deepEqual(world.data[table][key], winner);
+  }
+});
 test('合流景物避开鱼及其他景物，完整保留作品且重复安置稳定', () => {
   const a = new World(t), b = new World(t), id = fish(a, [cell(0, 0), cell(1, 0)], 30, 20);
   for (const [w, who] of [[a, 'a'], [b, 'b']]) assert(w.apply(op('scene', { x: 32, y: 20, cells: [cell(0, 0, '木'), cell(1, 0, '石')], cost: 2 }, who)).ok);
