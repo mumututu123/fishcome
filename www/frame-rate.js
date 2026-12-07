@@ -1,3 +1,6 @@
+const frameAt60Hz = 1000 / 60;
+const presentationBudget = 20;
+
 // The browser supplies display opportunities. A committed step wakes the default
 // view; an explicit rate keeps its own phase even when it does not divide the display rate.
 export class SeaFrames {
@@ -17,6 +20,7 @@ export class SeaFrames {
   setTab(hidden, resume) {
     if (this.pending !== null) cancelAnimationFrame(this.pending);
     this.pending = null;
+    this.clearCommit();
     this.hidden = hidden;
     if (!hidden) {
       // A second switch can interrupt the first catch-up. Keep its time
@@ -50,12 +54,38 @@ export class SeaFrames {
     this.deadline = 0;
     this.lead = 0;
     this.freshStep = false;
+    this.clearCommit();
     this.refresh();
   }
 
+  waitForCommit(id, now = performance.now()) {
+    if (!(this.rate * this.step > 1000) || 1000 / this.rate <= presentationBudget) return;
+    // Let the new positions use the due frame. Keep the previous positions
+    // drawable if the result is still pending after the short wait.
+    this.pendingCommit = { id, until: now + frameAt60Hz };
+  }
+
+  clearCommit(id) {
+    if (id !== undefined && this.pendingCommit?.id !== id) return;
+    this.pendingCommit = undefined;
+    if (this.commitTimer !== undefined) {
+      clearTimeout(this.commitTimer);
+      this.commitTimer = undefined;
+      if (id !== undefined) this.releaseCommitFrame();
+    }
+  }
+
+  releaseCommitFrame = () => {
+    this.commitTimer = undefined;
+    this.pendingCommit = undefined;
+    if (!this.hidden && this.active && !this.resume) this.drawDue(performance.now());
+  };
+
   committed() {
+    const advanced = this.readTick?.() > this.settledTick;
+    if (advanced) this.clearCommit();
     const followsSteps = this.rate === null || this.rate * this.step >= 1000;
-    if (followsSteps && !this.resume && this.readTick?.() > this.settledTick) this.freshStep = true;
+    if (followsSteps && !this.resume && advanced) this.freshStep = true;
     if (this.rate === null || this.resume) this.refresh(false);
     return this.freshStep;
   }
@@ -101,8 +131,10 @@ export class SeaFrames {
   frame = now => {
     this.pending = null;
     if (this.hidden || !this.active) return;
+    const displayInterval = now - this.lastRefresh;
+    this.lastRefresh = now;
     if (this.resume && !this.readyAfterReturn(now)) { this.schedule(); return; }
-    this.drawDue(now);
+    this.drawDue(now, displayInterval);
     if (this.rate !== null) this.schedule();
   };
 
@@ -110,13 +142,23 @@ export class SeaFrames {
     if (this.freshStep && !this.hidden && this.active && !this.resume) this.drawDue(now);
   };
 
-  drawDue(now) {
+  drawDue(now, displayInterval) {
     const interval = this.rate === null ? 0 : 1000 / this.rate;
     // Animation timestamps are rounded by the browser.
     const due = interval && now + 0.1 >= this.deadline - this.lead;
     const early = interval && this.freshStep && this.deadline - now < interval;
     const refreshed = this.dirty && (!interval || this.immediate || this.snap);
     if ((refreshed || due || early) && (!this.canDraw || this.canDraw())) {
+      if (this.pendingCommit && !this.resume && !this.freshStep && !refreshed) {
+        // Leave two observed display intervals for submission and presentation.
+        const cutoff = Math.min(this.pendingCommit.until, this.lastDraw + interval + presentationBudget - 2 * displayInterval);
+        const remaining = cutoff - performance.now();
+        if (remaining > 0 && displayInterval > 0) {
+          this.commitTimer ??= setTimeout(this.releaseCommitFrame, remaining);
+          return;
+        }
+      }
+      if (this.commitTimer !== undefined) this.clearCommit();
       this.dirty = false;
       if (due || early) {
         // Ease back to the scheduled phase. Leave room for a missed display
@@ -129,6 +171,7 @@ export class SeaFrames {
       const snap = this.snap || Boolean(this.resume);
       this.snap = this.immediate = false;
       this.draw(now, snap);
+      this.lastDraw = now;
       this.settledTick = this.readTick?.();
     }
   }

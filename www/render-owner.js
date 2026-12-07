@@ -73,12 +73,21 @@ function updateView({ dimensions: received, ...view }) {
 }
 
 onmessage = ({ data }) => {
-  if (data.offer) { inbox.offer(data.offer); return; }
-  if (data.cancel !== undefined) { inbox.cancel(data.cancel); return; }
+  if (data.offer) {
+    if (data.offer.generation === generation) frames.waitForCommit(data.offer.id);
+    inbox.offer(data.offer);
+    return;
+  }
+  if (data.cancel !== undefined) {
+    inbox.cancel(data.cancel);
+    frames.clearCommit(data.cancel);
+    return;
+  }
   if (data.canvas) painter = new Renderer(data.canvas, data.view.dimensions);
   if (data.view) updateView(data.view);
   if (data.base) {
     generation = data.generation;
+    frames.clearCommit();
     inbox.reset(generation);
     world = new World(data.base.tick, 'draw-owner', { populate: false });
     world.data = { ...world.data, ...data.base };
