@@ -151,7 +151,6 @@ export class SimulationClient {
     this.generation = undefined;
     this.followed = false;
     this.characterOwner = null;
-    this.clockAlarm = null;
     this.failure = null;
     const pending = this.pending;
     this.pending = null;
@@ -164,10 +163,13 @@ export class SimulationClient {
     });
   }
   armDeadline(due, wake) {
-    if (!this.worker) return false;
-    if (this.clockAlarm?.wake === wake) return true;
-    this.clockAlarm = { due, wake };
-    this.worker.postMessage({ clockDue: due });
+    if (this.clockAlarm?.wake !== wake) this.clockAlarm = { due, wake };
+    const alarm = this.clockAlarm, worker = this.worker;
+    if (!worker) return false;
+    if (alarm.worker !== worker) {
+      alarm.worker = worker;
+      worker.postMessage({ clockDue: due });
+    }
     return true;
   }
   atStepBoundary(commit) {
@@ -302,6 +304,11 @@ export class SimulationClient {
       pending?.reject(error);
     };
     worker.onerror = worker.onmessageerror = failed;
+    // The next display pulse may be after the deadline. Keep its wake when
+    // replacing the worker during the interval already booked by the page.
+    const alarm = this.clockAlarm;
+    if (alarm?.due > Date.now()) this.armDeadline(alarm.due, alarm.wake);
+    else this.clockAlarm = null;
   }
   async loadWorld(world, valid, worker, characters, hashes, positions, rebase) {
     const values = {}, tables = [];

@@ -131,7 +131,7 @@ test('预订显示回调的计时器晚一帧时，仍能赶上到期的显示�
   assert.deepEqual(updates, [1500]);
 });
 
-test('同一步每个线程只预约一次，换过线程后仍按期唤醒结算', t => {
+test('同一步每个线程只预约一次，最后一次显示回调后换线程也按期唤醒', t => {
   let now = 1000, frame;
   const timers = [], updates = [], alarms = [];
   t.mock.method(Date, 'now', () => now);
@@ -169,10 +169,9 @@ test('同一步每个线程只预约一次，换过线程后仍按期唤醒结�
   advance(1492);
   frame();
   assert.deepEqual(alarms, [['旧线程', 1500]]);
+  advance(1494);
   client.close();
   client.bindWorker(world, clockWorker('新线程'));
-  advance(1494);
-  frame();
   assert.deepEqual(alarms, [['旧线程', 1500], ['新线程', 1500]]);
   advance(1499);
   assert.deepEqual(updates, [], '显示在到期前经过时不能提前结算');
