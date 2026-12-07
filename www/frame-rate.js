@@ -139,10 +139,13 @@ export class SeaFrames {
     this.pending = null;
     if (this.hidden || !this.active) return;
     const displayInterval = now - this.lastRefresh;
+    // One missed pulse should not hide a recent display opportunity from the commit reservation.
+    const reservationInterval = displayInterval * 2 >= presentationBudget && this.displayInterval > 0
+      ? Math.min(displayInterval, this.displayInterval) : displayInterval;
     this.displayInterval = displayInterval;
     this.lastRefresh = now;
     if (this.resume && !this.readyAfterReturn(now)) { this.schedule(); return; }
-    this.drawDue(now, displayInterval);
+    this.drawDue(now, reservationInterval);
     if (this.rate !== null) this.schedule();
   };
 
@@ -150,16 +153,16 @@ export class SeaFrames {
     if (this.freshStep && !this.hidden && this.active && !this.resume) this.drawDue(now);
   };
 
-  drawDue(now, displayInterval) {
+  drawDue(now, reservationInterval) {
     const interval = this.rate === null ? 0 : 1000 / this.rate;
     // Animation timestamps are rounded by the browser.
     const due = interval && now + 0.1 >= this.deadline - this.lead;
     const early = interval && this.freshStep && this.deadline - now < interval;
     const refreshed = this.dirty && (!interval || this.immediate || this.snap);
     if ((refreshed || due || early) && (!this.canDraw || this.canDraw())) {
-      if (!this.resume && !this.freshStep && !refreshed && displayInterval > 0) {
+      if (!this.resume && !this.freshStep && !refreshed && reservationInterval > 0) {
         if (!this.pendingCommit && due && interval > presentationBudget && this.rate * this.step > 1000 &&
-            displayInterval * 2 < presentationBudget && this.reservedAfterTick !== this.readTick?.()) {
+            reservationInterval * 2 < presentationBudget && this.reservedAfterTick !== this.readTick?.()) {
           const startsIn = this.stepIn?.();
           // Avoid submitting old positions just before the worker starts the new step.
           if (startsIn >= 0 && startsIn <= upcomingStepWindow) {
@@ -168,7 +171,7 @@ export class SeaFrames {
         }
         if (this.pendingCommit) {
           const intervals = this.pendingCommit.expected ? 1 : 2;
-          const cutoff = Math.min(this.pendingCommit.until, this.lastDraw + interval + presentationBudget - intervals * displayInterval);
+          const cutoff = Math.min(this.pendingCommit.until, this.lastDraw + interval + presentationBudget - intervals * reservationInterval);
           const remaining = cutoff - performance.now();
           if (remaining > 0) {
             if (this.pendingCommit.expected) this.reservedAfterTick = this.readTick?.();

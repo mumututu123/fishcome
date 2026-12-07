@@ -218,6 +218,27 @@ test('屏幕刷新间隔较长时，按时提交结算前的个人帧', t => {
   assert.deepEqual(drawn, [0, 34]);
 });
 
+test('屏幕漏过刷新时点后，结算仍能用上本次到期的个人帧', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 0, tick = 0;
+  t.mock.method(performance, 'now', () => clock);
+  const drawn = [], frames = new SeaFrames(now => {
+    drawn.push([tick, now]);
+    clock += 0.6;
+  }, { readTick: () => tick, step: 500, stepIn: () => 77.57 - clock, request: () => 1 });
+  const frame = now => { clock = now; frames.frame(now); };
+  frames.setRate(30);
+  for (const now of [0, 7.34, 14.68, 22.02, 27.66, 35, 42.34, 77.4]) frame(now);
+  assert.deepEqual(drawn, [[0, 0], [0, 35]], '刷新跳过几个时点后，旧画面仍应让出即将结算的帧');
+  clock = 77.57;
+  frames.waitForCommit(1, clock);
+  tick = 500;
+  clock = 81.5;
+  assert(frames.committed());
+  frames.presentCommitted(clock);
+  assert.deepEqual(drawn, [[0, 0], [0, 35], [500, 81.5]]);
+});
+
 test('等待新鱼位的预算从上一画面画完算起', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let clock = 0, tick = 0;
