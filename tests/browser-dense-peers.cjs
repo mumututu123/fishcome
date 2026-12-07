@@ -137,6 +137,7 @@ replicaPages = function* (body, frame) {
 };
 `;
 const instrument = `
+import { SimulationRows as DenseSimulationRows } from './simulation-rows.js';
 const testData = { frames: [], steps: [], stepRequests: [], applied: [], sends: [], receives: [], merges: [], worldMerges: [], repairs: [], saves: [], liveBytes: [] };
 const takePositionWitness = ${strictBudget ? '(' + fishPositionWitness.toString() + ')' : 'null'};
 let currentPoseWitness;
@@ -405,7 +406,7 @@ for (const [object, method, name] of [
   };
 }
 if (${Boolean(values['rebuild-viewport'])}) renderer.applyMerge = () => {};
-(${recordDraw.toString()})(renderer, testData.frames, window.densePage, ${Boolean(values.trace)}, false, ${Boolean(checkRates && values.trace)}, takePositionWitness && (() => currentPoseWitness));
+(${recordDraw.toString()})(renderer, testData.frames, window.densePage, ${Boolean(values.trace)}, false, ${Boolean(checkRates && values.trace)}, takePositionWitness && (() => currentPoseWitness), DenseSimulationRows);
 const ownerFrames = [];
 window.denseFlushFrames = () => new Promise(resolve => {
   const worker = typeof renderClient !== 'undefined' && renderClient.worker;
@@ -623,7 +624,7 @@ OrderedSteps.prototype.complete = async function (slot, result) {
       if (pathname === '/render-owner.js') {
         const source = readFileSync(file, 'utf8'), anchor = 'if (data.canvas) painter = new Renderer(data.canvas, data.view.dimensions);';
         assert(source.includes(anchor), '未找到正式绘制线程入口');
-        return route.fulfill({ contentType: 'text/javascript', body: source.replace(anchor, `
+        return route.fulfill({ contentType: 'text/javascript', body: "import { SimulationRows as DenseSimulationRows } from './simulation-rows.js';\n" + source.replace(anchor, `
 if (data.canvas) {
   painter = new Renderer(data.canvas, data.view.dimensions);
   ${clockShift ? '(' + shiftGameClock.toString() + ')(' + clockShift + ');' : ''}
@@ -636,7 +637,7 @@ if (data.canvas) {
   }, { capture: true });
   let poseWitness;
   ${strictBudget ? 'const takeWitness = (' + fishPositionWitness.toString() + '); globalThis.denseCommitted = (target, patch) => { if (patch.values.tick !== undefined) poseWitness = takeWitness(target, patch); };' : ''}
-  (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)}, ${strictBudget ? "() => poseWitness" : "undefined"});
+  (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)}, ${strictBudget ? "() => poseWitness" : "undefined"}, DenseSimulationRows);
 }`) });
       }
       if (pathname === '/simulation-worker.js') return route.fulfill({

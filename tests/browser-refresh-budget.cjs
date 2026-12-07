@@ -64,9 +64,10 @@ function fishPositionWitness(world, patch) {
   }
   return JSON.stringify(sample);
 }
-function recordDraw(renderer, frames, page, trace, owner = false, checkFishPositions = false, readFishWitness) {
+function recordDraw(renderer, frames, page, trace, owner = false, checkFishPositions = false, readFishWitness, simulationRows) {
   const draw = renderer.draw.bind(renderer);
   const glyphIds = new Map();
+  const authority = { x: 0, y: 0, facing: 1 };
   renderer.draw = (...args) => {
     const sequence = frames.length;
     const prefix = `tide.refresh.${page}.${owner ? 'owner.' : ''}${sequence}`;
@@ -85,12 +86,14 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
     const cells = renderer.paintedFish || [];
     const coordinates = renderer.paintedCoordinates, visible = coordinates ? cells.length : cells.length / 3;
     const step = Math.max(1, Math.floor(visible / 96));
+    const fishes = args[0].data.fishes, slots = checkFishPositions && simulationRows?.current(fishes);
     if (trace) for (let i = 0; i < visible; i += step) {
       const x = coordinates ? coordinates[i * 2] : cells[i * 3];
       const y = coordinates ? coordinates[i * 2 + 1] : cells[i * 3 + 1], size = renderer.paintedSize;
       if (x + size / 2 < 0 || y + size / 2 < 0 || x + size / 2 >= renderer.width || y + size / 2 >= renderer.height) continue;
       if (checkFishPositions) {
-        const cell = cells[i], fish = args[0].data.fishes[renderer.paintedFishOwners[i]];
+        const cell = cells[i], id = renderer.paintedFishOwners[i], slot = slots ? slots.at(id) : undefined;
+        const fish = slot?.frame ? slot.frame.readPose(slot.index, authority) : slot?.value ?? fishes[id];
         const end = renderer.screen(fish.x + fish.facing * cell.x, fish.y + cell.y);
         if (Math.abs(x - end.x) > .01 || Math.abs(y - end.y) > .01) intermediateFishCells++;
       }

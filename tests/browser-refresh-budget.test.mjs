@@ -47,6 +47,22 @@ test('画布读数对照同一结算步的鱼元位置，可以识别尚在两�
   assert.deepEqual(frames.map(row => row.intermediateFishCells), [0, 1]);
 });
 
+test('采样用真实提交的位置列核对鱼元，无需在画布提交前展开整条鱼记录', () => {
+  const fishes = { get f() { throw new Error('此鱼已写入位置列'); } };
+  const world = { data: { tick: 500, fishes } };
+  const renderer = { draw() {}, width: 100, height: 100, paintedSize: 1, paintedFishOwners: ['f'],
+    paintedFish: [{ id: 'c', x: 1, y: 3 }], paintedCoordinates: [14, 7], screen(x, y) { return { x, y }; } };
+  const slots = { current: () => ({ at: () => ({ index: 0, frame: { readPose(_index, out) {
+    return Object.assign(out, { x: 15, y: 4, facing: -1 });
+  } } }) }) };
+  const frames = [];
+  budget.recordDraw(renderer, frames, 'A', true, false, true, undefined, slots);
+  renderer.draw(world);
+  renderer.paintedCoordinates[0] += 0.5;
+  renderer.draw(world);
+  assert.deepEqual(frames.map(row => row.intermediateFishCells), [0, 1]);
+});
+
 test('默认节奏严格核对逐步画面，高帧节奏还需连续达到 20 毫秒目标', () => {
   const normal = { n: 50, over20: 0, startCovered: true, endCovered: true };
   const page = { screenFps: 160, presentedFps: 120, presented: { ...normal, over20: 50 }, visibleMotion: { ...normal, over20: 40 },
