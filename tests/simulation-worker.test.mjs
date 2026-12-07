@@ -131,9 +131,17 @@ test('预订显示回调的计时器晚一帧时，仍能赶上到期的显示�
   assert.deepEqual(updates, [1500]);
 });
 
-test('同一步每个线程只预约一次，最后一次显示回调后换线程也按期唤醒', t => {
+test('到期前十四毫秒已是最后一次显示回调时，前台通过同一消息通道按期唤醒', t => {
   let now = 1000, frame;
-  const timers = [], updates = [], alarms = [];
+  const timers = [], updates = [];
+  const wakeChannel = {
+    port1: {},
+    port2: {
+      postMessage() {
+        timers.push({ run: () => wakeChannel.port1.onmessage(), at: now + 1 });
+      }
+    }
+  };
   t.mock.method(Date, 'now', () => now);
   t.mock.method(globalThis, 'setTimeout', (run, delay) => {
     timers.push({ run, at: now + delay + 8 });
@@ -148,31 +156,12 @@ test('同一步每个线程只预约一次，最后一次显示回调后换线�
     }
     now = instant;
   }
-  const client = new SimulationClient(), world = new World(start, root, { populate: false });
-  function clockWorker(name) {
-    const worker = {
-      terminate() {},
-      postMessage({ clockDue }) {
-        alarms.push([name, clockDue]);
-        timers.push({ run: () => worker.onmessage({ data: { clockDue } }), at: clockDue });
-      }
-    };
-    return worker;
-  }
-  client.bindWorker(world, clockWorker('旧线程'));
   startSimulationClock(() => 1000, () => updates.push(now), {
     requestFrame: run => { frame = run; },
-    armDeadline: (due, wake) => client.armDeadline(due, wake)
+    wakeChannel
   });
   advance(1486);
   frame();
-  advance(1492);
-  frame();
-  assert.deepEqual(alarms, [['旧线程', 1500]]);
-  advance(1494);
-  client.close();
-  client.bindWorker(world, clockWorker('新线程'));
-  assert.deepEqual(alarms, [['旧线程', 1500], ['新线程', 1500]]);
   advance(1499);
   assert.deepEqual(updates, [], '显示在到期前经过时不能提前结算');
   advance(1500);
@@ -180,31 +169,6 @@ test('同一步每个线程只预约一次，最后一次显示回调后换线�
   advance(1508);
   frame();
   assert.deepEqual(updates, [1500], '原定时器和下一帧晚到时不能重复结算');
-  client.close();
-});
-
-test('后台唤醒独立于结算回包，换过线程后忽略旧线程的唤醒', async () => {
-  const client = new SimulationClient(), world = new World(start, root, { populate: false });
-  const messages = [], wakes = [];
-  const worker = { postMessage: message => messages.push(message), terminate() {} };
-  assert.equal(client.armDeadline(1500, () => wakes.push('未启动')), false);
-  client.bindWorker(world, worker);
-  assert.equal(client.armDeadline(1500, () => wakes.push('当步')), true);
-  const request = client.request({ kind: 'ready' });
-  worker.onmessage({ data: { clockDue: 1490 } });
-  assert.deepEqual(wakes, []);
-  worker.onmessage({ data: { clockDue: 1500 } });
-  worker.onmessage({ data: { clockDue: 1500 } });
-  assert.deepEqual(wakes, ['当步']);
-  worker.onmessage({ data: { result: '已就绪' } });
-  assert.equal(await request, '已就绪');
-  client.armDeadline(2000, () => wakes.push('已失效'));
-  client.close();
-  client.bindWorker(world, { ...worker });
-  worker.onmessage({ data: { clockDue: 2000 } });
-  assert.deepEqual(wakes, ['当步']);
-  assert.deepEqual(messages, [{ clockDue: 1500 }, { kind: 'ready' }, { clockDue: 2000 }]);
-  client.close();
 });
 
 test('页面长时间停发显示脉冲时，计时器继续结算且只保留一个待处理脉冲', t => {

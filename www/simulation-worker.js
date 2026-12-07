@@ -910,22 +910,6 @@ export function simulationBuffers(patch) {
 if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlobalScope) {
   const simulation = new WorkerSimulation();
   globalThis.onmessage = async ({ data }) => {
-    if (data.clockDue !== undefined) {
-      const due = data.clockDue, guard = 2;
-      const delay = due - Date.now() - guard;
-      function wake() {
-        // Let the worker timer absorb most of the wait. The last two
-        // milliseconds can straddle a browser timer pulse. Bound the short
-        // check with a monotonic clock in case the wall clock moves backward.
-        const cutoff = performance.now() + guard;
-        let now = Date.now();
-        while (now < due && performance.now() < cutoff) now = Date.now();
-        if (now >= due) postMessage({ clockDue: due });
-      }
-      if (delay > 0) setTimeout(wake, delay);
-      else wake();
-      return;
-    }
     try {
       const result = await simulation.receive(data), patch = result?.patch;
       if (patch && data.renderPort) {

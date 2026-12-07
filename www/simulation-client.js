@@ -7,9 +7,19 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 
 // The stored sea supplies the phase of the simulation clock. An independent
 // half-second interval can fire just before a step is due, then skip a whole turn.
-export function startSimulationClock(readTick, update, { requestFrame, armDeadline } = {}) {
+export function startSimulationClock(readTick, update, { requestFrame, wakeChannel } = {}) {
   const displayInterval = Math.ceil(1000 / 60);
-  let frameWake;
+  let frameWake, clockCheck;
+  if (wakeChannel) wakeChannel.port1.onmessage = () => {
+    const run = clockCheck;
+    clockCheck = undefined;
+    run();
+  };
+  function postClockCheck(run) {
+    const pending = clockCheck;
+    clockCheck = run;
+    if (!pending) wakeChannel.port2.postMessage(0);
+  }
   function observeFrame(wake) {
     const pending = frameWake;
     frameWake = wake;
@@ -37,11 +47,23 @@ export function startSimulationClock(readTick, update, { requestFrame, armDeadli
     }
     setTimeout(wake, delay);
     if (requestFrame) {
-      function onFrame() {
+      let checking = false;
+      function checkDeadline() {
         if (triggered) return;
         const remaining = due - Date.now();
         if (remaining <= 0) wake();
-        else if (remaining <= displayInterval && !armDeadline?.(due, wake) && remaining <= 2) wake();
+        else if (remaining <= displayInterval) postClockCheck(checkDeadline);
+      }
+      function onFrame() {
+        if (triggered) return;
+        const remaining = due - Date.now();
+        if (remaining <= 0 || !wakeChannel && remaining <= 2) wake();
+        else if (wakeChannel && !checking && remaining <= displayInterval) {
+          // Chromium can delay even a short timer to the next display pulse.
+          // Yield to separate tasks until this deadline instead.
+          checking = true;
+          postClockCheck(checkDeadline);
+        }
         if (!triggered) observeFrame(onFrame);
       }
       // A timer can be dispatched one interval late.
@@ -162,16 +184,6 @@ export class SimulationClient {
       this.worker.postMessage(message, message.renderPort ? [message.renderPort] : undefined);
     });
   }
-  armDeadline(due, wake) {
-    if (this.clockAlarm?.wake !== wake) this.clockAlarm = { due, wake };
-    const alarm = this.clockAlarm, worker = this.worker;
-    if (!worker) return false;
-    if (alarm.worker !== worker) {
-      alarm.worker = worker;
-      worker.postMessage({ clockDue: due });
-    }
-    return true;
-  }
   atStepBoundary(commit) {
     return new Promise((resolve, reject) => {
       const apply = () => {
@@ -280,16 +292,7 @@ export class SimulationClient {
   bindWorker(world, worker) {
     this.worker = worker;
     worker.onmessage = ({ data }) => {
-      if (this.worker !== worker) return;
-      if (data.clockDue !== undefined) {
-        const alarm = this.clockAlarm;
-        if (alarm?.due === data.clockDue) {
-          this.clockAlarm = null;
-          alarm.wake();
-        }
-        return;
-      }
-      if (!this.pending) return;
+      if (this.worker !== worker || !this.pending) return;
       const { resolve, reject } = this.pending;
       this.pending = null;
       if (data.error) reject(new Error(data.error)); else resolve(data.result);
@@ -304,11 +307,6 @@ export class SimulationClient {
       pending?.reject(error);
     };
     worker.onerror = worker.onmessageerror = failed;
-    // The next display pulse may be after the deadline. Keep its wake when
-    // replacing the worker during the interval already booked by the page.
-    const alarm = this.clockAlarm;
-    if (alarm?.due > Date.now()) this.armDeadline(alarm.due, alarm.wake);
-    else this.clockAlarm = null;
   }
   async loadWorld(world, valid, worker, characters, hashes, positions, rebase) {
     const values = {}, tables = [];
