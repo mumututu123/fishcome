@@ -35,10 +35,14 @@ export function weatherAt(data, now = data.tick) {
   return { seed, slot, started, type: active ? type : 'calm', active, direction: hash(`current:${seed}:${slot}`) % 2 ? 1 : -1, label: active ? { current: '一阵轻轻的水流', light: '光带正在海里漫游', plankton: '浮游食物路过这片海' }[type] : '海里风平浪静' };
 }
 export function planktonSource(data, seed, slot, index) {
-  const born = slot * LIFE.weatherPeriod, weather = weatherAt({ ...data, terrain: { seed } }, born);
-  if (!Number.isInteger(slot) || slot < 0 || !Number.isInteger(index) || index < 0 || index >= 10 || data.roots[seed] === undefined || born < data.roots[seed] || weather.type !== 'plankton') return null;
+  const { roots } = data, born = slot * LIFE.weatherPeriod;
+  if (!Number.isInteger(slot) || slot < 0 || !Number.isInteger(index) || index < 0 || index >= 10 ||
+      roots[seed] === undefined || born < roots[seed] || weatherAt({ roots, terrain: { seed } }, born).type !== 'plankton') return null;
+  return planktonCell(seed, slot, index);
+}
+function planktonCell(seed, slot, index) {
   const id = `plankton:${seed}:${slot}:${index}`, r = hash(id);
-  return { id, ch: '*', color: '#d8ebb1', x: r % 1000, y: 5 + Math.floor(r / 1000) % 24, born };
+  return { id, ch: '*', color: '#d8ebb1', x: r % 1000, y: 5 + Math.floor(r / 1000) % 24, born: slot * LIFE.weatherPeriod };
 }
 export function validPlankton(cell, roots) {
   const source = cell?.plankton, initial = source && planktonSource({ roots }, source.seed, source.slot, source.index);
@@ -620,12 +624,17 @@ function observeLife(world, now, context, life, elapsed, record) {
   // pair-key ranges disjoint. A previous row outside the cap can still cause
   // a reunion or participate in an event before it leaves the retained table.
   const tail = new Map(), inactive = [];
+  const full = head.length === limit;
   if (context.orderedPairs) for (const key of intervals ? intervals.removed : Object.keys(previous)) {
     if (!intervals && active[key]) continue;
     const old = previous[key];
-    if (head.length === limit && context.visiblePair(old.a, old.b)) {
-      tail.set(key, near(old.a, old.b, key, old));
-    } else if (head.length < limit || old.at >= now) inactive.push([key, spans ? advanceBond(old, previousAt) : old]);
+    if (full) {
+      const seconds = spans ? bondSecondsAt(old, previousAt) : old.seconds;
+      // An evicted pair that cannot become familiar has no event or story to record.
+      if (old.at < now && seconds + dt < LIFE.familiar) continue;
+      if (context.visiblePair(old.a, old.b)) { tail.set(key, near(old.a, old.b, key, old)); continue; }
+    }
+    if (head.length < limit || old.at >= now) inactive.push([key, spans ? advanceBond(old, previousAt) : old]);
   }
   if (encounters.size && context.orderedPairs) {
     for (const { story: { kind, a, b } } of context.orderEncounters(encounters.values())) record(world, kind, a, now, { other: b });
@@ -754,9 +763,10 @@ export function idleMotion(world, fish, now, context, center, direction) {
   return writeDirection(direction, dx, dy);
 }
 export function* openPlanktonCells(world, weather, fish, occupied) {
+  if (weather.type !== 'plankton') return;
   for (let index = 0; index < 10; index++) {
-    const initial = planktonSource(world.data, weather.seed, weather.slot, index);
-    if (initial && !world.data.chars[initial.id] && world.waterAt(initial.x, initial.y) &&
+    const initial = planktonCell(weather.seed, weather.slot, index);
+    if (!world.data.chars[initial.id] && world.waterAt(initial.x, initial.y) &&
         !fish.has(initial.x, initial.y) && !occupied.has(worldKey(initial.x, initial.y))) yield [index, initial];
   }
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { World, CONFIG, clone, hash } from '../www/engine.js';
 import { restoreCheckpoint } from '../www/lifecycle.js';
-import { LIFE, personality, personalityText, weatherAt, indexSchoolBodies, prepareDenseNeighbors, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
+import { LIFE, personality, personalityText, weatherAt, indexSchoolBodies, prepareDenseNeighbors, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, openPlanktonCells, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
 import { fishCatalog } from '../www/fish-profile.js';
 import { swimHeading } from '../www/swim-kernel.js';
 const t = Math.floor((Date.now() - 3600000) / 180000) * 180000 + 80000;
@@ -72,6 +72,32 @@ test('有序关系写入自己的鱼对记录，并保留普通存档字典', ()
     assert.deepEqual(Object.keys(bonds), [key]);
     assert.deepEqual(bonds[key], { a: 'bond-first', b: 'bond-second', seconds: 1, at: t + 1000, lastNear: t + 1000, run: 0 });
   } finally { delete Object.prototype[key]; }
+});
+
+test('关系表已满时只检查还会产出故事或保留记录的旧鱼对', () => {
+  const at = 1796627880000, now = at + 1000;
+  const w = new World(at, 'bond-order', { populate: false });
+  w.data.life.eventThrough[w.id] = Infinity;
+  for (const [a, seconds, lastAt] of [
+    ['stranger', LIFE.familiar - 1.25, at],
+    ['new-friend', LIFE.familiar - 0.75, at],
+    ['future', 1, now + 1000]
+  ]) {
+    w.data.life.bonds[pairKey(a, 'partner')] = { a, b: 'partner', at: lastAt, seconds, lastNear: lastAt, run: 0 };
+  }
+  const checks = [];
+  updateLife(w, now, {
+    orderedPairs: true, scenes: new Map(),
+    visitBonds(visit) {
+      for (let i = 0; i < LIFE.bondLimit; i++) visit('new', 'fish-' + i, 'new|fish-' + i);
+    },
+    visiblePair(a) { checks.push(a); return a !== 'future'; },
+    orderEncounters: encounters => Array.from(encounters, story => ({ story }))
+  });
+  assert.deepEqual(checks, ['new-friend', 'future']);
+  assert(w.data.life.stories['friend:new-friend:partner']);
+  assert.equal(w.data.life.bonds[pairKey('future', 'partner')].at, now + 1000);
+  assert.equal(Object.keys(w.data.life.bonds).length, LIFE.bondLimit);
 });
 const cell = (x, y, ch = 'o') => ({ x, y, ch, color: '#88aacc' });
 function world() { return new World(t, crypto.randomUUID(), { populate: false }); }
@@ -758,6 +784,17 @@ test('离线不会补造历史浮游食物，出生避开鱼与造景', () => {
   const w = world(), at = weatherTime(w, 'plankton'), weather = weatherAt(w.data, at), initial = planktonSource(w.data, weather.seed, weather.slot, 0);
   fish(w, initial.x, initial.y, 'alice'); spawnPlankton(w, at); assert(!w.data.chars[initial.id]);
   const quiet = world(), time = weatherTime(quiet, 'plankton'); quiet.step(time + LIFE.weatherDuration); assert.equal(Object.values(quiet.data.chars).filter(c => c.plankton).length, 0);
+});
+test('已确认的浮游天气一次生成全部鱼食，位置与逐条验来源一致', () => {
+  const w = world(), at = weatherTime(w, 'plankton'), weather = weatherAt(w.data, at);
+  const expected = Array.from({ length: 10 }, (_, i) => [i, planktonSource(w.data, weather.seed, weather.slot, i)]);
+  const sea = {
+    data: { chars: {}, get roots() { assert.fail('已确认来源无需逐条重新读世界根表'); } },
+    waterAt: () => true
+  };
+  assert.deepEqual([...openPlanktonCells(sea, weather, new Set(), new Map())], expected);
+  assert.equal(planktonSource({ roots: {} }, weather.seed, weather.slot, 0), null);
+  assert.equal(planktonSource(w.data, weather.seed, weather.slot, 10), null);
 });
 test('每种性格都优先吃可见食物，完整环境模拟不穿鱼和地形，消费不改变', () => {
   for (const trait of ['quiet', 'social', 'deep', 'curious']) {
