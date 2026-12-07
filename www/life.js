@@ -287,8 +287,10 @@ export function prepareDenseNeighbors(world, tick) {
   if (!packed) return;
   let schools, schoolWalls, pairs;
   const settled = world.data.tick;
-  const opening = Math.floor(tick / 60000) > Math.floor(settled / 60000);
-  const prepareSchools = tick % 60000 < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data);
+  const schoolElapsed = tick % 60000;
+  // The first step can pass without a request for the new formation.
+  const opening = schoolElapsed < 2 * CONFIG.step || Math.floor(tick / 60000) > Math.floor(settled / 60000);
+  const prepareSchools = schoolElapsed < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data);
   const elapsed = tick - world.data.life?.at;
   const preparePairs = geometry.orderedPairs && geometry.ordinalIds && elapsed >= 1000 && elapsed <= 2500;
   const { ordered } = geometry;

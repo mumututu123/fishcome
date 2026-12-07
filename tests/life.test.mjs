@@ -133,6 +133,31 @@ test('密集队形只为实际查询到的领队计算游向', () => {
   assert.deepEqual([...working.school], [...expected]);
 });
 
+test('开启同游的第一步未查询队形时仍提前准备第二步', () => {
+  const w = world(), groups = new Map(), first = Math.ceil(t / 60000) * 60000 + 300;
+  const second = first + CONFIG.step;
+  w.data.tick = first;
+  for (const [i, id] of ['a', 'b', 'c'].entries()) {
+    w.data.fishes[id] = { id, x: 20 + 3 * i, y: 20, facing: 1, lastFed: first, created: first };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const layout = w.bodyLayout(groups), roster = Object.values(w.data.fishes), scenery = new Map();
+  const doubles = Float64Array.from(roster.flatMap(fish => [fish.x, fish.y, fish.facing, 0, 0]));
+  const columns = { grid: { doubles, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3) };
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => groups;
+  const geometry = indexSchoolBodies(w, layout);
+  geometry.denseCrowd = true;
+  lifeContext(w, first, scenery, groups, layout).packedAvoidance();
+  prepareDenseNeighbors(w, second);
+  assert.ok(geometry.prepared?.schools, '最近一步未用队形也能为空闲时之后的首次查询备好结果');
+  const next = lifeContext(w, second, scenery, groups, layout);
+  assert.equal(next.schoolFor(next.points.get('b'))?.leader, 'a');
+});
+
 test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的结算', () => {
   const w = world(), groups = new Map(), at = Math.ceil(t / 60000) * 60000;
   w.data.tick = at - CONFIG.step;
