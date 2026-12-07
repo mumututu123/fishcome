@@ -44,6 +44,29 @@ test('采样器封存不到一批的尾帧时保持原绘制顺序且不会重�
   assert.equal(batches.at(-1).length, 3);
 });
 
+test('采样批次转移每帧独立的坐标缓冲，保留精确鱼元编号及坐标', () => {
+  const world = { data: { tick: 500, fishes: {} } }, batches = [];
+  const paintedFish = Array.from({ length: 191 }, (_, id) => ({ id }));
+  const renderer = { draw() {}, width: 300, height: 100, paintedSize: 1, paintedFish,
+    paintedCoordinates: Float64Array.from(paintedFish.flatMap(({ id }) => [id + 3.125, 4.25])) };
+  const frames = budget.ownerFrameBatch((rows, transfer) => {
+    assert.equal(transfer.length, rows.length);
+    batches.push(structuredClone(rows, { transfer }));
+    assert(transfer.every(buffer => buffer.byteLength === 0));
+  });
+  budget.recordDraw(renderer, frames, 'A', true);
+  renderer.draw(world);
+  renderer.paintedCoordinates[0] = 3.625;
+  renderer.draw(world);
+  frames.flush();
+  const [first, second] = batches[0].map(row => row.poses);
+  assert.equal(first.length, 191 * 3);
+  assert.equal(second.length, first.length);
+  assert.deepEqual(first.slice(0, 3), Float64Array.of(0, 3.125, 4.25));
+  assert.deepEqual(second.slice(0, 3), Float64Array.of(0, 3.625, 4.25));
+  assert.deepEqual(second.slice(-3), Float64Array.of(190, 193.125, 4.25));
+});
+
 test('默认海景逐步只有一帧，重复绘制和少一步分别计数', () => {
   const requests = [500, 1000, 1500].map(tick => ({ tick, committed: true }));
   const frames = [0, 500, 500, 1500, 2000].map(tick => ({ tick, visible: 1 }));

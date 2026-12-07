@@ -71,6 +71,9 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
   const draw = renderer.draw.bind(renderer);
   const glyphIds = new Map();
   const authority = { x: 0, y: 0, facing: 1 };
+  const targetSamples = 96;
+  // Flooring the stride can select almost twice the target on a small view.
+  const sample = trace && new Float64Array(targetSamples * 2 * 3);
   renderer.draw = (...args) => {
     const sequence = frames.length;
     const prefix = `tide.refresh.${page}.${owner ? 'owner.' : ''}${sequence}`;
@@ -84,11 +87,11 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
       performance.clearMarks(prefix + '.start');
       performance.clearMarks(prefix + '.end');
     }
-    const poses = [];
+    let count = 0;
     let intermediateFishCells = 0, stepMotionVisible;
     const cells = renderer.paintedFish || [];
     const coordinates = renderer.paintedCoordinates, visible = coordinates ? cells.length : cells.length / 3;
-    const step = Math.max(1, Math.floor(visible / 96));
+    const step = Math.max(1, Math.floor(visible / targetSamples));
     const fishes = args[0].data.fishes, slots = checkFishPositions && simulationRows?.current(fishes);
     const paths = checkFishPositions && renderer.frameRate > 0 && renderer.swimIndex?.();
     // Walk between sample points only until a sampled trajectory has visibly
@@ -119,13 +122,14 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
       const glyph = (coordinates ? cells[i] : cells[i * 3 + 2]).id;
       let ordinal = glyphIds.get(glyph);
       if (ordinal === undefined) { ordinal = glyphIds.size; glyphIds.set(glyph, ordinal); }
-      // Keep exact coordinates and stable identity in a packed numeric array.
-      // Retaining glyph strings beside boxed doubles on every frame perturbs GC.
-      poses.push(ordinal, x, y);
+      sample[count++] = ordinal;
+      sample[count++] = x;
+      sample[count++] = y;
     }
     frames.push({ sequence, at: performance.timeOrigin + start, draw: drawMs, ...(owner && { owner }),
       ...(trace && { beforeMark: performance.timeOrigin + beforeMark, afterMark: performance.timeOrigin + afterMark }),
-      tick: args[0].data.tick, visible, poses, ...(readFishWitness && { poseWitness: readFishWitness() }), ...(checkFishPositions && { intermediateFishCells, stepMotionVisible }) });
+      tick: args[0].data.tick, visible, poses: trace ? sample.slice(0, count) : [],
+      ...(readFishWitness && { poseWitness: readFishWitness() }), ...(checkFishPositions && { intermediateFishCells, stepMotionVisible }) });
   };
 }
 
@@ -351,7 +355,9 @@ function ownerFrameBatch(send) {
     },
     flush() {
       if (!pending.length) return;
-      send(pending);
+      const buffers = [];
+      for (const { poses } of pending) if (poses?.buffer) buffers.push(poses.buffer);
+      send(pending, buffers);
       pending = [];
     }
   };

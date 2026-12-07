@@ -441,7 +441,9 @@ const hasPaint = (${hasPaint.toString()});
 window.denseHasPaint = after => hasPaint(testData.frames, ownerFrames, after);
 let surveyFrames;
 window.denseSealFrames = () => { surveyFrames = capturedFrames().slice(); return surveyFrames.length; };
-window.denseReadFrames = offset => JSON.stringify(surveyFrames.slice(offset, offset + 256));
+window.denseReadFrames = offset => JSON.stringify(surveyFrames.slice(offset, offset + 256).map(frame => ({
+  ...frame, poses: Array.from(frame.poses)
+})));
 import { worldKey as denseCellKey } from './geography.js';
 window.densePositionSample = async ({ after, seededPrefix }) => {
   const { tick, fishes, chars } = world.data;
@@ -642,7 +644,7 @@ OrderedSteps.prototype.complete = async function (slot, result) {
 if (data.canvas) {
   painter = new Renderer(data.canvas, data.view.dimensions);
   ${clockShift ? '(' + shiftGameClock.toString() + ')(' + clockShift + ');' : ''}
-  const frames = (${ownerFrameBatch.toString()})(rows => postMessage({ denseOwnerFrames: rows }));
+  const frames = (${ownerFrameBatch.toString()})((rows, buffers) => postMessage({ denseOwnerFrames: rows }, buffers));
   addEventListener('message', event => {
     if (!event.data.denseFlush) return;
     event.stopImmediatePropagation();
