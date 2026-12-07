@@ -43,19 +43,26 @@ function bodyBounds(group) {
   return { left, right, top, bottom };
 }
 
-// Integer bodies can be rejected by their bounds. Older coordinates still use
-// the glyph test, which rounds wrapped positions the same way as drawing.
-function reachesFishSector(bounds, x, y, facing, x1, x2, y1, y2, wraps, all) {
+const outside = 0, partial = 1, inside = 2;
+// Only integer bodies fully contained by the selected sectors skip the glyph
+// test. A body straddling the window can have empty cells inside its bounds.
+function fishSectorCoverage(bounds, x, y, facing, x1, x2, y1, y2, wraps, all) {
   if (!bounds || !Number.isInteger(x) || x < 0 || x >= WORLD_WIDTH ||
-      !Number.isInteger(y) || Math.abs(y) > WORLD_WIDTH || Math.abs(facing) !== 1) return true;
-  if (y + bounds.top >= y2 || y + bounds.bottom < y1) return false;
-  if (all) return true;
+      !Number.isInteger(y) || Math.abs(y) > WORLD_WIDTH || Math.abs(facing) !== 1) return partial;
+  const top = y + bounds.top, bottom = y + bounds.bottom;
+  if (top >= y2 || bottom < y1) return outside;
+  const containedRows = typeof facing === 'number' && top >= y1 && bottom < y2;
+  if (all) return containedRows ? inside : partial;
   const left = x + (facing === 1 ? bounds.left : -bounds.right);
   const right = x + (facing === 1 ? bounds.right : -bounds.left);
-  if (wraps) return left < x2 || right >= x1;
+  if (wraps) {
+    if (containedRows && (left >= x1 && right < WORLD_WIDTH || left >= 0 && right < x2)) return inside;
+    return left < x2 || right >= x1 ? partial : outside;
+  }
+  if (containedRows && left >= x1 && right < x2) return inside;
   return (left < x2 && right >= x1) ||
     (left + WORLD_WIDTH < x2 && right + WORLD_WIDTH >= x1) ||
-    (left - WORLD_WIDTH < x2 && right - WORLD_WIDTH >= x1);
+    (left - WORLD_WIDTH < x2 && right - WORLD_WIDTH >= x1) ? partial : outside;
 }
 
 // Fish groups read their committed poses when queried. Other cells retain
@@ -252,13 +259,15 @@ export class ViewportCells {
     if (key === this.queryKey && !this.fishQueryDirty) return this.result;
     const previous = key === this.queryKey && this.result;
     // Fish belong to owner groups. Other entries occupy one sector each.
-    const entries = [];
-    this.queriedSectors = new Set();
+    const entries = this.queryEntries ??= [];
+    let count = 0;
+    const sectors = this.queriedSectors ??= new Set();
+    sectors.clear();
     const visit = (a, b) => {
       for (let row = upper; row <= lower; row++) for (let col = a; col <= b; col++) {
         const id = row * columns + col;
-        this.queriedSectors.add(id);
-        for (const entry of this.sectors.get(id) || []) entries.push(entry);
+        sectors.add(id);
+        for (const entry of this.sectors.get(id) || []) entries[count++] = entry;
       }
     };
     // A nearly full turn can reach the same sector from both sides.
@@ -280,17 +289,23 @@ export class ViewportCells {
       if (pose?.x === undefined) continue;
       const { x, y, facing } = pose;
       const bounds = group.bounds ??= bodyBounds(group);
-      if (!reachesFishSector(bounds, x, y, facing, x1, x2, y1, y2, wraps, all)) continue;
-      for (const part of group) if (this.queriedSectors.has(sector(x + facing * part.x, y + part.y))) {
-        // Fish shapes, eye placement and echo effects use the entire visible body.
-        for (const part of group) entries.push(part);
-        break;
+      const coverage = fishSectorCoverage(bounds, x, y, facing, x1, x2, y1, y2, wraps, all);
+      if (coverage === outside) continue;
+      if (coverage === partial) {
+        let visible = false;
+        for (const part of group) if (sectors.has(sector(x + facing * part.x, y + part.y))) { visible = true; break; }
+        if (!visible) continue;
       }
+      // Fish shapes, eye placement and echo effects use the entire visible body.
+      for (const part of group) entries[count++] = part;
     }
     this.fishQueryDirty = false;
     this.queryKey = key;
-    const result = entries.sort((a, b) => a.order - b.order).map(entry => entry.cell);
-    if (!previous || previous.length !== result.length || result.some((cell, i) => cell !== previous[i])) this.result = result;
+    entries.length = count;
+    const sameLength = previous?.length === count, matches = (entry, i) => entry.cell === previous[i];
+    if (sameLength && entries.every(matches)) return previous;
+    entries.sort((a, b) => a.order - b.order);
+    if (!sameLength || !entries.every(matches)) this.result = entries.map(entry => entry.cell);
     return this.result;
   }
 }

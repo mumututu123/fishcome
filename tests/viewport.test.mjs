@@ -159,6 +159,51 @@ test('鱼在同一分区游动或只有计时改变时，画面复用已经选�
   assert.deepEqual(index.query(32, 32, 3, 3), [cell]);
 });
 
+test('游动后仍按原顺序选到同一批鱼元时，视窗直接沿用上一轮结果', () => {
+  const fish = { id: 'f', x: 20, y: 3, facing: 1 };
+  const first = { id: 'a', kind: 'fish', entity: 'f', x: 0, y: 0 };
+  const next = { ...first, id: 'b', x: 1 };
+  const index = new ViewportCells({ fishes: { f: fish }, chars: { a: first, b: next }, scenes: {} });
+  const visible = index.query(4, 30, 3, 3);
+  const entry = index.cells.get(first.id), order = entry.order;
+  let orderReads = 0;
+  Object.defineProperty(entry, 'order', { get() { orderReads++; return order; } });
+  fish.x++;
+  index.update({ fishes: { set: [['f', fish]] } });
+  assert.equal(index.query(4, 30, 3, 3), visible);
+  assert.equal(orderReads, 0, '同一批鱼元顺序未变，不需要再排序');
+
+  fish.x = 34;
+  index.update({ fishes: { set: [['f', fish]] } });
+  assert.deepEqual(index.query(4, 30, 3, 3), []);
+  assert.deepEqual(visible, [first, next], '刷新视窗须保留旧帧已经取到的列表');
+});
+
+test('仅完全落在查询分区内的鱼体可以省去逐格查找', t => {
+  const inside = { id: 'inside', x: 12, y: 10, facing: 1 };
+  const outside = { id: 'outside', x: 31, y: 31, facing: 1 };
+  const cell = (id, entity, x, y) => ({ id, kind: 'fish', entity, x, y });
+  const a = cell('a', 'inside', 0, 0), b = cell('b', 'inside', 1, 1);
+  const c = cell('c', 'outside', 2, -2), d = cell('d', 'outside', -2, 2);
+  const index = new ViewportCells({ fishes: { inside, outside }, chars: { a, b, c, d }, scenes: {} });
+  assert.deepEqual(index.query(4, 30, 3, 30), [a, b]);
+  const sectors = index.queriedSectors, has = sectors.has.bind(sectors);
+  const checked = t.mock.method(sectors, 'has', has);
+  inside.x++;
+  index.update({ fishes: { set: [['inside', inside]] } });
+  assert.deepEqual(index.query(4, 30, 3, 30), [a, b]);
+  assert.equal(checked.mock.callCount(), 2, '鱼体边框相交时仍须检查实际鱼元是否进入视窗');
+});
+
+test('旧档的文本朝向仍按实际鱼元判断是否进入视窗', () => {
+  const fishes = { f: { id: 'f', x: 28, y: 3, facing: '1' } };
+  const first = { id: 'a', kind: 'fish', entity: 'f', x: 5, y: 0 };
+  const next = { ...first, id: 'b', x: 6 };
+  const index = new ViewportCells({ fishes, chars: { a: first, b: next }, scenes: {} });
+  assert.equal(index.query(4, 30, 3, 3).length, 0);
+  assert.deepEqual(index.query(4, 65, 3, 3), [first, next]);
+});
+
 test('整条鱼留在同一分区时免逐格更新，鱼体增长与重新合流后仍在正确的分区', () => {
   const body = (id, x, y = 0) => ({ id, kind: 'fish', entity: 'f', x, y });
   const data = { fishes: { f: { x: 12, y: 10, facing: 1 } }, scenes: {},
