@@ -66,6 +66,19 @@ function fishSectorCoverage(bounds, x, y, facing, x1, x2, y1, y2, wraps, all) {
     (left - WORLD_WIDTH < x2 && right - WORLD_WIDTH >= x1) ? partial : outside;
 }
 
+function outsidePackedColumns(frame, row, bounds, left, right, wraps) {
+  if (frame.records?.[row]) return false;
+  const offset = frame.offsetAt(row);
+  if (!offset) return false;
+  const { motion } = frame, x = motion[offset - 1], facing = motion[offset + 1];
+  if (!Number.isInteger(x) || Math.abs(facing) !== 1) return false;
+  const first = x + (facing === 1 ? bounds.left : -bounds.right);
+  const last = x + (facing === 1 ? bounds.right : -bounds.left);
+  // Crossing the seam and legacy poses still use the complete coverage test.
+  if (first < 0 || last >= WORLD_WIDTH) return false;
+  return wraps ? last < left && first >= right : last < left || first >= right;
+}
+
 function mayJoinFishRuns(entries) {
   let previous;
   for (const entry of entries) {
@@ -292,8 +305,10 @@ export class ViewportCells {
     if (all || (wraps && first <= last)) visit(0, columns - 1);
     else if (wraps) { visit(first, columns - 1); visit(0, last); }
     else visit(first, last);
-    const x1 = clipFish ? wrapX(clipLeft) : first * side;
-    const x2 = clipFish ? wrapX(clipRight) || WORLD_WIDTH : Math.min(WORLD_WIDTH, (last + 1) * side);
+    const columnLeft = first * side, columnRight = Math.min(WORLD_WIDTH, (last + 1) * side);
+    const cullColumns = !all && (!wraps || first > last);
+    const x1 = clipFish ? wrapX(clipLeft) : columnLeft;
+    const x2 = clipFish ? wrapX(clipRight) || WORLD_WIDTH : columnRight;
     const y1 = clipFish ? clipTop : upper * side, y2 = clipFish ? clipBottom : (lower + 1) * side;
     const fishAll = clipFish ? clipRight - clipLeft >= WORLD_WIDTH : all;
     const fishWrap = clipFish ? Math.floor(clipLeft / WORLD_WIDTH) !== Math.floor((clipRight - 1) / WORLD_WIDTH) : wraps;
@@ -307,6 +322,7 @@ export class ViewportCells {
       let slot = group.slot;
       if (rows && (!slot || slot.removed)) slot = group.slot = rows.at(group.id);
       const frame = slot?.frame;
+      if (cullColumns && frame && group.bounds && outsidePackedColumns(frame, slot.index, group.bounds, columnLeft, columnRight, wraps)) continue;
       const pose = frame ? frame.readPose(slot.index, coordinates) : slot ? slot.value : SimulationRows.readPose(fishes, group.id, coordinates);
       if (pose?.x === undefined) continue;
       const { x, y, facing } = pose;

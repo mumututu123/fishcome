@@ -347,6 +347,27 @@ test('鱼在同一分区游动或只有计时改变时，画面复用已经选�
   assert.deepEqual(index.query(32, 32, 3, 3), [cell]);
 });
 
+test('视窗直接跳过鱼位列中远处的鱼，保留接缝与编辑后的鱼位', () => {
+  const ids = ['far', 'seam', 'old'];
+  const fishes = Object.fromEntries(ids.map(id => [id, { id, x: 0, y: 9, facing: 1 }]));
+  const chars = Object.fromEntries(ids.map((id, i) => [id, { id, kind: 'fish', entity: id, x: [0, -1, -45][i], y: 0 }]));
+  const world = { data: { fishes, chars, scenes: {} } }, index = new ViewportCells(world.data);
+  const query = () => index.query(995, 1005, 6, 14, true).map(cell => cell.id);
+  query();
+  const patch = applyResult(world, { foodRevision: 0, patch: { values: { tick: 500 }, tables: { fishes: {
+    set: [0, 1, 2], remove: [], motion: Float64Array.of(256, 9, 1, 0, 0, 999, 9, -1, 0, 0, 90, 9, 2, 0, 0)
+  } } } }, ids);
+  const { frame } = patch.tables.fishes, readPose = frame.readPose.bind(frame), opened = [];
+  frame.readPose = (row, coordinates) => { opened.push(row); return readPose(row, coordinates); };
+  index.update(patch.tables);
+  assert.deepEqual(query(), ['seam', 'old']);
+  assert.deepEqual(opened, [1, 2], '视野以外的整数鱼位无需读取整条姿态行');
+
+  fishes.far.x = 3;
+  index.update({ fishes: { set: [['far', fishes.far]] } });
+  assert.deepEqual(query(), ['far', 'seam', 'old'], '已编辑的鱼优先使用当前记录');
+});
+
 test('游动后仍按原顺序选到同一批鱼元时，视窗直接沿用上一轮结果', () => {
   const fish = { id: 'f', x: 20, y: 3, facing: 1 };
   const first = { id: 'a', kind: 'fish', entity: 'f', x: 0, y: 0 };
