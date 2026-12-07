@@ -212,12 +212,17 @@ class CommittedRows {
   }
   readPose(i, coordinates) {
     const record = this.records?.[i];
-    if (record) return record;
-    const offset = this.offsetAt(i);
-    if (!offset) return this.recordAt(i);
-    coordinates.x = this.motion[offset - 1];
-    coordinates.y = this.motion[offset];
-    coordinates.facing = this.motion[offset + 1];
+    const offset = record ? 0 : this.offsetAt(i);
+    if (offset) {
+      coordinates.x = this.motion[offset - 1];
+      coordinates.y = this.motion[offset];
+      coordinates.facing = this.motion[offset + 1];
+    } else {
+      const pose = record ?? this.recordAt(i);
+      coordinates.x = pose.x;
+      coordinates.y = pose.y;
+      coordinates.facing = pose.facing;
+    }
     return coordinates;
   }
   commit(table) {

@@ -156,6 +156,11 @@ test('顺序完整的鱼位直接使用固定行宽，稀疏编辑仍按各自�
   next.commit(data.fishes);
   assert.equal(next.offsets.length, 3);
   assert.equal(data.fishes.second, edited);
+  const coordinates = { x: 0, y: 0, facing: 1 };
+  assert.equal(next.readPose(1, coordinates), coordinates, '完整记录与位置列共用同一个绘制输出');
+  assert.deepEqual(coordinates, { x: 29, y: 21, facing: -1 });
+  assert.equal(next.readPose(2, coordinates), coordinates);
+  assert.deepEqual(coordinates, { x: 39, y: 22, facing: -1 });
   assert.deepEqual(next.readForCheckpoint(2), { ...third, x: 39, y: 22, facing: -1, posAt: nextTick });
   assert.deepEqual(frame.readForCheckpoint(2), { ...third, posAt: tick });
   const shuffled = { ...changes, set: [2, 1, 0] };
@@ -270,7 +275,7 @@ test('到期前十四毫秒已是最后一次显示回调时，前台通过同�
   };
   t.mock.method(Date, 'now', () => now);
   t.mock.method(globalThis, 'setTimeout', (run, delay) => {
-    timers.push({ run, at: now + delay + 8 });
+    timers.push({ run, at: now + delay + 17 });
   });
   function advance(instant) {
     timers.sort((a, b) => a.at - b.at);
@@ -292,40 +297,9 @@ test('到期前十四毫秒已是最后一次显示回调时，前台通过同�
   assert.deepEqual(updates, [], '显示在到期前经过时不能提前结算');
   advance(1500);
   assert.deepEqual(updates, [1500]);
-  advance(1508);
+  advance(1517);
   frame();
   assert.deepEqual(updates, [1500], '原定时器和下一帧晚到时不能重复结算');
-});
-
-test('可异步等候时先让出主线程，再检查最后一次显示机会', async t => {
-  let now = 1000, check, release;
-  const timers = [], waits = [], updates = [], port1 = {};
-  t.mock.method(Date, 'now', () => now);
-  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
-  startSimulationClock(() => 1000, () => updates.push(now), {
-    requestFrame() {},
-    wakeChannel: { port1, port2: { postMessage() { check = port1.onmessage; } } },
-    waitForDeadline(delay) {
-      waits.push(delay);
-      return new Promise(resolve => { release = resolve; });
-    }
-  });
-  now = 1483;
-  timers.find(timer => timer.at === now).run();
-  assert.deepEqual(waits, [9]);
-  assert.equal(check, undefined, '异步等候期间不往页面队列发轮询消息');
-
-  now = 1498;
-  release();
-  await Promise.resolve();
-  assert.deepEqual(updates, []);
-  now = 1499;
-  check();
-  assert.deepEqual(updates, []);
-  now = 1500;
-  check();
-  timers.find(timer => timer.at === now).run();
-  assert.deepEqual(updates, [1500]);
 });
 
 test('同一条唤醒消息内读到到期时刻，不再往页面排一条消息', t => {
@@ -353,47 +327,22 @@ test('同一条唤醒消息内读到到期时刻，不再往页面排一条消�
   assert.deepEqual(updates, [1500]);
 });
 
-test('异步唤醒迟到时，最后一次前台显示回调仍能按期检查', async t => {
-  let now = 1000, frame, check, release;
-  const timers = [], updates = [], port1 = {};
-  t.mock.method(Date, 'now', () => now);
-  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
-  startSimulationClock(() => 1000, () => updates.push(now), {
-    requestFrame(run) { frame = run; },
-    wakeChannel: { port1, port2: { postMessage() { check = port1.onmessage; } } },
-    waitForDeadline: () => new Promise(resolve => { release = resolve; })
-  });
-  for (now of [1466, 1483]) timers.find(timer => timer.at === now).run();
-  now = 1499;
-  frame();
-  assert.equal(typeof check, 'function');
-  now = 1500;
-  check();
-  now = 1508;
-  release();
-  await Promise.resolve();
-  now = 1516;
-  timers.find(timer => timer.at === 1500).run();
-  assert.deepEqual(updates, [1500]);
-});
-
-test('异步等待期间隐藏页面或回拨时钟时，只由实际到期的任务结算', async t => {
-  let now = 1000, visible = true, release;
+test('检查任务排队期间隐藏页面或回拨时钟时，只由实际到期的任务结算', t => {
+  let now = 1000, visible = true, messages = 0;
   const timers = [], updates = [], port1 = {};
   t.mock.method(Date, 'now', () => now);
   t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
   startSimulationClock(() => 1000, () => updates.push(now), {
     requestFrame() {},
     visible: () => visible,
-    wakeChannel: { port1, port2: { postMessage() { assert.fail('隐藏或尚远离到期时不应轮询'); } } },
-    waitForDeadline: () => new Promise(resolve => { release = resolve; })
+    wakeChannel: { port1, port2: { postMessage() { messages++; } } }
   });
   now = 1483;
   timers.find(timer => timer.at === now).run();
   visible = false;
   now = 1498;
-  release();
-  await Promise.resolve();
+  port1.onmessage();
+  assert.equal(messages, 1, '隐藏后不再投递检查任务');
   now = 1500;
   timers.find(timer => timer.at === now).run();
 
@@ -401,8 +350,8 @@ test('异步等待期间隐藏页面或回拨时钟时，只由实际到期的�
   now = 1983;
   timers.find(timer => timer.at === now).run();
   now = 1750;
-  release();
-  await Promise.resolve();
+  port1.onmessage();
+  assert.equal(messages, 2, '回拨后不再投递检查任务');
   timers.find(timer => timer.at === 2000).run();
   assert.deepEqual(updates, [1500]);
   now = 2005;

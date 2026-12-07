@@ -1134,12 +1134,9 @@ async function start() {
   if (network.live().length) networkChange().catch(error => { status = error.message; });
   syncUpdateStatus(); refreshPeerUpdates().catch(() => {});
   reconnect().catch(() => {}); update();
-  const clockWait = globalThis.crossOriginIsolated && typeof SharedArrayBuffer === 'function' && typeof Atomics.waitAsync === 'function'
-    ? new Int32Array(new SharedArrayBuffer(4)) : null;
   checkpointWriteDelay = startSimulationClock(() => world.data.tick, tick, {
     requestFrame: callback => requestAnimationFrame(callback),
     wakeChannel: typeof MessageChannel === 'function' ? new MessageChannel() : undefined,
-    waitForDeadline: clockWait ? delay => Atomics.waitAsync(clockWait, 0, 0, delay).value : undefined,
     visible: () => !document.hidden
   });
   startSimulationClock(() => world.data.tick + CONFIG.step / 2, maintainWorld);

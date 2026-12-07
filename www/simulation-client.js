@@ -7,9 +7,8 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 
 // The stored sea supplies the phase of the simulation clock. An independent
 // half-second interval can fire just before a step is due, then skip a whole turn.
-export function startSimulationClock(readTick, update, { requestFrame, wakeChannel, waitForDeadline, visible = () => true } = {}) {
+export function startSimulationClock(readTick, update, { requestFrame, wakeChannel, visible = () => true } = {}) {
   const displayInterval = Math.ceil(1000 / 60);
-  const finalCheckWindow = 8;
   const clockCheckSlice = 0.125;
   let frameWake, clockCheck, deadline, lastWake = -Infinity;
   if (wakeChannel) wakeChannel.port1.onmessage = () => {
@@ -58,25 +57,20 @@ export function startSimulationClock(readTick, update, { requestFrame, wakeChann
         if (remaining <= 0) wake();
         else if (remaining <= displayInterval) {
           checking = true;
-          // Leave the main thread free until the last clock checks, with room
-          // for the browser to deliver the async wake one display pulse late.
-          if (waitForDeadline && remaining > finalCheckWindow) waitForDeadline(remaining - finalCheckWindow).then(checkDeadline);
-          else {
-            // Group cheap clock reads before yielding so shared deadlines
-            // don't flood the page with tiny messages.
-            const yieldAt = performance.now() + clockCheckSlice;
-            while (performance.now() < yieldAt) {
-              if (Date.now() >= due) { wake(); return; }
-            }
-            postClockCheck(checkDeadline);
+          // Use short tasks through the last display interval. An async timer
+          // can resume a full display pulse late if the final frame is skipped.
+          const yieldAt = performance.now() + clockCheckSlice;
+          while (performance.now() < yieldAt) {
+            if (Date.now() >= due) { wake(); return; }
           }
+          postClockCheck(checkDeadline);
         }
       }
       function onFrame() {
         if (triggered) return;
         const remaining = due - Date.now();
         if (remaining <= 0 || !wakeChannel && remaining <= 2) wake();
-        else if (wakeChannel && remaining <= displayInterval && (!checking || waitForDeadline && remaining <= finalCheckWindow)) checkDeadline();
+        else if (wakeChannel && remaining <= displayInterval && !checking) checkDeadline();
         if (!triggered) observeFrame(onFrame);
       }
       // A timer can be dispatched one interval late.

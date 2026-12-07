@@ -312,7 +312,8 @@ export class ViewportCells {
     const y1 = clipFish ? clipTop : upper * side, y2 = clipFish ? clipBottom : (lower + 1) * side;
     const fishAll = clipFish ? clipRight - clipLeft >= WORLD_WIDTH : all;
     const fishWrap = clipFish ? Math.floor(clipLeft / WORLD_WIDTH) !== Math.floor((clipRight - 1) / WORLD_WIDTH) : wraps;
-    const { fishes } = this.data, rows = SimulationRows.current(fishes), coordinates = {};
+    const { fishes } = this.data, rows = SimulationRows.current(fishes);
+    const coordinates = { x: 0, y: 0, facing: 1 };
     if (!this.fishGroups || this.fishRows !== rows) {
       this.fishGroups = [...this.owners.fish.values()];
       for (const group of this.fishGroups) group.slot = rows?.at(group.id);

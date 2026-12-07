@@ -491,7 +491,7 @@ export class Renderer {
     const size = snapshotSize;
     const legend = activeLegend(world.data, world.data.tick); if (legend) for (const c of legendGeometry(world.data, legend, world.data.tick, world.sceneryMap())) if (legend.kind === 'ship' || world.waterAt(c.x, c.y)) draw(c.ch, c.role === 'beam' ? '#a8e5ff' : '#91b3a4', c.x * size, c.y * size);
     let visited = 0, fishTable, fishId, fish;
-    const coordinates = {};
+    const coordinates = { x: 0, y: 0, facing: 1 };
     for (const c of Object.values(world.data.rocks || {})) { if (++visited % 256 === 0) yield; draw('岩', '#7c838b', c.x * size, c.y * size); }
     for (const p of Object.values(world.data.population?.predators || {})) for (const c of predatorCells(p)) draw(c.ch, c.color, c.x * size, c.y * size);
     for (const c of Object.values(world.data.population?.eruption?.particles || {})) { const hot = world.data.tick < c.born + POPULATION.cooling; draw(hot ? '浆' : '岩', hot ? '#ff493b' : '#7c838b', c.x * size, c.y * size); }
