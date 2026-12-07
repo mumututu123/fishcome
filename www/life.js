@@ -1,4 +1,4 @@
-import { bounds, hash } from './engine.js';
+import { bounds, CONFIG, hash } from './engine.js';
 import { fishNeighbors } from './life-neighbors.js';
 import { schoolMembership } from './fish-school.js';
 import { hasActiveBreeding } from './breeding.js';
@@ -458,7 +458,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     if (!packed) return;
     const { result, escapeDirections } = packed;
     return (id, fish, rank) => {
-      if (fish.id !== id || now - fish.lastFed >= 86400000) return;
+      if (fish.id !== id || now - fish.lastFed >= CONFIG.hunger) return;
       const ranked = ordered[rank];
       const point = ranked?.id === id ? ranked : points.get(id);
       if (!point) return;
@@ -611,7 +611,7 @@ function writeDirection(direction, dx, dy) {
   return direction;
 }
 export function idleMotion(world, fish, now, context, center, direction) {
-  if (now - fish.lastFed >= 86400000) {
+  if (now - fish.lastFed >= CONFIG.hunger) {
     const { dx, dy } = swimPattern(fish, now);
     return writeDirection(direction, dx, dy);
   }

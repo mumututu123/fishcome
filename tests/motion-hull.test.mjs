@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { World, CONFIG, key } from '../www/engine.js';
-import { lifeContext } from '../www/life.js';
+import { indexSchoolBodies, lifeContext } from '../www/life.js';
 import { motionOrder, writeBreedingRecord } from '../www/breeding.js';
 import { BodyLayout, compileHull, fitsHullAt, sweepsHullAt } from '../www/motion-hull.js';
 import { MovementGrid } from '../www/movement-grid.js';
@@ -97,6 +97,37 @@ test('只更新共同的避让顺序时，原位复用每条鱼尚未换相的�
   const aim = t.mock.method(packed, 'aim', packed.aim);
   step();
   assert.equal(aim.mock.callCount(), 0);
+});
+
+test('稳定的批次直接写入紧凑避让方向，剩余鱼仍逐条选方向', t => {
+  const at = Date.UTC(2025, 5, 15, 12, 17);
+  const reference = makeFishWorld(World, 12, 1000, { now: at, spacingX: 3 });
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: reference.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const world = worker.world;
+  indexSchoolBodies(world, world.movementGrid(world.fishGroups()).layout).denseCrowd = true;
+  function step(foods = []) {
+    const base = reference.data.tick;
+    const swims = [];
+    for (const [id, food] of foods) reference.data.chars[id] = structuredClone(food);
+    reference.step(base + CONFIG.step, swims);
+    const cut = worker.receive({ kind: 'step', base, names: [], foods });
+    const ids = Object.keys(reference.data.fishes);
+    assert.deepEqual(cut.patch.swims?.map(rows => rows.map(ref => ids[ref] ?? ref)), swims.length ? swims : undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(world.data)), JSON.parse(JSON.stringify(reference.data)));
+  }
+  step();
+  const packed = world.currentSwimColumns().grid;
+  const aim = t.mock.method(packed, 'aim', packed.aim);
+  step();
+  assert.equal(aim.mock.callCount(), 1, '仅缺少近邻的一条鱼需要逐条选方向');
+  aim.mock.resetCalls();
+  const food = { id: 'food', kind: 'food', entity: '', x: 0, y: 4, ch: '*', color: '#fff',
+    born: world.data.tick, fall: 0, moveAt: world.data.tick, path: [] };
+  step([[food.id, food]]);
+  const bulk = packed.runs.list.reduce((sum, run) => sum + run.lastRank - run.rank, 0);
+  assert(aim.mock.callCount() > 0 && aim.mock.callCount() < bulk, '食物附近逐条选方向，远处复用避让方向');
 });
 
 test('可转移的泳姿、独立观察与后续鱼位修正使用各自正确的鱼行', () => {

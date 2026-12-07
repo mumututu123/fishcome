@@ -90,6 +90,28 @@ test('逐鱼和批量游动共用障碍表，障碍移走和扩容后仍按当�
   assert.deepEqual(grid.get(999, 11), new Set([fish.id]), '批量游动能立即通过刚清掉障碍的位置');
 });
 
+test('批量写方向时告知逐鱼回退哪些鱼已经查过避让', () => {
+  const world = new World(100, 'test', { populate: false });
+  const grid = world.movementGrid(new Map());
+  grid.prepareMovement(world.data, new Map(), new Map(), []);
+  const packed = packedGrid(grid, 3);
+  packed.aim(0, swimHeading({ dx: 1, dy: 0 }));
+  const order = ['still', 'blocked', 'food'].map((id, rank) => [id, [], null, { fish: { id }, rank, slot: rank }]);
+  const checks = [], fallback = [];
+  function escape(id) {
+    checks.push(id);
+    if (id === 'still') return 0;
+  }
+  function aim(entry, row, prepare, checkEscape) {
+    fallback.push([entry[0], row, prepare, checkEscape]);
+    packed.aim(row, 1);
+  }
+  assert.equal(packed.aimAvoidance(0, order, 0, 3, Uint8Array.of(0, 0, 1), escape, aim), false);
+  assert.equal(packed.words[packed.inputOffset / 4 + 6], 0);
+  assert.deepEqual(checks, ['still', 'blocked']);
+  assert.deepEqual(fallback, [['blocked', 1, false, false], ['food', 2, false, true]]);
+});
+
 test('已有批次只改本步的游动方向和避让顺序，保留每条鱼自己的避让种子', () => {
   const world = new World(100, 'test', { populate: false });
   const shape = [{ x: 0, y: 0 }], hull = compileHull(shape);

@@ -214,7 +214,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       } else world.recordMovement(id, distance, now, travelDay);
     }
   }
-  function aimSingle(entry, row, prepare) {
+  function aimSingle(entry, row, prepare, checkEscape = true) {
     const [id, cells, , swimmer] = entry, fish = swimmer.fish;
     const sight = foodsNear && (!nearFood || swimmer.slot === undefined || nearFood[swimmer.slot]) ? foodsNear : null;
     const intended = freeIntents && swimmer.intended;
@@ -222,9 +222,13 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     const center = swimmer.hull.bounds;
     const meal = sight && seekMeal(world, id, fish, cells, null, center, sight, canEat);
     const intent = meal || planned;
-    if (!intent && escape === undefined) escape = ambient.packedAvoidance() ?? null;
-    const heading = intent ? swimHeading(intent) : escape?.(id, fish, swimmer.rank) ??
-      swimHeading(swimWhenIdle(world, id, fish, center, now, ambient, midpoint, idleDirection));
+    let heading;
+    if (intent) heading = swimHeading(intent);
+    else if (checkEscape) {
+      if (escape === undefined) escape = ambient.packedAvoidance() ?? null;
+      heading = escape?.(id, fish, swimmer.rank);
+    }
+    heading ??= swimHeading(swimWhenIdle(world, id, fish, center, now, ambient, midpoint, idleDirection));
     if (prepare) packed.put(row, swimmer, heading, swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3, previous);
     else packed.aim(row, heading);
     return !sight && !!planned;
@@ -256,12 +260,16 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       flush();
       allWander = run.allWander;
       if (!sameDirections || !run.allWander || foodsNear) {
-        let all = true;
-        for (let k = index; k < run.end; k++) {
-          if (sameDirections && run.allWander && nearFood && !nearFood[ordered[k][3].slot]) continue;
-          if (!aimSingle(ordered[k], run.rank + k - index, false)) all = false;
+        const canBatchAvoid = !run.allWander && (!foodsNear || nearFood);
+        if (canBatchAvoid && escape === undefined) escape = ambient.packedAvoidance() ?? null;
+        if (canBatchAvoid && escape) allWander = packed.aimAvoidance(run.rank, ordered, index, run.end, nearFood, escape, aimSingle);
+        else {
+          allWander = true;
+          for (let k = index; k < run.end; k++) {
+            if (sameDirections && run.allWander && nearFood && !nearFood[ordered[k][3].slot]) continue;
+            if (!aimSingle(ordered[k], run.rank + k - index, false)) allWander = false;
+          }
         }
-        allWander = all;
       }
       start = index; rank = run.rank; count = run.end - index; flush();
       index = run.end - 1;

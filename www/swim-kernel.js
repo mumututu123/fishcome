@@ -126,6 +126,24 @@ class PackedGrid {
     const word = (this.inputOffset + index * inputBytes) / 4;
     this.words[word + 6] = heading;
   }
+  aimAvoidance(first, order, start, end, nearFood, escape, aimFallback) {
+    // The input rows are already installed for this run. Write the confirmed
+    // headings in place and retain the full decision for exceptions.
+    const words = this.words, stride = inputBytes / 4;
+    let word = this.inputOffset / 4 + first * stride + 6, allWander = true;
+    for (let i = start; i < end; i++, word += stride) {
+      const entry = order[i], swimmer = entry[3];
+      const seesFood = nearFood && (swimmer.slot === undefined || nearFood[swimmer.slot]);
+      const heading = seesFood ? undefined : escape(entry[0], swimmer.fish, swimmer.rank);
+      if (heading === undefined) {
+        if (!aimFallback(entry, first + i - start, false, Boolean(seesFood))) allWander = false;
+      } else {
+        words[word] = heading;
+        allWander = false;
+      }
+    }
+    return allWander;
+  }
   advance(count, dt, start, avoidanceOrder) {
     this.program.swim(count, this.ownersOffset, this.maskOffset, WORLD_WIDTH, MAX_FLOOR,
       this.poseOffset + start * poseBytes, this.inputOffset + start * inputBytes, this.trailsOffset + start * 4, dt, avoidanceOrder);
