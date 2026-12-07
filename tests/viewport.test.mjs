@@ -24,6 +24,25 @@ test('相同鱼形可共用图像，穿插在其他鱼之后的字符保留叠�
   assert.deepEqual(paints, [['鱼', 6, 6], ['口', 24, 6], ['鱼', 24, 6], ['口', 6, 6]]);
 });
 
+test('鱼身保持原叠放顺序，只有改变的连续鱼元需要重组', () => {
+  const cell = (id, entity) => ({ id, entity, kind: 'fish' });
+  const a = cell('a', '甲'), b = cell('b', '甲'), c = cell('c', '乙'), d = cell('d', '乙'), e = cell('e', '甲');
+  const previous = fishRuns([a, b, c, d, e]);
+  assert.equal(fishRuns([a, { kind: 'scene' }, b, c, d, e], previous), previous);
+
+  const moved = fishRuns([a, c, d, e, b], previous);
+  assert.deepEqual(moved.map(run => run.cells), [[a], [c, d], [e, b]]);
+  assert.equal(moved[1], previous[1]);
+  const shifted = fishRuns([c, d, e], previous);
+  assert.equal(shifted[0], previous[1]);
+  assert.equal(shifted[1], previous[2]);
+  const changed = { ...b, ch: '尾' };
+  const edited = fishRuns([a, changed, c, d, e], previous);
+  assert.notEqual(edited[0], previous[0]);
+  assert.equal(edited[0].cells[1], changed);
+  assert.deepEqual(previous.map(run => run.cells), [[a, b], [c, d], [e]]);
+});
+
 test('页面写入完整运动记录，视窗只处理改变占格的鱼，旧帧仍可读取', () => {
   const fishes = { a: { id: 'a', x: 5, y: 5, facing: 1 }, b: { id: 'b', x: 10, y: 5, facing: 1 } };
   const data = { fishes, scenes: {}, chars: {} };

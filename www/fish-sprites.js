@@ -10,20 +10,37 @@ export function finishSprite(canvas) {
 
 export function fishRuns(characters, previous) {
   const runs = [];
-  let run;
+  let byFirstCell, run, length, reused;
+  function finish() {
+    if (!run) return;
+    runs.push(reused && length < run.cells.length ? { id: run.id, cells: run.cells.slice(0, length) } : run);
+  }
   for (const cell of characters) {
     if (cell.kind !== 'fish') continue;
-    if (run?.id !== cell.entity) runs.push(run = { id: cell.entity, cells: [] });
-    run.cells.push(cell);
-  }
-  if (previous) {
-    const before = new Map(previous.map(run => [run.cells[0], run]));
-    for (let i = 0; i < runs.length; i++) {
-      const cells = runs[i].cells, old = before.get(cells[0]);
-      if (old?.cells.length === cells.length && cells.every((cell, j) => cell === old.cells[j])) runs[i] = old;
+    if (!run || run.id !== cell.entity) {
+      finish();
+      let old = previous?.[runs.length];
+      if (previous?.length && old?.cells[0] !== cell) {
+        if (!byFirstCell) {
+          byFirstCell = new Map();
+          for (const entry of previous) byFirstCell.set(entry.cells[0], entry);
+        }
+        old = byFirstCell.get(cell);
+      }
+      reused = old && old.id === cell.entity;
+      run = reused ? old : { id: cell.entity, cells: [cell] };
+      length = 1;
+      continue;
     }
+    if (reused && run.cells[length] !== cell) {
+      run = { id: run.id, cells: run.cells.slice(0, length) };
+      reused = false;
+    }
+    if (!reused) run.cells.push(cell);
+    length++;
   }
-  return runs;
+  finish();
+  return previous?.length === runs.length && runs.every((entry, i) => entry === previous[i]) ? previous : runs;
 }
 
 export class FishSprites {
