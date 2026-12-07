@@ -568,6 +568,7 @@ function trackWorld() {
     },
     attach(data) {
       source = data;
+      swimColumns = undefined;
       fishIds = Object.keys(source.fishes);
       knownFish = new Map();
       daysByOrdinal = new Array(fishIds.length);
@@ -851,7 +852,10 @@ export class WorkerSimulation {
       const grid = this.world.movementGrid(groups);
       grid.swimmers(this.world, CONFIG.speed);
       indexContactBodies(grid, contactRoster(this.world, groups));
-      if (this.world.ambient) indexSchoolBodies(this.world, grid.layout);
+      if (this.world.ambient) {
+        indexSchoolBodies(this.world, grid.layout);
+        prepareDenseNeighbors(this.world, this.world.data.tick + CONFIG.step, true);
+      }
       this.generation = this.openGeneration;
     } else if (message.kind === 'history') {
       Object.assign(this.world.data.life, message.parts);

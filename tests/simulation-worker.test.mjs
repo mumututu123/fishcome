@@ -1566,6 +1566,42 @@ test('眼睛没看见食物时可批量避让，看见时仍优先游向食物',
   assert(!searched.includes('still'), '预先算出的静止方向也应跳过逐鱼计算');
 });
 
+test('大鱼群接入时为首步准备已确认鱼位，接入后改位则重新建索引', () => {
+  const world = makeFishWorld(World, 1100, CONFIG.width, { now: start, spacingX: 4, rows: 16 });
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true, generation: 'before' });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, groups = sea.fishGroups();
+  const layout = sea.movementGrid(groups).layout, geometry = layout.school;
+  assert.equal(sea.data.tick, start, '接入只准备旧鱼位，不推进生态时间');
+  assert.equal(sea.currentSwimColumns(), undefined);
+  assert.equal(geometry.prepared?.tick, start + CONFIG.step);
+  assert.equal(geometry.prepared.groups, groups);
+  const id = Object.keys(sea.data.fishes)[0];
+  const point = geometry.points.get(id);
+  assert.equal(point.x, 0.5);
+
+  sea.data.fishes[id].x = 999;
+  const moved = sea.movementGrid(groups).layout;
+  const context = lifeContext(sea, start + CONFIG.step, new Map(), groups, moved);
+  assert.equal(context.points.get(id).x, 999.5);
+  assert.equal(moved.school.prepared, undefined);
+
+  sea.data.fishes[id].x = 0;
+  worker.receive({ kind: 'step', base: start, names: [], foods: [] });
+  assert(sea.currentSwimColumns());
+  const replacement = world.serialize();
+  replacement.tick = start + 2 * CONFIG.step;
+  replacement.fishes[id].y = 60;
+  worker.receive({ kind: 'open', values: replacement, tables: ['chars'], ambient: true, generation: 'after',
+    rebase: { generation: 'before', base: start + CONFIG.step, removed: [] } });
+  worker.receive({ kind: 'ready' });
+  assert(worker.world.currentSwimColumns() === undefined, '同一个线程接入新基准后只保留该存档对应的鱼位');
+  const school = worker.world.movingPopulation.grid.layout.school;
+  assert.equal(school.prepared.tick, replacement.tick + CONFIG.step);
+  assert.equal(school.points.get(id).y, 60);
+});
+
 test('同一性别的鱼群进食后，按已确认鱼身提前建立下一轮近邻', () => {
   const world = makeFishWorld(World, 3, CONFIG.width, { now: start, spacingX: 4 });
   const fish = Object.values(world.data.fishes)[0];

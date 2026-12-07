@@ -265,10 +265,15 @@ function bondKey(geometry, a, b) {
   return name;
 }
 
-export function prepareDenseNeighbors(world, tick) {
+export function prepareDenseNeighbors(world, tick, initial = false) {
   const previous = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
   const geometry = previous?.school;
-  if (!geometry?.crowdIndex || !poses || geometry.roster !== world.fishValues()) return;
+  if (!geometry || geometry.roster !== world.fishValues()) return;
+  if (initial) {
+    // Large admissions will need the packed index on their first step.
+    if (geometry.ordered.length < WORLD_WIDTH) return;
+    geometry.denseCrowd = true;
+  } else if (!geometry.crowdIndex || !poses) return;
   const groups = world.fishGroups();
   let layout = previous;
   if (layout.groups !== groups) {
@@ -314,7 +319,7 @@ export function prepareDenseNeighbors(world, tick) {
     }
     schools = chooseSchools(world, ordered, neighbors, obstacles, false);
   }
-  geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers, pairs };
+  geometry.prepared = { poses, revision: world.poseRevision?.(), groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers, pairs };
 }
 
 export function familiarFishIds(keys) {
@@ -343,7 +348,8 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   const nearScenery = sceneryPoints.length ? indexPoints(sceneryPoints) : null;
   const nearObstacle = geometry.obstacles ??= new Uint8Array(ordered.length);
   const poses = world.currentSwimColumns?.(), ready = geometry.prepared;
-  const prepared = ready?.poses === poses && ready?.groups === groups ? ready : undefined;
+  const prepared = ready && ready.poses === poses && ready.groups === groups &&
+    ready.revision === world.poseRevision?.() ? ready : undefined;
   geometry.prepared = undefined;
   const halfGrid = prepared?.halfGrid ?? readSchoolCenters(geometry, poses);
   if (!scenery.size) nearObstacle.fill(0);
