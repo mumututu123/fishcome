@@ -37,6 +37,39 @@ test('归档压力检查无需给每个短键和值分配编码缓冲，长记�
 });
 const blank = () => Object.fromEntries(ARCHIVE_FIELDS.map(f => [f, {}]));
 
+test('复用已验签操作无需再次编码，历史字段和数组内容仍按签名原文比较', async t => {
+  const owner = await identity(), world = new World(now - 1000, undefined, { populate: false });
+  const sender = new Network(owner);
+  sender.sign = await signer(owner);
+  const id = crypto.randomUUID(), op = { id, actor: owner.actor, nick: owner.nick, roots: world.roots,
+    t: now, kind: 'fish', x: 15, y: 23, name: '鱼', cells: [glyph(0, 0, 'o'), glyph(1, 0)], cost: 2 };
+  assert(world.apply({ ...op, proof: await sender.makeEnvelope('op', op) }).ok);
+  const current = world.serialize();
+  await verifyReplica(current);
+  const data = clone(current);
+  const stringify = t.mock.method(JSON, 'stringify');
+  const check = () => verifyReplica(data, {}, undefined, { current });
+  await check();
+  assert(!stringify.mock.calls.some(call => call.arguments[0] === current.ops[id] || call.arguments[0] === data.ops[id]));
+
+  data.ops[id].oldField = undefined;
+  await check();
+  delete data.ops[id].oldField;
+  const received = data.ops[id];
+  data.ops[id] = { name: received.name, ...received };
+  await assert.rejects(check(), /已有消费记录不可覆盖/);
+  data.ops[id] = received;
+  data.ops[id].proof.signature = '';
+  await assert.rejects(check(), /无效操作凭据/);
+  data.ops[id].proof.signature = current.ops[id].proof.signature;
+
+  Object.defineProperty(current.ops[id].cells, 1, { enumerable: false });
+  Object.defineProperty(data.ops[id].cells, 1, { enumerable: false });
+  await check();
+  data.ops[id].cells[1].ch = 'X';
+  await assert.rejects(check(), /已有消费记录不可覆盖/);
+});
+
 test('同一轮归档复用依赖检查，提交前新出现的引用保留在线记录', async () => {
   const world = new World(old, undefined, { populate: false }), store = new ArchiveStore();
   const records = blank(), id = 'older-glyph';
