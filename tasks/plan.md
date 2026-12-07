@@ -1,27 +1,57 @@
-# 海景帧率滑杆实施计划
+# Implementation Plan: 鱼来浏览器端双模型嘴替（V2：去小抄 + 0.6B/4B 双模型 + 真实身份 10 条上下文）
 
-依据仓库中的[海景帧率规格](../SPEC-sea-frame-rate.md)。玩家在海景左下角「3D」右侧点开「帧率」就能调整画面。静止观看默认按鱼群的结算节奏绘制，改变镜头时立即响应。任务进度和逐项验收记录在[实施清单](todo.md)。
+Source spec: [SPEC-browser-wasm-bot.md](../spec/SPEC-browser-wasm-bot.md)
 
-## 绘制与镜头
+## Overview
+基于已落地的 V1 浏览器端 WASM 推理与局域网优先资源同步框架，按 V2 规格实施三项收敛与升级：彻底移除 BM25 小抄（`ai-rag.js` / `ai-bank.json` 及面板开关），扩展 Go 启动器与前端控制器支持 `0.6B` / `4B` 双模型（含硬件推荐与手动切换），并将 AI 回复接入用户真实身份的正常聊天发送与广播链路，同时以最近 10 条对话（按时间序、从最旧截断）作为上下文输入。
 
-- **默认值由结算驱动。** 读数取 `1000 / CONFIG.step`。每个正常结算步应用后，安排在下一次可绘制的屏幕刷新画出该步的最终鱼位。现有 `Renderer.fishPose` 在新步开始时会给出上一位置，默认绘制和跟随镜头都要取已确认位置，避免落后一步。个人指定帧率时沿用现有游动插值，在步间按所选频率画，以上屏机会为上限。
-- **让正在显示的画布负责绘制。** 页面负责立体海景和无独立绘制线程的平面海景。通常的平面海景经 `RenderClient` 交给 `render-owner.js`。两处共用同一套帧率规则，各自在本地安排绘制。独立线程在 `RenderInbox` 已依序应用变化后才唤醒画面，提前到达的数据包、取消的更新、上一世界的迟到通知均不能触发错误帧。启动、恢复世界、窗口尺寸改变和切换海景时要能画出首帧。保留分批建立视野索引、画布就绪交接和按已画画面点选鱼的行为。
-- **镜头变化可以提前画。** 拖动、滚轮、加减按钮、到水面、去海底及观察鱼的定位都走同一条视图更新路径。一次屏幕刷新前的输入合并，以最新镜头绘制。跟随中的鱼按该海景当前节奏移动，投放预览和选中标记在玩家操作后更新。定期更新水深文字等相同视图信息时不能反复唤醒画布。默认静止时结束持续绘制，保留生态、联机和存档各自的时钟。
+## Architecture Decisions
+1. **双模型共用同一套 `assetManager` 机制**：`launcher/assets.go` 已支持多 `assetSpec` 注册与按 `assetId` 路由，仅需将 `maxAssetBytes` 从 `1024 << 20` 提至 `4096 << 20`（4 GiB）并在 `defaultAssetCatalog()` 中追加 `fishcome-rzb-4b-q4_k_m`（`fishcome-rzb-4b-q4_k_m.gguf`，`2497280448` 字节，SHA-256 `478605c26a999b3b3cd00aa885e0ddcc953f9cc8f1e1c3c97b5560a0647ad200`），避免引入第二套下载接口。
+2. **内存与上下文双重护栏防 32-bit WASM OOM**：`0.6B` 使用 `n_ctx: 1024, n_batch: 64`，`4B` 使用 `n_ctx: 768, n_batch: 32, timeoutMs: 45000`；上下文层统一限制最多 10 条消息、单条 <= 80 字、总长 <= 540 字（从最旧消息起丢弃），保证两档模型永不溢出上下文。
+3. **统一聊天发送入口**：在 `www/app.js` 中将 `#chatForm` 发送逻辑抽取为 `sendChatText(text)`，AI 面板的“接一句”完成后直接调用该函数（自动裁切至 <= 160 字），与人工发言共用 `identity`、`updateFrozen`、`resumeAfterInactivity`、`world.addChat`、`save` 与 `network.broadcastEnvelope`，彻底删除 `localBotMessages` 与 `[本地]` 旁路。
+4. **严格 YAGNI 清理**：直接删除 `www/ai-rag.js`、`www/ai-bank.json`、`mergeChatMessages` 及相关 DOM/CSS，不留兼容壳或废弃开关。
 
-## 滑杆与偏好
+## Dependency Graph
+```text
+Task 1: Go 双模型注册与 4 GiB 上限 (launcher/assets.go + assets_test.go)
+   │
+   └──► Task 3: 前端面板双模型切换 + 硬件推荐 + 去小抄 UI (ai-panel.js + index.html + style.css)
+           ▲
+Task 2: 前端推理核心去 RAG + 双 profile + 硬件推荐 + 10 条上下文截断 (ai-bot.js + ai-bot.test.mjs + 删 ai-rag/ai-bank)
+           │
+           └──► Task 4: 真实身份聊天接入 + 清理 localBotMessages (app.js + ai-panel.js)
+                   │
+                   └──► Task 5: 全量回归与真实浏览器端到端冒烟验收
+```
+- Task 1 与 Task 2 互不依赖，可并行或顺序推进。
+- Task 3 与 Task 4 依赖 Task 1/2 确定的 `assetId` 与 `AI_PROFILES` / `formatChatContext` 契约。
 
-复用现有海景偏好按浏览器保存的做法。未保存数值表示使用当前结算间隔，主动选中的整数表示个人设置，包括主动点选当前的 2 帧档。恢复默认时移除该值。两种状态通过同一条滑杆呈现，平面和立体共用。
+## Task List
 
-滑杆可取 1 至 240 的所有整数，六个停靠点为 2、15、30、60、120、240。点刻度直接选档，拖动经过刻度能停靠也能越过；左右键逐帧微调。窄屏给刻度留出可点空间，选中 30 旁边的 29 或 31 也应可行。面板向上展开，滑动时读数和画面一起变化。用原按钮、外部点击或 Esc 收起；在面板内操作不能拖动海面或误触投食，Esc 关闭面板时也不能同时取消原有投放操作。
+### Phase 1: 后端双模型注册与前端核心重构（TDD）
+- [x] Task 1: Go 启动器支持 0.6B/4B 双模型与 4 GiB 文件上限
+- [x] Task 2: 前端 `ai-bot.js` 移除 RAG、新增双模型配置、硬件推荐与 10 条上下文截断
 
-## 顺序与分工
+### Checkpoint 1: 核心契约与单测门禁
+- [x] `go test ./launcher/...` 全绿
+- [x] `node --test tests/ai-bot.test.mjs` 全绿
+- [x] 仓库中不再存在 `www/ai-rag.js` 与 `www/ai-bank.json`
 
-1. 先跑通页面直接绘制的海景，再接入独立线程。在两条路径都能显示正确鱼位并响应镜头后，进行第一轮验收。
-2. 沿用同一帧率设置接入滑杆，再走桌面、触屏和键盘的真实操作路径。交互与界面由 Antigravity 主做，绘制和结算衔接由 Codex 接入。滑杆样式与浏览器用例可在绘制接口确定后分别准备，修改页面入口时按顺序合入。
-3. 最后用同机两个客户端核对不同帧率下的世界一致性、首帧延迟，再更新玩家说明。具体依赖、文件范围和运行方式见[实施清单](todo.md)。
+### Phase 2: 面板双模型交互与真实身份聊天接入
+- [x] Task 3: 面板 `ai-panel.js` + `index.html` + `style.css` 移除小抄开关并支持 0.6B/4B 推荐与切换
+- [x] Task 4: `www/app.js` 接入真实身份聊天发送与最近 10 条上下文，并彻底移除 `localBotMessages`
 
-## 测量口径
+### Checkpoint 2: 全量回归与浏览器端到端验收
+- [ ] `npm test` 与 `go test ./launcher/...` 全绿
+- [ ] 真实浏览器验证：默认隐藏零请求、5 连击永久解锁、无小抄/无 `ai-bank.json` 请求、双模型推荐与切换、真实身份发言与时间序一致
 
-静止观看时同时记录结算步、实际提交的鱼位和正在显示的画布。默认 500 毫秒一步，连续 20 个正常步应有 20 次对应绘制；在浏览器确认呈现的记录里核对每步的首张画面。镜头测量在刚画完一帧后输入，记录固定地标首次按新视角显示的时间，避免把缩放文字改变当成镜头已经移动。250 毫秒的对照只调整测试输入。
+## Risks and Mitigations
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| 4B Q4_K_M（~2.5 GB）在 32-bit WASM 中分配过大 KV Cache 导致 OOM | High | 4B 严格限定 `n_ctx: 768`、`n_batch: 32`、`useCache: false`；默认仅在 `deviceMemory >= 8 && hardwareConcurrency >= 4 && crossOriginIsolated` 时推荐 4B，其余推荐 0.6B |
+| 4B 文件超过旧 `maxAssetBytes`（1 GiB）导致校验/下载被拒 | High | Task 1 优先将 `maxAssetBytes` 提升至 `4096 << 20`（4 GiB）并加 Go 单测守护 |
+| AI 回复超 160 字或空串导致 `world.addChat` 校验失败 | Med | 发送前统一 `stripThinkTags` → `.trim().slice(0, 160)`，空串兜底 `profile.fallbackReply`，并复用 `sendChatText` 错误提示 |
+| 切换模型时旧 WASM Worker 未释放造成内存翻倍 | High | 切换模型前强制 `await bot.unload()` 释放旧 Worker，再切换 `profile` 并刷新新模型的 `/local/assets/scan` |
 
-现有严格压测同时检查从结算到两端首次呈现的 20 毫秒目标，以及连续游动时相邻呈现间隔。前者在默认显示下继续检查；后者在明确选高帧率、设备具备条件的对照里保留。对照用同一场景、机器和采样窗口，已有超时与新变化分别报告。独立画布的测试记录目前每满 16 帧才发送一次，低帧率下要在采样窗口结束时收齐最后一批，避免漏报或把等报告的时间算作卡顿。
+## Open Questions
+- 无阻塞项（0.6B 与 4B 校验信息均已锁定；外网默认下载链接留空，等用户决定是否发布）。
