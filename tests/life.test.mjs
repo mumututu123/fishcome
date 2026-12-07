@@ -509,6 +509,28 @@ test('无熟鱼可跟随时跳过近邻排序，达到相处阈值的一步仍�
     assert.equal(searches, seconds >= LIFE.familiar ? 1 : 0);
   }
 });
+test('独游和结群只找最近可见的鱼，保留跨接缝等距与遮挡的取舍', () => {
+  const at = Math.floor(t / 180000) * 180000 + 30000;
+  for (const trait of ['quiet', 'social']) {
+    const w = world(), groups = new Map();
+    const id = Array.from({ length: 30 }, (_, i) => 'fish-' + i).find(id => personality(id) === trait);
+    for (const [key, x] of [[id, 1], ['a-west', 994], ['b-east', 8], ['c-east', 10]]) {
+      w.data.fishes[key] = { id: key, x, y: 20, facing: 1, lastFed: at, created: at - LIFE.wanderPeriod };
+      groups.set(key, [cell(0, 0)]);
+    }
+    const layout = w.bodyLayout(groups), fish = w.data.fishes[id];
+    const wall = new Map([['999,20', { scene: { id: 'wall', x: 999, y: 20 }, cell: cell(0, 0) }]]);
+    for (const scenery of [new Map(), wall]) {
+      const full = lifeContext(w, at, scenery, groups);
+      const expected = idleMotion(w, fish, at, full);
+      const toward = scenery.size ? 1 : -1;
+      assert.deepEqual(expected, trait === 'social' ? { dx: toward, dy: 0 } : { dx: -toward, dy: -0 });
+      const working = lifeContext(w, at, scenery, groups, layout);
+      working.neighbors.get = () => assert.fail('只需要最近可见的一条鱼，无需对整个近邻列表排序');
+      assert.deepEqual(idleMotion(w, fish, at, working), expected);
+    }
+  }
+});
 test('自然步移动和重建鱼群分区后，已打开的观察仍保留原来的鱼位与邻居', () => {
   const w = world(), groups = new Map();
   for (const [id, x] of [['center', 1], ['near', 999], ['far', 90]]) {

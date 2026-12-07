@@ -373,6 +373,11 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     },
     *[Symbol.iterator]() { for (const id of points.keys()) yield [id, this.get(id)]; }
   };
+  function closestNeighbor(p) {
+    if (!p) return;
+    const cached = sortedNeighbors.get(p.id);
+    return cached ? cached[0] : neighborhood().closest(p, nearObstacle[p.slot]);
+  }
   function crowdedNeighbor(p) {
     if (!p) return;
     const radius = Math.min(12, 2 + maxRadius + Math.max(p.halfWidth, p.halfHeight));
@@ -504,7 +509,8 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     };
   }
   const context = { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
-    knowsFish: sharedLayout && knowsFish, packedAvoidance, get school() { return schoolMap(); }, weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
+    knowsFish: sharedLayout && knowsFish, closestNeighbor: sharedLayout && closestNeighbor, packedAvoidance,
+    get school() { return schoolMap(); }, weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
   return context;
 }
 export function updateLife(world, now, context) {
@@ -673,10 +679,18 @@ export function idleMotion(world, fish, now, context, center, direction) {
   }
   const pattern = swimPattern(fish, now), { trait, phase } = pattern, spot = context.scenes.get(fish.id);
   let { dx, dy } = pattern;
-  if ((trait === 'quiet' || trait === 'social') && phase % 3 !== 0) neighbors ??= context.neighbors.get(fish.id) || [];
-  if (trait === 'quiet') { if (phase % 3 !== 0 && neighbors.length) { dx = -Math.sign(deltaX(neighbors[0].x, point.x)); dy = -Math.sign(neighbors[0].y - point.y); } else if (phase % 3 === 0) dx = dy = 0; }
-  if (trait === 'social' && phase % 3 !== 0 && neighbors.length) {
-    const q = neighbors[0], x = deltaX(q.x, point.x), y = q.y - point.y;
+  let closest;
+  if ((trait === 'quiet' || trait === 'social') && phase % 3 !== 0) {
+    if (neighbors) closest = neighbors[0];
+    else if (context.closestNeighbor) closest = context.closestNeighbor(body);
+    else closest = context.neighbors.get(fish.id)?.[0];
+  }
+  if (trait === 'quiet') {
+    if (closest) { dx = -Math.sign(deltaX(closest.x, point.x)); dy = -Math.sign(closest.y - point.y); }
+    else if (phase % 3 === 0) dx = dy = 0;
+  }
+  if (trait === 'social' && closest) {
+    const q = closest, x = deltaX(q.x, point.x), y = q.y - point.y;
     const gap = Math.max(Math.abs(x) - (point.halfWidth || 0) - (q.halfWidth || 0), Math.abs(y) - (point.halfHeight || 0) - (q.halfHeight || 0));
     if (gap > 4) { dx = Math.sign(x); dy = Math.sign(y); }
   }
