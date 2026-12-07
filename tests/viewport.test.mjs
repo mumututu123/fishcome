@@ -229,6 +229,30 @@ test('画面依次播放已结算的横移、下潜，海域接缝上点击跟�
   assert.equal(renderer.fishPose(world, 'f', start + 125), fish);
 });
 
+test('画面只按鱼体查询一次健康状态，病鱼仍只画一个图标', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const world = new World(Date.now(), 'health-render', { populate: false, ambient: false });
+  for (const [id, x] of [['a', 10], ['b', 13]]) {
+    world.data.fishes[id] = { id, x, y: 11, facing: 1 };
+    for (let x = 0; x < 3; x++) {
+      const glyph = `${id}:${x}`;
+      world.data.chars[glyph] = { id: glyph, kind: 'fish', entity: id, x, y: 0, ch: '鱼' };
+    }
+  }
+  const reads = [], painted = [];
+  world.data.population = { illnesses: new Proxy({ b: {} }, {
+    get(illnesses, id) { reads.push(id); return illnesses[id]; }
+  }) };
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    width: 100, height: 100, scale: 1, cell: 10, camera: { x: 12, y: 10 }, ctx: {},
+    glyph(_ctx, ch) { painted.push(ch); }, background() {}, weather() {}
+  });
+  renderer.draw(world);
+  assert.deepEqual(reads, ['a', 'b']);
+  assert.equal(painted.filter(ch => ch === '郁').length, 1);
+});
+
 test('镜头跨海域接缝保留完整鱼体、点击顺序和移动后的占格', () => {
   const fish = { x: 999, y: 16, facing: 1 };
   const data = { fishes: { f: fish }, scenes: { s: { x: 0, y: 16 } }, chars: {

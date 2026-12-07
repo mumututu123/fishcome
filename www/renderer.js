@@ -266,11 +266,20 @@ export class Renderer {
     paintedFish.length = owners.length = painted;
     for (const c of characters) if ((c.kind === 'food' || c.kind === 'seaweed') && visible(c)) { const pixel = c.kind === 'seaweed' ? this.seaweedScreen(c) : this.screen(c.x, c.y); paint.glyph(ctx, c.ch, c.color, pixel.x, pixel.y, size, c.kind === 'seaweed' ? weedAlpha(c, world.data.ecology, Date.now()) : 1, false, c.kind); if (c.kind === 'food' && world.data.tick - c.born >= CONFIG.foodLife) { ctx.strokeStyle = '#84a2b355'; ctx.strokeRect(pixel.x + size * .2, pixel.y + size * .2, size * .6, size * .6); } }
     const bubbleNow = Date.now();
-    const sick = new Set();
-    for (const c of characters) if (c.kind === 'fish' && !sick.has(c.entity) && illnessOf(world.data, c.entity)) {
-      sick.add(c.entity); const f = this.fishPose(world, c.entity); if (!f) continue;
-      const p = cellPosition(f, c), pixel = this.screen(p.x, p.y - 1.2);
-      if (visible(p)) this.glyph(ctx, '郁', '#c1a0d8', pixel.x, pixel.y, size, .9);
+    const illnesses = world.data.population?.illnesses;
+    if (illnesses && Object.keys(illnesses).length) {
+      const checked = new Set();
+      for (const { id, cells } of this.fishRuns) {
+        if (checked.has(id)) continue;
+        checked.add(id);
+        if (!illnessOf(world.data, id)) continue;
+        const fish = this.fishPose(world, id);
+        if (!fish) continue;
+        const point = cellPosition(fish, cells[0]);
+        if (!visible(point)) continue;
+        const pixel = this.screen(point.x, point.y - 1.2);
+        this.glyph(ctx, '郁', '#c1a0d8', pixel.x, pixel.y, size, .9);
+      }
     }
     if (legend) this.drawLegend(world, legend, bubbleNow, size, visible, true);
     for (const bubble of Object.values(world.data.bubbles || {})) { const state = bubbleState(bubble, bubbleNow); if (!state || state.y > bottom || state.y + state.size < top || Math.abs(deltaX(state.x + state.size / 2, this.camera.x)) > (right - left) / 2 + state.size) continue; for (let y = 0; y < state.size; y++) for (let x = 0; x < state.size; x++) { const p = { x: state.x + x, y: state.y + y }; if (visible(p)) { const pixel = this.screen(p.x, p.y); paint.glyph(ctx, bubbleGlyph(bubble), BUBBLE_COLOR, pixel.x, pixel.y, size, 1, false, 'bubble'); } } }
