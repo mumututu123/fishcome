@@ -45,6 +45,7 @@ type launcher struct {
 	ctx        context.Context
 	exit       context.CancelFunc
 	update     *updater
+	assets     *assetManager
 }
 
 func main() {
@@ -109,6 +110,7 @@ func run(cfg config) (int, error) {
 	app.published = app.urls[0]
 	app.joinURL = loadJoin(root, true)
 	app.update = newUpdater(app)
+	app.assets = newAssetManager(app)
 
 	retry := time.Duration(0)
 	if cfg.handoffTarget != "" {

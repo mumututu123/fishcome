@@ -88,11 +88,17 @@ func (app *launcher) authorized(r *http.Request, token string) bool {
 func (app *launcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.URL.Path != "/local/events" || r.Method != http.MethodGet {
+	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+	w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
+	keepAlive := (r.URL.Path == "/local/events" && r.Method == http.MethodGet) ||
+		((strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/local/assets/")) &&
+			r.URL.Path != "/assets/manifest" &&
+			(r.Method == http.MethodGet || r.Method == http.MethodHead))
+	if !keepAlive {
 		w.Header().Set("Connection", "close")
 	}
 	switch {
-	case r.Method == http.MethodGet:
+	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		app.get(w, r)
 	case r.Method == http.MethodPost && (strings.HasPrefix(r.URL.Path, "/local/") || r.URL.Path == "/signal"):
 		body, err := parseBody(w, r)
@@ -110,6 +116,10 @@ func (app *launcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.HasPrefix(r.URL.Path, "/local/update/") {
 			app.update.handle(w, r, body)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/local/assets/") {
+			app.assets.handleLocal(w, r, body)
 			return
 		}
 		app.localAction(w, r, body)
@@ -146,6 +156,8 @@ func (app *launcher) get(w http.ResponseWriter, r *http.Request) {
 		})
 	case "/local/events":
 		app.events(w, r)
+	case "/assets/manifest":
+		app.assets.serveManifest(w, r)
 	case "/invite", "/download.zip":
 		if r.URL.Path == "/download.zip" && !app.update.available() {
 			failure(w, http.StatusServiceUnavailable, "启动器正在更新交接中，请稍后再试")
@@ -170,6 +182,24 @@ func (app *launcher) get(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		_, _ = w.Write(data)
 	default:
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/assets/"); ok && rest != "" {
+			id := strings.SplitN(rest, "/", 2)[0]
+			if id != "" && id != "manifest" {
+				app.assets.serveAssetFile(w, r, id)
+				return
+			}
+		}
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/local/assets/"); ok && rest != "" {
+			if !app.local(r) {
+				failure(w, http.StatusForbidden, "本地通道未授权")
+				return
+			}
+			id := strings.SplitN(rest, "/", 2)[0]
+			if id != "" {
+				app.assets.serveAssetFile(w, r, id)
+				return
+			}
+		}
 		app.static(w, r)
 	}
 }
@@ -199,6 +229,7 @@ func (app *launcher) static(w http.ResponseWriter, r *http.Request) {
 	}
 	contentType := map[string]string{
 		".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+		".mjs": "text/javascript; charset=utf-8", ".wasm": "application/wasm",
 		".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json; charset=utf-8",
 	}[strings.ToLower(filepath.Ext(name))]
 	if contentType == "" {

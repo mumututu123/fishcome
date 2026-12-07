@@ -28,8 +28,47 @@ export async function lanDescription(description, fromUrl) {
 async function inflateBounded(bytes, limit = MAX_RAW) { const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(), chunks = []; let size = 0; while (true) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > limit) { await reader.cancel(); throw new Error('解压数据过大'); } chunks.push(value); } const result = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; } return result; }
 export class Network {
   constructor(identity, meta, onMessage, onChange, onReject, recentArchivePacks) { this.recentArchivePacks = recentArchivePacks; this.identity = identity; this.meta = meta; this.node = identity.actor.slice(0, 16) + '-' + crypto.randomUUID().replace(/-/g, '').slice(0, 19); this.onMessage = onMessage; this.onChange = onChange; this.onReject = onReject; this.replicas = new ReplicaTransfers(this); this.lastLegacyBeat = 0; this.worldMembers = new Map(); this.connections = new Map(); this.seen = new Map(); this.pending = new Map(); this.stats = { sent: 0, received: 0, rejected: 0 }; }
-  async local(route, payload = {}) { const response = await fetch('/local/' + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: this.meta.token, node: this.node, ...payload }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error || '本地配对通道不可用'); return result; }
-  async start(nick) { this.sign = await signer(this.identity); await this.local('register', { nick, actor: this.identity.actor }); this.events = new EventSource(`/local/events?node=${this.node}&token=${encodeURIComponent(this.meta.token)}`); this.events.onmessage = e => { try { this.signal(JSON.parse(e.data)).catch(error => this.onChange(error.message)); } catch { } }; }
+  postLocal(route, payload, token) {
+    return fetch('/local/' + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, node: this.node, ...payload }) });
+  }
+  async local(route, payload = {}) {
+    const token = this.meta.token;
+    let response = await this.postLocal(route, payload, token);
+    if (response.status === 403 && this.events && ['presence', 'probe', 'relay'].includes(route)) {
+      if (this.meta.token === token) {
+        this.registration ??= this.restoreRegistration(token).finally(() => { this.registration = null; });
+        await this.registration;
+      }
+      response = await this.postLocal(route, payload, this.meta.token);
+    }
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '本地配对通道不可用');
+    return result;
+  }
+  async restoreRegistration(previousToken) {
+    const response = await fetch('/local/meta', { cache: 'no-store' });
+    if (!response.ok) throw new Error('无法重新接入本地启动器');
+    const { token } = await response.json();
+    if (!this.events || !token || token === previousToken) throw new Error('本地通道未授权');
+    await this.register(token);
+  }
+  async register(token) {
+    const response = await this.postLocal('register', { nick: this.nick, actor: this.identity.actor }, token);
+    if (!response.ok) throw new Error((await response.json()).error || '本地配对通道不可用');
+    if (this.stopped) {
+      await this.postLocal('unregister', {}, token);
+      return;
+    }
+    this.meta.token = token;
+    this.events?.close();
+    this.events = new EventSource(`/local/events?node=${this.node}&token=${encodeURIComponent(token)}`);
+    this.events.onmessage = e => { try { this.signal(JSON.parse(e.data)).catch(error => this.onChange(error.message)); } catch { } };
+  }
+  async start(nick) {
+    this.nick = nick;
+    this.sign = await signer(this.identity);
+    await this.register(this.meta.token);
+  }
   live() { return [...this.connections.values()].filter(p => p.dc?.readyState === 'open'); }
   has(node) { return [...this.connections.values()].some(p => p.node === node && !['closed', 'failed'].includes(p.pc.connectionState)); }
   async connectInvite(value, options = {}) { const code = await normalizeInvite(value); return this.connect(code, '', new Set(), code, !!options.silent); }
@@ -43,8 +82,18 @@ export class Network {
     const possible = (status.clients || []).filter(c => c.id !== this.node && !this.has(c.id) && c.peers < MAX_PEERS && (!requestedNode || c.id === requestedNode));
     const target = possible.sort((a, b) => a.peers - b.peers)[0];
     if (!target) { for (const hint of (status.hints || []).slice(0, 8)) { if (hint.id !== this.node && !this.has(hint.id)) { try { await this.connect(hint.url, hint.id, visited, entryInvite, silent); if (this.live().length) return; } catch { } } } throw new Error('入口可访问，但暂时没有正在玩的伙伴或空位'); }
-    const id = crypto.randomUUID(), p = this.make(id, url, target.id); p.entryInvite = entryInvite; p.silent = silent; this.attach(p, p.pc.createDataChannel('tide'));
-    try { await p.pc.setLocalDescription(await p.pc.createOffer()); await this.ice(p.pc); const result = await this.local('relay', { url, signal: { type: 'offer', ...replicaOffer, from: this.node, to: target.id, connection: id, sdp: p.pc.localDescription.toJSON() } }); if (!result.ok) throw new Error(result.error || '配对入口繁忙'); await this.waitForConnection(p); } catch (e) { this.close(p, e); throw e; }
+    const id = crypto.randomUUID(), p = this.make(id, url, target.id); p.outgoing = true; p.entryInvite = entryInvite; p.silent = silent; this.attach(p, p.pc.createDataChannel('tide'));
+    try {
+      await p.pc.setLocalDescription(await p.pc.createOffer());
+      await this.ice(p.pc);
+      if (!p.replacement) {
+        const result = await this.local('relay', { url, signal: { type: 'offer', ...replicaOffer, from: this.node, to: target.id, connection: id, sdp: p.pc.localDescription.toJSON() } });
+        if (!result.ok) throw new Error(result.error || '配对入口繁忙');
+      }
+    } catch (error) {
+      if (!p.replacement) { this.close(p, error); throw error; }
+    }
+    await this.waitForConnection(p.replacement || p);
   }
   waitForConnection(p) { if (p.dc?.readyState === 'open') return Promise.resolve(); if (!this.connections.has(p.id)) return Promise.reject(p.error || new Error(DIRECT_ERROR)); return new Promise((resolve, reject) => p.waiters.add({ resolve, reject })); }
   make(id, url, node) {
@@ -58,8 +107,21 @@ export class Network {
     if (s.from === this.node) return;
     s.fromUrl = await normalizeInvite(s.fromUrl);
     if (s.type === 'offer') {
-      if (this.connections.size >= MAX_PEERS || this.has(s.from)) { await this.local('relay', { url: s.fromUrl, signal: { type: 'reject', from: this.node, to: s.from, connection: s.connection } }); return; }
-      const p = this.make(s.connection, s.fromUrl, s.from); replicaCapabilities(p, s); try { await p.pc.setRemoteDescription(await lanDescription(s.sdp, s.fromUrl)); await p.pc.setLocalDescription(await p.pc.createAnswer()); await this.ice(p.pc); await this.local('relay', { url: p.url, signal: { type: 'answer', ...replicaOffer, from: this.node, to: s.from, connection: s.connection, sdp: p.pc.localDescription.toJSON() } }); } catch (e) { this.close(p); throw e; }
+      const existing = [...this.connections.values()].find(peer => peer.node === s.from);
+      const crossed = existing?.outgoing && existing.dc?.readyState === 'connecting' && !existing.pc.remoteDescription;
+      // When both people dial, the smaller node's offer serves both callers.
+      if (crossed && this.node < s.from) return;
+      if (!crossed && (existing || this.connections.size >= MAX_PEERS)) { await this.local('relay', { url: s.fromUrl, signal: { type: 'reject', from: this.node, to: s.from, connection: s.connection } }); return; }
+      const p = this.make(s.connection, s.fromUrl, s.from);
+      if (crossed) {
+        existing.replacement = p;
+        p.entryInvite = existing.entryInvite;
+        p.silent = existing.silent;
+        for (const waiter of existing.waiters) p.waiters.add(waiter);
+        existing.waiters.clear();
+        this.close(existing);
+      }
+      replicaCapabilities(p, s); try { await p.pc.setRemoteDescription(await lanDescription(s.sdp, s.fromUrl)); await p.pc.setLocalDescription(await p.pc.createAnswer()); await this.ice(p.pc); await this.local('relay', { url: p.url, signal: { type: 'answer', ...replicaOffer, from: this.node, to: s.from, connection: s.connection, sdp: p.pc.localDescription.toJSON() } }); } catch (e) { this.close(p); throw e; }
     } else { const p = this.connections.get(s.connection); if (!p) return; if (s.type === 'reject') { this.close(p, new Error('对方暂时无法接受连接，请稍后重试')); return; } p.node = s.from; p.url = s.fromUrl; replicaCapabilities(p, s); await p.pc.setRemoteDescription(await lanDescription(s.sdp, s.fromUrl)); }
   }
   attach(p, dc) {
@@ -278,5 +340,5 @@ export class Network {
     if (!['hello', 'historyRequest', 'history', 'historyEnd', 'archiveRequest', 'archiveChunk', 'archiveMissing'].includes(message.kind)) await Promise.allSettled(this.live().filter(peer => peer.id !== p.id).map(peer => this.send(peer, id, bytes, replicaPage)));
   }
   async presence(hints = []) { await this.local('presence', { peers: this.live().length, hints: hints.slice(0, 12) }); }
-  async stop() { this.events?.close(); this.clearPendingWorld(); for (const p of [...this.connections.values()]) this.close(p); this.replicas.stop(); await this.local('unregister').catch(() => {}); }
+  async stop() { this.stopped = true; this.events?.close(); this.events = null; this.clearPendingWorld(); for (const p of [...this.connections.values()]) this.close(p); this.replicas.stop(); await this.local('unregister').catch(() => {}); }
 }

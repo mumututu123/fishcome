@@ -1,62 +1,136 @@
-# 海景帧率滑杆实施清单
+# 鱼来浏览器端双模型嘴替 V2 任务清单
 
-按[实施计划](plan.md)执行，编号对应以下验收顺序。各项勾选代表已经运行并核对结果。
+对应计划：[plan.md](./plan.md) · 对应规格：[SPEC-browser-wasm-bot.md](../spec/SPEC-browser-wasm-bot.md)
 
-### 1. 在页面直接绘制的海景按步显示鱼位
+## Task 1: Go 启动器支持 0.6B/4B 双模型与 4 GiB 文件上限
 
-依赖：可独立开始。涉及 `www/app.js`、`www/renderer.js`、帧率调度模块和对应的 `tests/frame-rate.test.mjs`。
+**Description:** 更新 `launcher/assets.go`，将单文件体积上限 `maxAssetBytes` 从 `1024 << 20` 提升至 `4096 << 20`（4 GiB）以容纳 2,381.59 MB 的 4B GGUF 模型，并在 `defaultAssetCatalog()` 中同时注册：
+- `fishcome-rzb-0.6b-q4_k_m`（`fishcome-rzb-0.6b-q4_k_m.gguf`，`396704608` 字节，SHA-256 `db9acfd5d2f74f3b103e8a617ff9834b83fbea7e71f59936710d7c2453579fe1`）
+- `fishcome-rzb-4b-q4_k_m`（`fishcome-rzb-4b-q4_k_m.gguf`，`2497280448` 字节，SHA-256 `478605c26a999b3b3cd00aa885e0ddcc953f9cc8f1e1c3c97b5560a0647ad200`）
+外网默认地址留空，分别支持环境变量 `FISHCOME_AI_MODEL_URL` / `FISHCOME_AI_MODEL_4B_URL`。按 TDD 先在 `launcher/assets_test.go` 补充双模型注册、manifest 多项返回与按 `assetId` 独立同步/删除的测试，再修改实现。
 
-- [x] 默认静止时一结算一步、一帧显示该步最终鱼位。指定帧率时按实际经过的时间绘制中间鱼位，覆盖 30 帧目标遇到 60 或更高刷新率的情形。错过的屏幕刷新不突发补画。
-- [x] 冷启动、窗口尺寸变化、镜头拖动和定位能独立请求下一帧。同一屏幕刷新前多次请求只画最新状态。直接绘制平面和立体海景都能在操作结束后恢复原节奏。
-- [x] 运行 `node --test tests/frame-rate.test.mjs`，注入 500 和 250 毫秒的步长及可控屏幕时钟。运行 `node tests/browser-bead-sea-3d.cjs`，再从正常入口切到立体海景观察画面。
+**Acceptance criteria:**
+- [x] `maxAssetBytes` 为 `4096 << 20`（4 GiB），不再拦截 2.38 GB 的 4B 模型
+- [x] `defaultAssetCatalog()` 返回 0.6B 与 4B 两项及各自精确字节数与 SHA-256，`GET /assets/manifest` 同时列出两者各自的 `ready` 状态
+- [x] 按 `assetId` 独立调用 `/local/assets/{status,scan,download,delete}` 互不影响，`/download.zip` 仍排除 `models/`
 
-### 2. 在独立绘制的平面海景应用同一节奏
+**Verification:**
+- [x] Tests pass: `go test -v ./launcher/...`
+- [x] Build succeeds: `go build ./launcher`
 
-依赖：任务 1。涉及 `www/render-client.js`、`www/render-owner.js`、`www/app.js` 和 `tests/render-inbox.test.mjs`。
+**Dependencies:** None
 
-- [x] 从实际已应用的本地或伙伴结算唤醒绘制，覆盖数据先到、许可先到、取消和世界重置；提前准备的鱼位不会上屏。入海时继续完成视野索引，在独立画布就绪后交接。
-- [x] 视角或帧率变化传给当前绘制线程。切换海景后只有当前海景按设置绘制；旧画布的待执行请求能结束，点选位置与可见的鱼一致。
-- [x] 运行 `node --test tests/render-inbox.test.mjs tests/viewport.test.mjs` 和 `node tests/browser-fish-capacity.cjs 1000 15`。在测试浏览器中切换立体、平面，再关闭独立画布能力复查页面直接绘制。
+**Files likely touched:**
+- `launcher/assets.go`
+- `launcher/assets_test.go`
 
-- [x] **检查点一**　在三条绘制路径上观察同一条游动的鱼，核对静止时每步终点、拖动即画、首帧可见和点选命中。索引建立完成后再计静止帧数。
+**Estimated scope:** Small (2 files)
 
-### 3. 从左下角直接调节帧率
+---
 
-依赖：任务 1、2。涉及 `www/index.html`、`www/style.css`、`www/app.js`、帧率控件模块及 `tests/frame-rate.test.mjs`。
+## Task 2: 前端推理核心去 RAG、注册双模型、硬件推荐与 10 条上下文截断
 
-- [x] 电脑和手机在「3D」右侧点「帧率」，滑杆向上展开。六档均可点，拖动经过各档能停靠也能越过；左右键增减 1 帧。读数和实际画面随输入更新，再点入口、点面板外或按 Esc 均可收起。
-- [x] 浏览器记住确认的 1 至 240 整数，重新入海和切换海景都沿用。显式点选 2 帧也记住。「恢复默认」清除选择并立即按当前结算步显示，只在有个人设置时出现。
-- [x] 运行 `node --test tests/frame-rate.test.mjs`。分别用未保存偏好、已选 2 和已选 30 的浏览器对照 250 毫秒的测试间隔，预期依次显示 4、2、30；点恢复并重开后都应为 4。
+**Description:** 彻底删除 `www/ai-rag.js` 与 `www/ai-bank.json`；重构 `www/ai-bot.js`：移除 `ai-rag.js` 引用、`bankUrl`、`useRag`、`setUseRag`、`ensureBankLoaded` 与 `mergeChatMessages`；在 `AI_PROFILES` 中注册 `ruozhiba-0.6b`（`n_ctx: 1024, n_batch: 64, timeoutMs: 25000`）与 `ruozhiba-4b`（`n_ctx: 768, n_batch: 32, timeoutMs: 45000`）；实现 `recommendProfileId(env)`、`formatChatContext(messages, opts)`（最多 10 条、单条 <= 80 字、总长 <= 540 字从最旧丢弃）以及控制器 `setProfile(profile)`（切换前自动卸载旧实例）。按 TDD 先更新 `tests/ai-bot.test.mjs` 再改实现。
 
-### 4. 走通桌面与触屏的实际操作
+**Acceptance criteria:**
+- [x] `www/ai-rag.js` 与 `www/ai-bank.json` 已删除，`www/ai-bot.js` 零 RAG/小抄逻辑与 fetch 调用
+- [x] `AI_PROFILES` 包含 `ruozhiba-0.6b` 与 `ruozhiba-4b`；`recommendProfileId` 在高配（`crossOriginIsolated && deviceMemory >= 8 && hardwareConcurrency >= 4`）返回 `ruozhiba-4b`，否则返回 `ruozhiba-0.6b`
+- [x] `formatChatContext` 严格保留时间序、最多取最新 10 条、超长时从最旧消息起截断并保证总字符数 <= 预算
+- [x] `LocalAIBotController.setProfile` 在已加载模型时自动 `unload()` 释放旧 Worker 再切换 profile
 
-依赖：任务 3。涉及 `tests/browser-frame-rate.cjs`、现有浏览器测试入口 `.github/workflows/check.yml`，必要时调整同一滑杆的页面或样式。
+**Verification:**
+- [x] Tests pass: `node --test tests/ai-bot.test.mjs`
 
-- [x] 用 Playwright 从海景入口点开面板，覆盖桌面鼠标、手机触摸与键盘。逐个点六档，拖动停在 29、30、31，核实关闭和重新打开、焦点、窄屏位置、滑杆与聊天室互不遮挡，以及操作滑杆不会带动海面。
-- [x] 在默认值和每秒 1 帧下，刚绘完一帧即拖动、滚轮缩放、点加减、到水面和去海底。在独立平面、页面直接绘制平面和立体海景中核对下一次可绘制刷新时地标变化；连续输入跟手，停止后恢复原节奏。检查跟随观察、选中和投放预览。
-- [x] 运行 `node tests/browser-frame-rate.cjs` 并接入现有浏览器检查。用屏幕两次刷新之间可重复定位的输入和画布记录核对结果，再运行 `node tests/browser-creator-keyboard.cjs` 排查快捷键干扰。
+**Dependencies:** None
 
-- [x] **检查点二**　在桌面和手机宽度下完成「打开 → 选 30 → 微调 → 收起 → 重新入海 → 恢复默认」全过程。用能力足够的设备实测 30 帧附近的绘制节奏和两步间可见的中间鱼位。
+**Files likely touched:**
+- `www/ai-bot.js`
+- `tests/ai-bot.test.mjs`
+- `www/ai-rag.js` (delete)
+- `www/ai-bank.json` (delete)
 
-### 5. 在同一片海验证两个玩家的独立设置
+**Estimated scope:** Medium (4 files)
 
-依赖：任务 2、3。可与任务 4 分别准备，最终一起验收。涉及 `tests/browser-dense-peers.cjs`、`tests/browser-refresh-budget.cjs` 及对应的 `.test.mjs`。
+---
 
-- [x] 使用正式入口为两端选择不同值，至少覆盖默认与 30 帧组合。加上默认与高帧率各自的对照。在同一个已确认结算步核对完整世界一致，各端频率独立。默认端连续 20 个正常步逐步核对最新鱼位、绘制次数及实际呈现。
-- [x] 采样窗口末尾主动收齐独立线程尚未发送的画面记录，按设定的节奏判断帧数。保留原有逐步提交、首帧延迟和高帧率连续游动的严格检查；记录选用的帧率、设备节奏、缺帧和任何超时。
-- [x] 运行 `node --test tests/browser-refresh-budget.test.mjs` 及现有 `node tests/browser-dense-peers.cjs 120 --seconds=35 --full-updates=0 --drop`。在同机双端另外运行带 `--trace`、`--refresh-budget` 的对照，跟踪文件写入本次临时目录。时钟校准和实际显示记录齐全后再报告耗时。
+## Checkpoint 1: After Tasks 1-2
+- [x] `go test ./launcher/...` 全绿
+- [x] `node --test tests/ai-bot.test.mjs` 全绿
+- [x] 确认 `www/ai-rag.js`、`www/ai-bank.json` 已删除且无残留导入
 
-### 6. 更新玩家说明并核对交付
+---
 
-依赖：任务 4、5。涉及 `README.md`、`游戏简介.md`、`鱼来世界开发规格.md` 和 `SPEC-sea-frame-rate.md`。
+## Task 3: 面板移除小抄开关并增加 0.6B/4B 硬件推荐与手动切换
 
-- [x] 按实际界面更新左下角入口、默认行为和滑杆操作；将已实现的变更并入原有规格，复查涉及水深、缩放、立体海景及画面验收的并列说明。
-- [x] 运行 `npm test`、`pwsh -File ./build.ps1`，从本地构建进入海景复核玩法说明中的操作。用本次运行结果逐条核对[规格中的五项验收](../SPEC-sea-frame-rate.md#验收)。
+**Description:** 更新 `www/index.html`、`www/style.css` 与 `www/ai-panel.js`：移除 `#aiBotRagToggle` 及 `.aiBotRagLabel`；在 `#aiBotPanel` 顶部增加模型下拉选择器 `#aiBotModelSelect`，初始化时调用 `recommendProfileId()` 选中并标注“（推荐）”；用户切换模型时自动卸载当前已加载模型、切换控制器 `profile`、更新 `postLocalAsset` 使用的 `assetId` 并重新 `scanSources()` 刷新该模型的磁盘缓存与局域网同事源状态。保留 5 连击 `#chatTitle` 永久解锁与可选同步源地址交互。
 
-- [x] **交付检查点**　两端世界一致、各端画面符合所选节奏，镜头响应已从实际画面验证。提交合并请求时列出测试条件、结果和仍存在的偏差。
+**Acceptance criteria:**
+- [x] 面板不再出现“小抄”复选框与任何 RAG 状态绑定
+- [x] 模型下拉框列出 `0.6B` 与 `4B`，默认选中硬件推荐项并带有“推荐”提示；手动切换时若当前有已加载模型会先卸载再刷新新模型状态与同事源
+- [x] 5 连击 `#chatTitle` 永久解锁与局域网优先同步源选择/手动输入地址流程保持可用
 
-## 本地验收结果
+**Verification:**
+- [x] Tests pass: `node --test tests/ai-bot.test.mjs tests/ui-contract.test.mjs`
+- [x] Manual check: 检查 `index.html` / `ai-panel.js` / `style.css` 零残留 `aiBotRag` / `ai-rag` / `ai-bank`
 
-- 正式 Windows 构建从昵称入口进入，初始显示 2 帧/秒，改为 30 后重新打开仍为 30，恢复默认后回到 2。桌面及 320、390 像素宽的手机布局均可点选六档、拖到邻近整数；独立平面、页面直接绘制平面与立体海景的镜头操作均通过浏览器回归。
-- 同机两个客户端、120 条鱼，每轮约 12 秒。默认与 30 帧组合中，实际呈现分别为每秒 2.00 和 29.98 帧。24 个结算步均显示，双方同一步的完整世界一致。两端均使用默认值时，最慢一步的双端首帧上界为 14.203 毫秒，24 步全部达到 20 毫秒目标。
-- 两端均选择 240 帧时，受本机屏幕刷新能力限制，实际各呈现每秒 159.95 帧。24 步均显示且世界一致，1 步的首帧上界为 20.272 毫秒，超过 20 毫秒目标。同条件改前版本最慢为 18.633 毫秒。两轮均有 8 次相邻可见鱼位变化超过 20 毫秒，最长约 1.013 秒；新版本最长相邻画布呈现间隔为 12.64 毫秒。高帧严格压测仍报告失败。
+**Dependencies:** Task 1, Task 2
+
+**Files likely touched:**
+- `www/index.html`
+- `www/style.css`
+- `www/ai-panel.js`
+
+**Estimated scope:** Medium (3 files)
+
+---
+
+## Task 4: 接入用户真实身份聊天发送与最近 10 条上下文，清理 `localBotMessages`
+
+**Description:** 在 `www/app.js` 中将聊天表单的发送逻辑抽取为统一的 `sendChatText(text)`（复用 `identity`、`updateFrozen`、`resumeAfterInactivity`、`network.makeEnvelope('chat', ...)`、`world.addChat`、`renderChat`、`save`、`network.broadcastEnvelope`），并确保正文裁切在 160 字以内；移除 `localBotMessages`、`renderedLocalBotCount`、`mergeChatMessages` 导入以及 `chatLine` 中 `[本地]` / `.aiLocal` 分支与 `www/style.css` 中 `.message.aiLocal` 样式。将 `mountLocalAIPanel` 的回调改为提供 `getRecentChats()`（返回按时间序排列的最近 10 条聊天，含解析后的昵称）与 `onSendReply(text)`（调用 `sendChatText`）。
+
+**Acceptance criteria:**
+- [x] `www/app.js` 与 `www/style.css` 零残留 `localBotMessages`、`mergeChatMessages`、`.aiLocal`、`[本地]`
+- [x] 点击“接一句”时读取最新聊天室最近最多 10 条消息（按时间序）与可选输入框草稿构建上下文，生成后以当前用户真实 `identity` 经标准聊天链路写入 `world.data.chats` 并向联机同事广播
+- [x] AI 发出的消息与人类发言在聊天室中完全一致地按时间排序、持久化与同步，且自动遵守 160 字符长度上限
+
+**Verification:**
+- [x] Tests pass: `npm test`
+- [x] Manual check: 确认 `www/` 中零残留 `localBot` / `aiLocal` / `mergeChatMessages`
+
+**Dependencies:** Task 2, Task 3
+
+**Files likely touched:**
+- `www/app.js`
+- `www/ai-panel.js`
+- `www/style.css`
+
+**Estimated scope:** Medium (3 files)
+
+---
+
+## Task 5: 全量回归与真实浏览器端到端冒烟验收
+
+**Description:** 运行全量 Go 测试与前端测试，并在真实浏览器中验证默认隐藏零请求、5 连击永久解锁、无小抄/无 `ai-bank.json` 请求、0.6B/4B 硬件推荐与切换（含切换时自动卸载）、以及以真实身份发送带最近 10 条截断上下文的回复。
+
+**Acceptance criteria:**
+- [ ] `go test ./launcher/...` 与 `npm test` 全部通过
+- [ ] 浏览器冒烟确认：默认隐藏且零 `.wasm`/`.gguf`/`ai-bank.json` 请求；解锁后模型推荐与切换正常；生成回复以真实昵称进入聊天室并正常排序
+
+**Verification:**
+- [ ] Tests pass: `go test ./launcher/...`
+- [ ] Tests pass: `npm test`
+- [ ] Manual check: Playwright / 真实浏览器端到端冒烟
+
+**Dependencies:** Task 1, Task 2, Task 3, Task 4
+
+**Files likely touched:**
+- 无（验证与回归阶段）
+
+**Estimated scope:** XS (0 files)
+
+---
+
+## Checkpoint 2: Complete
+- [ ] `go test ./launcher/...` 与 `npm test` 全绿
+- [ ] 所有 V2 规格成功标准全部满足
+- [ ] 未执行任何未授权的 git commit / push / publish / PR

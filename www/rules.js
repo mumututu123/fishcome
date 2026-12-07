@@ -4,7 +4,7 @@ export const WORLD_RULES = Object.freeze({
   "life": 4,
   "legends": 1,
   "feeding": 1,
-  "ecology": 1,
+  "ecology": 2,
   "population": 2,
   "archives": 1
 });

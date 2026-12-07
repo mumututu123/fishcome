@@ -180,3 +180,18 @@ test('密集避让一次读取每条鱼的横坐标，旧坐标和遮挡仍按�
     assert.deepEqual(points.map(p => neighbors.crowded(p, radius(p), true)), blocked);
   }
 });
+
+test('稠密鱼群只为仍可领队的鱼查找同游候选', () => {
+  const points = Array.from({ length: 500 }, (_, slot) => ({ id: String(slot), slot }));
+  const queries = [];
+  const leaders = schoolMembership(points, new Uint8Array(points.length).fill(1), (leader, free, out) => {
+    queries.push(leader.slot);
+    out.length = 0;
+    for (const point of points) {
+      if (point !== leader && free[point.slot]) out.push(point);
+      if (out.length === 4) break;
+    }
+  });
+  assert.deepEqual([...leaders], points.map(({ slot }) => slot - slot % 5 + 1));
+  assert.deepEqual(queries, points.filter(({ slot }) => slot % 5 === 0).map(({ slot }) => slot));
+});

@@ -1,6 +1,6 @@
 import { breedingForBroadcast, stopBreedingBroadcast } from './breeding.js';
 import { replicaRowEquality } from './replica-stream.js';
-import { committedStepFields, DailyDistance, FishPoseFrame, replicaFishIds, travelRow } from './replica-row-delta.js';
+import { committedStepFields, DailyDistance, defineTravelRows, FishPoseFrame, replicaFishIds, travelRow } from './replica-row-delta.js';
 import { BondFrame } from './bond-interval.js';
 import { applyStoryChanges } from './simulation-delta.js';
 import { CONFIG, detachReplicaRows } from './engine.js';
@@ -128,14 +128,7 @@ function captureStep(data, base, patch, breeding, pending) {
       continue;
     }
     if (field === 'travel') {
-      let table;
-      Object.defineProperty(detached, field, { enumerable: true, configurable: true, get: () => {
-        if (!table) {
-          table = {};
-          for (const id of Object.keys(rows.travel)) table[id] = travelRow(rows.travel[id]);
-        }
-        return table;
-      } });
+      defineTravelRows(detached, rows.travel);
       continue;
     }
     detached[field] = rows[field];

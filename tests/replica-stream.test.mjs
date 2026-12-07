@@ -905,6 +905,7 @@ test('游动顺序与收包顺序不同，亲鱼、进食与旧字段例外仍�
   data.fishes.a.cx = 0.9;
   let previous = await sender.send(sink, data, 100), base = replicaRowBase(crypto.randomUUID(), previous.world, true);
   const first = previous.world.fishes.z;
+  const initial = base, updates = [];
   for (let step = 1; step <= 2; step++) {
     const tick = data.tick += CONFIG.step;
     const a = data.fishes.a = { ...data.fishes.a, x: step + 1, cx: 1e-18, posAt: tick };
@@ -920,6 +921,7 @@ test('游动顺序与收包顺序不同，亲鱼、进食与旧字段例外仍�
     notify(world, { values: { tick }, tables: { fishes: { set: [['a', a], ['b', b], ['z', z]], remove: [] } },
       workerChanges: { values: { tick }, tables: { fishes: raw } } });
     const next = await sender.send(sink, data, tick);
+    updates.push(next);
     const frame = committedStepFields.get(next.world).poses, encoded = encodeReplicaRowDelta(next, base, true);
     assert(frame);
     assert.equal(frame.materialized, undefined);
@@ -945,6 +947,10 @@ test('游动顺序与收包顺序不同，亲鱼、进食与旧字段例外仍�
   }
   assert.equal(first.x, 1);
   assert.equal(first.lastFed, undefined);
+  const combined = coalesceWorld(...updates);
+  const wire = encodeReplicaRowDelta(combined, initial, true, true, true, true);
+  assert.deepEqual(decodeReplicaRowDelta(wire, initial, true, true, true, true).world.fishes, data.fishes,
+    '补发跨过进食等静态字段变化时，仍须保留中间步的新字段');
 });
 
 function pendingPublication(transfers, peer) {
@@ -1106,6 +1112,9 @@ test('仅对确认同一关系基准的伙伴发送区间，新增行与延续�
   assert.equal(sameWire.world.life.bonds, true);
   const sameReceived = decodeReplicaRowDelta(sameWire, receivedBase, true);
   assert.deepEqual(sameReceived.world.life.bonds, data.life.bonds);
+  const acrossPause = encodeReplicaRowDelta(coalesceWorld(next, same), base, true, true, true);
+  assert.deepEqual(acrossPause.world.life.bonds, wire.world.life.bonds, '跳过半秒时仍可沿用对方已确认的一秒关系区间');
+  assert.deepEqual(decodeReplicaRowDelta(acrossPause, base, true, true, true).world.life.bonds, data.life.bonds);
   const sameBase = replicaRowBase(crypto.randomUUID(), same.world, true);
   const finalBase = replicaRowBase(sameBase.id, sameReceived.world, true);
   const changed = { at: 2500, keys: ['a|d'], intervals: { before: 2, length: 2, kept: Uint8Array.of(2), added: Uint8Array.of(2) } };
@@ -1269,4 +1278,43 @@ test('连续接收整群位置时不再遍历本地鱼表，分支进食和并�
   packet.tick += 500;
   assert.equal(apply(), 0);
   assert.equal(local.data.fishes[fish].x, 50);
+});
+
+test('漏发连续游动后按对方已确认的位置补发，下一步仍使用整群位置编号', async () => {
+  let notify;
+  const sender = new WorldBroadcast(callback => { notify = callback; });
+  const world = new World(100, 'sea', { populate: false }), data = world.data;
+  const sink = { live: () => [1], broadcast: (_, body) => body };
+  const ids = ['z', 'a'];
+  for (const id of ids) data.fishes[id] = { id, x: 1, y: 4, facing: 1, cx: 0, cy: 0, posAt: 100 };
+  const day = '1970-01-01';
+  data.travel.z = { since: 100, days: { [day]: 0 } };
+  const initial = await sender.send(sink, data, 100);
+  async function advance() {
+    const tick = data.tick += CONFIG.step;
+    const set = ids.map(id => {
+      const fish = data.fishes[id] = { ...data.fishes[id], x: data.fishes[id].x + 1, posAt: tick };
+      return [id, fish];
+    });
+    const motion = Float64Array.from(set.flatMap(([, f]) => [f.x, f.y, f.facing, f.cx, f.cy]));
+    const distance = ++data.travel.z.days[day];
+    notify(world, { values: { tick }, tables: { fishes: { set, remove: [] }, travel: { set: [['z', data.travel.z]], remove: [] } },
+      workerChanges: { values: { tick }, tables: { fishes: { set: [0, 1], motion, remove: [] }, travel: { set: [['z', day, distance]], remove: [] } } } });
+    return sender.send(sink, data, tick);
+  }
+  const base = replicaRowBase(crypto.randomUUID(), initial.world, true);
+  const batches = [await advance(), await advance(), await advance()];
+  const joined = batches.reduce(coalesceWorld);
+  const sent = encodeReplicaRowDelta(joined, base, true, true, true, true);
+  assert.equal(typeof sent.world.fishes.moves, 'string', '漏步补发应直接编码相对已确认鱼位的移动');
+  assert(batches.every(body => !committedStepFields.get(body.world).poses.materialized), '补发无需展开逐鱼记录');
+  assert(batches.every(body => !committedStepFields.get(body.world).trips.z.materialized), '补发应直接合并当日距离，无需复制整份历史行程');
+  const received = decodeReplicaRowDelta(sent, base, true, true, true, true);
+  assert.deepEqual(received.world.fishes, data.fishes);
+  assert.deepEqual(received.world.travel, data.travel);
+  const receipt = crypto.randomUUID();
+  const next = await advance();
+  const following = encodeReplicaRowDelta(next, replicaRowBase(receipt, joined.world, true, base), true, true, true, true);
+  assert.equal(typeof following.world.fishes.moves, 'string');
+  assert.deepEqual(decodeReplicaRowDelta(following, replicaRowBase(receipt, received.world, true, base), true, true, true, true).world.fishes, data.fishes);
 });

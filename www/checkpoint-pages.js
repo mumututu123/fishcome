@@ -409,6 +409,8 @@ export function beginCheckpoint(store, prior, checkpoint, options, done, fail) {
   // expand the next step's compact bond basis and retain a second dictionary.
   const lifeCut = checkpointLifeCut(world.life);
   if (lifeCut) world.life = lifeCut.fields;
+  // The sender publishes this row to its live world only after the transaction commits.
+  if (options.chat) sources.set('chats', { ...data.chats, [options.chat.id]: options.chat });
   const head = { format: FORMAT, revision: crypto.randomUUID(), legacy: prior?.legacy, lengths: {}, checkpoint: structuredClone({ ...checkpoint, world }) };
   if (lifeCut) head.checkpoint.world.life.bonds = lifeCut.bonds;
   let mirror = false;
