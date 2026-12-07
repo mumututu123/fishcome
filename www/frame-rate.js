@@ -139,6 +139,7 @@ export class SeaFrames {
     this.pending = null;
     if (this.hidden || !this.active) return;
     const displayInterval = now - this.lastRefresh;
+    this.displayInterval = displayInterval;
     this.lastRefresh = now;
     if (this.resume && !this.readyAfterReturn(now)) { this.schedule(); return; }
     this.drawDue(now, displayInterval);
@@ -184,12 +185,22 @@ export class SeaFrames {
         this.lead = Math.max(0, this.deadline - now - interval / 8);
         const missed = Math.max(0, Math.floor((now + 0.1 - this.deadline) / interval));
         this.deadline = this.deadline ? this.deadline + (missed + 1) * interval : now + interval;
+        if (this.freshStep && interval > presentationBudget && this.displayInterval * 2 < presentationBudget &&
+            this.rate * this.step > 1000 && this.rate * this.step % 1000 === 0) {
+          const elapsed = this.step - this.stepIn?.();
+          if (elapsed >= 0 && elapsed <= presentationBudget) {
+            // Align recurring frame slots with the settlement clock so old
+            // positions do not keep taking the slot just before each step.
+            this.deadline = now - elapsed + presentationBudget / 2 + interval;
+            this.lead = 0;
+          }
+        }
       }
       this.freshStep = false;
       const snap = this.snap || Boolean(this.resume);
       this.snap = this.immediate = false;
       this.draw(now, snap);
-      this.lastDraw = now;
+      this.lastDraw = Math.max(now, performance.now());
       this.settledTick = this.readTick?.();
     }
   }

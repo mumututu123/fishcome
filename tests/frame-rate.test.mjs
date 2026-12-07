@@ -146,18 +146,21 @@ test('连续快到的多个结算步不会透支之后的个人帧率时点', ()
 
 test('快完成的鱼位接手本次自选帧，下一帧仍按原定时点', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  t.mock.method(performance, 'now', () => 34);
-  let tick = 0;
+  let clock = 0, tick = 0;
+  t.mock.method(performance, 'now', () => clock);
   const drawn = [];
   const frames = new SeaFrames(now => drawn.push([tick, now]), { readTick: () => tick, step: 500, request: () => 1 });
   frames.setRate(30);
-  for (const now of [0, 7, 14, 21, 28]) frames.frame(now);
+  for (const now of [0, 7, 14, 21, 28]) { clock = now; frames.frame(now); }
   frames.waitForCommit(1, 32);
+  clock = 34;
   frames.frame(34);
   assert.deepEqual(drawn, [[0, 0]]);
   tick = 500;
+  clock = 42;
   assert(frames.committed());
   frames.presentCommitted(42);
+  clock = 67;
   frames.frame(67);
   assert.deepEqual(drawn, [[0, 0], [500, 42], [500, 67]]);
 });
@@ -205,13 +208,79 @@ test('即将开始的结算迟到时，原有帧率时点仍会按预算补画',
 });
 
 test('屏幕刷新间隔较长时，按时提交结算前的个人帧', t => {
-  t.mock.method(performance, 'now', () => 34);
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
   const drawn = [], frames = new SeaFrames(now => drawn.push(now), {
     readTick: () => 0, step: 500, stepIn: () => 4, request: () => 1
   });
   frames.setRate(30);
-  for (const now of [0, 16, 34]) frames.frame(now);
+  for (const now of [0, 16, 34]) { clock = now; frames.frame(now); }
   assert.deepEqual(drawn, [0, 34]);
+});
+
+test('等待新鱼位的预算从上一画面画完算起', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 0, tick = 0;
+  t.mock.method(performance, 'now', () => clock);
+  const drawn = [], frames = new SeaFrames(now => {
+    drawn.push([tick, now]);
+    if (!now) clock += 7;
+  }, { readTick: () => tick, step: 500, request: () => 1 });
+  frames.setRate(30);
+  for (const now of [0, 8, 16, 24]) { clock = now; frames.frame(now); }
+  frames.waitForCommit(1, 30);
+  clock = 34;
+  frames.frame(clock);
+  clock = 39;
+  t.mock.timers.tick(5);
+  assert.deepEqual(drawn, [[0, 0]]);
+  tick = 500;
+  clock = 40;
+  assert(frames.committed());
+  frames.presentCommitted(clock);
+  assert.deepEqual(drawn, [[0, 0], [500, 40]]);
+});
+
+test('每次结算能容纳整帧数时，自选帧率的时点与已确认结算对齐', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 0, tick = -462;
+  t.mock.method(performance, 'now', () => clock);
+  const drawn = [], frames = new SeaFrames(now => drawn.push(now), {
+    readTick: () => tick, step: 500, stepIn: () => tick + 500 - clock, request: () => 1
+  });
+  const frame = now => { clock = now; frames.frame(now); };
+  frames.setRate(30);
+  for (const now of [0, 8, 16, 24, 28, 34]) frame(now);
+  clock = 38;
+  frames.waitForCommit(1, clock);
+  tick = 38;
+  clock = 42;
+  assert(frames.committed());
+  frames.presentCommitted(clock);
+  frame(74);
+  assert.deepEqual(drawn, [0, 42]);
+  frame(82);
+  assert.deepEqual(drawn, [0, 42, 82]);
+});
+
+test('屏幕刷新较慢时，结算直接使用原来的后续帧时点', t => {
+  let clock = 0, tick = -462;
+  t.mock.method(performance, 'now', () => clock);
+  const drawn = [], frames = new SeaFrames(now => drawn.push(now), {
+    readTick: () => tick, step: 500, stepIn: () => tick + 500 - clock, request: () => 1
+  });
+  const frame = now => { clock = now; frames.frame(now); };
+  frames.setRate(30);
+  for (const now of [0, 17, 34, 51]) frame(now);
+  tick = 38;
+  clock = 57;
+  assert(frames.committed());
+  frames.presentCommitted(clock);
+  frame(68);
+  frame(85);
+  assert.deepEqual(drawn, [0, 34, 57]);
+  frame(102);
+  assert.deepEqual(drawn, [0, 34, 57, 102]);
 });
 
 test('结算取消、等待到期与镜头操作都能继续绘制，低帧率保持原时点', t => {
@@ -245,7 +314,8 @@ test('结算取消、等待到期与镜头操作都能继续绘制，低帧率�
 });
 
 test('高帧率或低屏幕刷新率下没有富余的一帧，仍按时显示', t => {
-  t.mock.method(performance, 'now', () => 33.4);
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
   for (const [rate, precedingFrame, offeredAt, requested, expected] of [
     [60, 0, 0.1, [1000 / 60], [0, 1000 / 60]],
     [30, 1000 / 60, 33.4, [1000 / 30, 50], [0, 1000 / 30]],
@@ -254,23 +324,25 @@ test('高帧率或低屏幕刷新率下没有富余的一帧，仍按时显示',
     const drawn = [];
     const frames = new SeaFrames(now => drawn.push(now), { step: 500, request: () => 1 });
     frames.setRate(rate);
+    clock = 0;
     frames.frame(0);
-    if (precedingFrame) frames.frame(precedingFrame);
+    if (precedingFrame) { clock = precedingFrame; frames.frame(precedingFrame); }
     frames.waitForCommit(1, offeredAt);
-    for (const now of requested) frames.frame(now);
+    for (const now of requested) { clock = Math.max(now, offeredAt); frames.frame(now); }
     assert.deepEqual(drawn, expected, `${rate} 帧档必须及时释放已到期的帧`);
   }
 });
 
 test('暂停的动画回调或同一步的改动不能拖住已到期的个人帧', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let clock = 35;
+  let clock = 0;
   t.mock.method(performance, 'now', () => clock);
   const drawn = [];
   const frames = new SeaFrames(now => drawn.push(now), { readTick: () => 500, step: 500, request: () => 1 });
   frames.setRate(30);
-  for (const now of [0, 7, 14, 21, 28]) frames.frame(now);
+  for (const now of [0, 7, 14, 21, 28]) { clock = now; frames.frame(now); }
   frames.waitForCommit(1, 34);
+  clock = 35;
   frames.frame(35);
   assert.deepEqual(drawn, [0]);
   assert.equal(frames.committed(), false, '同一步的普通更新没有交付等待中的新鱼位');
@@ -283,14 +355,16 @@ test('暂停的动画回调或同一步的改动不能拖住已到期的个人�
 
 test('同一结算在到期补画后不能再推迟下一帧', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let clock = 50;
+  let clock = 0;
   t.mock.method(performance, 'now', () => clock);
   const drawn = [];
   const frames = new SeaFrames(now => drawn.push(now), { step: 500, request: () => 1 });
   frames.setRate(49);
   frames.frame(0);
+  clock = 40;
   frames.frame(40);
   frames.waitForCommit(1, 49);
+  clock = 50;
   frames.frame(50);
   assert.deepEqual(drawn, [0, 40]);
   clock = 61;
