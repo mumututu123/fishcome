@@ -9,7 +9,7 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 // half-second interval can fire just before a step is due, then skip a whole turn.
 export function startSimulationClock(readTick, update, { requestFrame, wakeChannel, waitForDeadline, visible = () => true } = {}) {
   const displayInterval = Math.ceil(1000 / 60);
-  const finalCheckWindow = 8;
+  const finalCheckWindow = 1;
   let frameWake, clockCheck, deadline, lastWake = -Infinity;
   if (wakeChannel) wakeChannel.port1.onmessage = () => {
     const run = clockCheck;
@@ -57,8 +57,8 @@ export function startSimulationClock(readTick, update, { requestFrame, wakeChann
         if (remaining <= 0) wake();
         else if (remaining <= displayInterval) {
           checking = true;
-          // Leave the main thread free until the last clock checks, with room
-          // for the browser to deliver the async wake one display pulse late.
+          // Leave the main thread free until the last millisecond. The
+          // regular timer and display callback can still wake the step first.
           if (waitForDeadline && remaining > finalCheckWindow) waitForDeadline(remaining - finalCheckWindow).then(checkDeadline);
           else postClockCheck(checkDeadline);
         }
