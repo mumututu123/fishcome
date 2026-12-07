@@ -1,34 +1,35 @@
 import { WORLD_WIDTH, MAX_FLOOR, deltaX } from './geography.js';
 import { gridProgram } from './swim-kernel.js';
 
-export function schoolBuckets(geometry) {
+export function fishNeighbors(geometry, canSeeLine, halfGrid) {
   const { ordered, ranks } = geometry, n = ordered.length;
   const uniqueRanks = n === 0 || ranks.get(ordered[n - 1]) === n - 1;
   const size = uniqueRanks ? 5 : 10;
-  const buckets = geometry.buckets ??= { rows: [], bins: [], size, uniqueRanks };
-  for (const bin of buckets.bins) bin.length = 0;
-  buckets.halfGrid = true;
-  return buckets;
-}
-
-export function placeSchoolCenter(buckets, p) {
-  const row = buckets.rows[Math.floor(p.y / buckets.size)] ??= [];
-  const col = Math.floor(p.x / buckets.size);
-  if (!row[col]) { row[col] = []; buckets.bins.push(row[col]); }
-  row[col].push(p);
-  if (!Number.isInteger(2 * p.x) || !Number.isInteger(2 * p.y)) buckets.halfGrid = false;
-}
-
-export function fishNeighbors(geometry, canSeeLine) {
-  const { ordered, ranks, buckets: { rows, size, halfGrid, uniqueRanks } } = geometry;
-  const n = ordered.length, stride = 2 ** Math.ceil(Math.log2(Math.max(1, n))), columns = WORLD_WIDTH / size;
+  halfGrid ??= ordered.every(p => Number.isInteger(2 * p.x) && Number.isInteger(2 * p.y));
+  const stride = 2 ** Math.ceil(Math.log2(Math.max(1, n))), columns = WORLD_WIDTH / size;
   // Twice the distance is exact on a half-cell grid. Unique ranks fit below the stride.
   const numericOrder = halfGrid && uniqueRanks && stride * 25 < 2 ** 32;
   const scratch = geometry.scratch ??= {
     found: [], hits: new Uint32Array(n), distances: new Float64Array(n)
   };
   const { found, hits, distances } = scratch;
+  let rows;
+  function prepareBuckets() {
+    if (rows) return rows;
+    const buckets = geometry.buckets ??= { rows: [], bins: [] };
+    rows = buckets.rows;
+    for (const bin of buckets.bins) bin.length = 0;
+    // In legacy ties, preserve the original order of bodies in each bin.
+    for (const p of geometry.points?.values() ?? ordered) {
+      const row = rows[Math.floor(p.y / size)] ??= [];
+      const col = Math.floor(p.x / size);
+      if (!row[col]) { row[col] = []; buckets.bins.push(row[col]); }
+      row[col].push(p);
+    }
+    return rows;
+  }
   function collect(p, radius) {
+    const rows = prepareBuckets();
     const extent = radius + Number.EPSILON * WORLD_WIDTH * 4;
     const lo = Math.floor((p.y - extent) / size), hi = Math.floor((p.y + extent) / size);
     found.length = 0;
@@ -90,6 +91,7 @@ export function fishNeighbors(geometry, canSeeLine) {
     return visible;
   }
   function schoolPartners(p, obstacle, available, out) {
+    prepareBuckets();
     const col = Math.floor(p.x / size), row = Math.floor(p.y / size);
     const x = p.x - col * size, y = p.y - row * size;
     const edge = Math.min(x, size - x, y, size - y);

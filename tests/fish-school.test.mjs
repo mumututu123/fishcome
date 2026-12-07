@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { schoolMembership } from '../www/fish-school.js';
-import { fishNeighbors, placeSchoolCenter, schoolBuckets } from '../www/life-neighbors.js';
+import { fishNeighbors } from '../www/life-neighbors.js';
 
 test('按领队编号记录的队形与全海依次组队一致，保留单向可见、繁殖占用和后来招募', () => {
   for (const count of [48, 640]) {
@@ -33,8 +33,6 @@ test('组队可复用同一个结果缓冲，最多选出四条可见且空闲�
   for (const fraction of [0, 0.125]) {
     const ordered = [0, 999, 1, 998, 2, 3, 4, 5, 6].map((x, slot) => ({ slot, x: x + fraction, y: 20 }));
     const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])) };
-    const buckets = schoolBuckets(geometry);
-    for (const p of ordered) placeSchoolCenter(buckets, p);
     const neighbors = fishNeighbors(geometry, (_, q) => q.slot !== 1);
     const free = new Uint8Array(ordered.length).fill(1), result = [];
     free[3] = 0;
@@ -54,10 +52,10 @@ test('半格队形选出四条近鱼后跳过无法入选的远桶', () => {
     get x() { if (slot === 5) farReads++; return x; }
   }));
   const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])) };
-  const buckets = schoolBuckets(geometry);
-  for (const p of ordered) placeSchoolCenter(buckets, p);
+  const neighbors = fishNeighbors(geometry);
+  neighbors.sorted(ordered[0], false);
   farReads = 0;
-  const result = fishNeighbors(geometry).sorted(ordered[0], false, new Uint8Array(ordered.length).fill(1));
+  const result = neighbors.sorted(ordered[0], false, new Uint8Array(ordered.length).fill(1));
   assert.deepEqual(result.map(p => p.slot), [3, 4, 1, 2]);
   assert.equal(farReads, 0, '远桶里的鱼无法挤掉已经入选的四条近鱼');
 });
@@ -68,8 +66,6 @@ test('跨接缝、等距和单向遮挡时，分圈选鱼与完整排序相同',
     y: slot * 19 % 81 / 2
   }));
   const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])) };
-  const buckets = schoolBuckets(geometry);
-  for (const p of ordered) placeSchoolCenter(buckets, p);
   const neighbors = fishNeighbors(geometry, (p, q) => (p.slot + q.slot * 2) % 5 !== 0);
   for (const remaining of [3, 9, 17]) {
     const free = Uint8Array.from(ordered, q => q.slot % remaining === 0);
@@ -87,8 +83,6 @@ test('已建立密集避让索引时，组队复用同一份坐标且保持跨�
     y: slot * 31 % 45 / 2, halfWidth: 1, halfHeight: 1
   }));
   const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])), denseCrowd: true };
-  const buckets = schoolBuckets(geometry);
-  for (const p of ordered) placeSchoolCenter(buckets, p);
   const neighbors = fishNeighbors(geometry, (p, q) => (p.slot + q.slot * 2) % 5 !== 0);
   const free = neighbors.schoolAvailability();
   const expected = ordered.map(p => neighbors.sorted(p, false));
@@ -112,8 +106,6 @@ test('开阔水域的伙伴观察复用密集坐标并从鱼序中截取规定�
     y: slot * 31 % 45 / 2, halfWidth: 1, halfHeight: 1
   }));
   const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])), denseCrowd: true, ordinalIds: true };
-  const buckets = schoolBuckets(geometry);
-  for (const p of ordered) placeSchoolCenter(buckets, p);
   const visible = (p, q) => (p.slot * 2 + q.slot) % 3 === 0;
   const neighbors = fishNeighbors(geometry, visible), obstacles = new Uint8Array(ordered.length);
   const expected = ordered.map(p => neighbors.sorted(p, false).filter(q => q.slot > p.slot).sort((a, b) => a.slot - b.slot));
@@ -143,8 +135,6 @@ test('密集避让一次读取每条鱼的横坐标，旧坐标和遮挡仍按�
     });
     const visible = (p, q) => (p.slot + q.slot * 2) % 3 === 0;
     const geometry = { ordered: points, ranks: new Map(points.map(p => [p, p.slot])), denseCrowd: true };
-    const buckets = schoolBuckets(geometry);
-    for (const p of points) placeSchoolCenter(buckets, p);
     const neighbors = fishNeighbors(geometry, visible);
     const radius = p => Math.min(12, 2 + 13 + Math.max(p.halfWidth, p.halfHeight));
     function reference(p, blocked) {

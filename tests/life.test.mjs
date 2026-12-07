@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { World, CONFIG, clone, hash } from '../www/engine.js';
 import { restoreCheckpoint } from '../www/lifecycle.js';
-import { LIFE, personality, personalityText, weatherAt, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
+import { LIFE, personality, personalityText, weatherAt, indexSchoolBodies, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
 import { fishCatalog } from '../www/fish-profile.js';
 const t = Math.floor((Date.now() - 3600000) / 180000) * 180000 + 80000;
 
@@ -195,11 +195,12 @@ test('成批游动直接读取已选的避让方向，饥饿和正在配对的�
   w.stableFishRoster = () => roster;
   w.swimOrdinal = id => ordinal.get(id);
   const layout = w.bodyLayout(groups), scenery = new Map();
-  const context = lifeContext(w, at, scenery, groups, layout);
-  for (const point of context.points.values()) context.crowdedNeighbor(point);
+  const geometry = indexSchoolBodies(w, layout);
+  geometry.denseCrowd = true;
   w.data.fishes.hungry.lastFed = at - CONFIG.hunger;
   const working = lifeContext(w, at, scenery, groups, layout);
   const avoid = working.packedAvoidance();
+  assert.equal(Boolean(geometry.buckets), false, '开阔水域只构建一份密集索引');
   for (const fish of roster.slice(0, 2)) assert.deepEqual(avoid(fish.id, fish), idleMotion(w, fish, at, working));
   assert.equal(avoid('hungry', w.data.fishes.hungry), undefined);
   assert.equal(avoid('alone', w.data.fishes.alone), undefined);

@@ -1,5 +1,5 @@
 import { bounds, hash } from './engine.js';
-import { fishNeighbors, placeSchoolCenter, schoolBuckets } from './life-neighbors.js';
+import { fishNeighbors } from './life-neighbors.js';
 import { schoolMembership } from './fish-school.js';
 import { hasActiveBreeding } from './breeding.js';
 import { advanceBond, bondLimit, compareBondIntervals } from './bond-interval.js';
@@ -215,7 +215,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   }
   const nearScenery = sceneryPoints.length ? indexPoints(sceneryPoints) : null;
   const nearObstacle = geometry.obstacles ??= new Uint8Array(ordered.length);
-  const buckets = schoolBuckets(geometry);
+  let halfGrid = true;
   const poses = world.currentSwimColumns?.(), data = poses?.grid.doubles, base = poses?.grid.poseOffset / 8;
   for (const { fish, point: p, ordinal, localX, localY } of geometry.centers) {
     const row = poses?.index[ordinal];
@@ -227,7 +227,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
       p.x = wrapX(fish.x + fish.facing * localX);
       p.y = fish.y + localY;
     }
-    placeSchoolCenter(buckets, p);
+    halfGrid &&= Number.isInteger(2 * p.x) && Number.isInteger(2 * p.y);
     nearObstacle[p.slot] = nearWalls[Math.floor(p.y / sectorSize)]?.[Math.floor(p.x / sectorSize)] || 0;
     if (!nearScenery || !nearObstacle[p.slot]) continue;
     const spots = nearScenery(p, 16);
@@ -242,7 +242,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     if (closest) scenes.set(p.id, closest);
   }
   let spatial;
-  const neighborhood = () => spatial ??= fishNeighbors(geometry, (p, q) => clearLine(p, q, blockedRows));
+  const neighborhood = () => spatial ??= fishNeighbors(geometry, (p, q) => clearLine(p, q, blockedRows), halfGrid);
   if (!sharedLayout) neighborhood();
   const neighbors = {
     get(id) {
