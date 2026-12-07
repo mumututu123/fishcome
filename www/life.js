@@ -98,7 +98,10 @@ function clearLine(a, b, blockedRows, blockers) {
     const x = Math.round(a.x + dx * i / steps);
     const column = x < 0 ? x + WORLD_WIDTH : x >= WORLD_WIDTH ? x - WORLD_WIDTH : x;
     if (row[column]) {
-      blockers?.add(worldKey(column, y));
+      if (blockers) {
+        const key = worldKey(column, y);
+        if (!blockers.has(key)) blockers.set(key, a.slot);
+      }
       return false;
     }
   }
@@ -237,12 +240,12 @@ function keepsWalls(scenery, walls) {
   for (const key of walls.keys()) if (!scenery.has(key)) return false;
   return true;
 }
-function chooseSchools(world, ordered, neighbors, obstacles, breeding, onGroup) {
+function chooseSchools(world, ordered, neighbors, obstacles, breeding, onGroup, resume) {
   const { sorted, schoolAvailability, packedSchools } = neighbors;
   const available = schoolAvailability().fill(1);
   if (breeding) for (const p of ordered) if (world.breedingState(p.id)) available[p.slot] = 0;
   return (!onGroup && !obstacles?.includes(1) && packedSchools()) ||
-    schoolMembership(ordered, available, (point, free, out) => sorted(point, obstacles?.[point.slot], free, out), onGroup);
+    schoolMembership(ordered, available, (point, free, out) => sorted(point, obstacles?.[point.slot], free, out), onGroup, resume);
 }
 
 function visitNeighborPairs(ordered, { visitPairPartners }, obstacles, visit) {
@@ -327,7 +330,7 @@ export function prepareDenseNeighbors(world, tick, initial = false) {
       obstacles = Uint8Array.from(ordered, point => nearWall(point, walls.sectors));
       if (obstacles.includes(1)) {
         schoolWalls = scenery;
-        blockers = new Set();
+        blockers = new Map();
       }
     }
     schools = chooseSchools(world, ordered, neighbors, obstacles, false);
@@ -364,6 +367,14 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   const prepared = ready && ready.poses === poses && ready.groups === groups &&
     ready.revision === world.poseRevision?.() ? ready : undefined;
   geometry.prepared = undefined;
+  const schools = prepared?.tick === now && prepared.schools;
+  const schoolWalls = schools && prepared.schoolWalls;
+  // The movement pass may add sediment to scenery after this sight snapshot.
+  const sameSchoolWalls = schoolWalls?.size === scenery.size && keepsWalls(scenery, schoolWalls);
+  let firstReopened = ordered.length;
+  if (schoolWalls && !sameSchoolWalls) for (const [key, leader] of prepared.blockers) {
+    if (!scenery.has(key)) firstReopened = Math.min(firstReopened, leader);
+  }
   const halfGrid = prepared?.halfGrid ?? readSchoolCenters(geometry, poses);
   if (!scenery.size) nearObstacle.fill(0);
   else for (const p of points.values()) {
@@ -416,14 +427,17 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   function assignSchools(onGroup) {
     if (!onGroup) geometry.schoolsAt = now;
     const breeding = hasActiveBreeding(world.data);
-    const schools = !onGroup && !breeding && prepared?.tick === now && prepared.schools;
-    if (schools) {
-      const { schoolWalls, blockers } = prepared;
-      if (schoolWalls?.size === scenery.size && keepsWalls(scenery, schoolWalls)) return schools;
-      // The greedy choices are unchanged while their selected paths stay open
-      // and each path that was rejected for a wall still has that blocker.
-      if ((!blockers || keepsWalls(scenery, blockers)) && (!nearObstacle.includes(1) || schools.every((leader, member) =>
-        !leader || leader === member + 1 || !nearObstacle[leader - 1] || clearLine(ordered[leader - 1], ordered[member], blockedRows)))) return schools;
+    if (!onGroup && !breeding && schools) {
+      if (sameSchoolWalls) return schools;
+      // Earlier choices still have the same available fish and line of sight.
+      let first = firstReopened;
+      if (nearObstacle.includes(1)) for (let member = 0; member < schools.length; member++) {
+        const leader = schools[member] - 1;
+        if (leader >= 0 && leader < first && leader !== member && nearObstacle[leader] &&
+            !clearLine(ordered[leader], ordered[member], blockedRows)) first = leader;
+      }
+      if (first === ordered.length) return schools;
+      return chooseSchools(world, ordered, neighborhood(), nearObstacle, false, undefined, { schools, first });
     }
     return chooseSchools(world, ordered, neighborhood(), nearObstacle, breeding, onGroup);
   }

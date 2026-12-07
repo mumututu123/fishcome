@@ -332,6 +332,49 @@ test('移开挡住靠前候选的墙后，即使原入选路径全通，也要�
   assert.equal(clear.schoolFor(clear.points.get('f')), undefined);
 });
 
+test('移动障碍只重算受影响领队以后的队形，之前落单的鱼仍可入队', () => {
+  const w = world(), groups = new Map(), at = Math.ceil(t / 60000) * 60000;
+  w.data.tick = at - CONFIG.step;
+  const positions = [['a', 5, 20], ['b', 6, 20], ['c', 7, 20],
+    ['d', 90, 20], ['e', 100, 20], ['f', 110, 20], ['g', 111, 20], ['h', 112, 20]];
+  for (const [id, x, y] of positions) {
+    w.data.fishes[id] = { id, x, y, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups);
+  const doubles = Float64Array.from(roster.flatMap(({ x, y }) => [x, y, 1, 0, 0]));
+  const columns = { grid: { doubles, poseOffset: 0 }, index: Uint32Array.from(roster, (_, i) => i + 1) };
+  const wallAt = x => new Map([[`${x},20`, { scene: { id: 'moving-wall', x, y: 20 }, cell: cell(0, 0) }]]);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => groups;
+  indexSchoolBodies(w, layout).denseCrowd = true;
+
+  for (const [before, after] of [[95, 101], [101, 95], [95, 89]]) {
+    const previous = wallAt(before), current = wallAt(after);
+    const expected = lifeContext(w, at, current, groups).school;
+    w.sceneryMap = () => previous;
+    lifeContext(w, w.data.tick, previous, groups, layout).packedAvoidance();
+    prepareDenseNeighbors(w, at);
+    const prepared = lifeContext(w, at, current, groups, layout);
+    if (after === 89) {
+      // Sedimentation can occupy the removed wall's place after sight was read.
+      current.delete('89,20');
+      current.set('95,20', previous.get('95,20'));
+      assert.equal(expected.get('d')?.leader, 'e');
+    }
+    const first = prepared.points.get('a'), firstSlot = first.slot;
+    let earlySearches = 0;
+    Object.defineProperty(first, 'slot', { configurable: true, get() { earlySearches++; return firstSlot; } });
+    assert.deepEqual(prepared.schoolFor(prepared.points.get('h')), expected.get('h'));
+    assert.equal(earlySearches, 0, '障碍两次都在后方，首个领队无需再查候选');
+    Object.defineProperty(first, 'slot', { configurable: true, writable: true, value: firstSlot });
+    for (const [id, point] of prepared.points) assert.deepEqual(prepared.schoolFor(point), expected.get(id), id);
+  }
+});
+
 test('已确认的近邻和伙伴表在空闲时准备观察，改过的伙伴表在结算时重读', () => {
   const w = world(), groups = new Map(), now = Math.ceil(t / 180000) * 180000 + 16500;
   w.data.tick = now - CONFIG.step;
