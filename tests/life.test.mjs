@@ -134,9 +134,13 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   let columns = { grid: { doubles: poses, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3) };
   w.currentSwimColumns = () => columns;
   w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => w.movingPopulation.groups;
   const geometry = indexSchoolBodies(w, layout);
   geometry.denseCrowd = true;
   lifeContext(w, at - CONFIG.step, scenery, groups, layout).packedAvoidance();
+  const program = geometry.crowdIndex.program;
+  let schoolRuns = 0;
+  geometry.crowdIndex.program = { ...program, school_leaders(...args) { schoolRuns++; return program.school_leaders(...args); } };
   w.data.tick = at + CONFIG.step;
   prepareDenseNeighbors(w, at + 2 * CONFIG.step);
   assert.equal(Boolean(geometry.prepared?.schools), false, '同游期间上一轮未用队形时只准备近邻');
@@ -149,6 +153,7 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   Object.defineProperty(middle, 'x', { get() { reads++; return x; }, set(value) { x = value; } });
   const current = lifeContext(w, at, scenery, groups, layout);
   assert.equal(current.schoolFor(middle).leader, 'left');
+  assert.equal(schoolRuns, 1, '首步直接使用空闲时准备的队形');
   assert.deepEqual(current.packedAvoidance()('middle', w.data.fishes.middle), { dx: 1, dy: 0 });
   assert.equal(reads, 0, '相同鱼位的近邻读取直接复用空闲时的索引');
 
@@ -181,6 +186,18 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   assert.equal(geometry.prepared?.groups, fed, '已确认的进食改变鱼身后仍可在空闲时准备近邻');
   assert.equal(middle.halfWidth, 0.5);
   assert.equal(lifeContext(w, after, scenery, fed, afterMeal).packedAvoidance()('middle', w.data.fishes.middle), undefined);
+
+  w.data.tick = after;
+  lifeContext(w, after, scenery, fed, afterMeal).schoolFor(middle);
+  const later = after + CONFIG.step;
+  prepareDenseNeighbors(w, later);
+  assert.ok(geometry.prepared?.schools);
+  const beforeEdit = schoolRuns;
+  const editedBodies = new Map(fed);
+  editedBodies.set('middle', [cell(0, 0), cell(2, 0)]);
+  const afterEdit = afterMeal.updated(editedBodies, new Set(['middle']), true);
+  assert.equal(lifeContext(w, later, scenery, editedBodies, afterEdit).schoolFor(middle), undefined);
+  assert.equal(schoolRuns, beforeEdit + 1, '队形预先算好后再改变鱼身，旧队形不得覆盖新鱼身');
 });
 
 test('每条鱼的小性格稳定，创建、自然出生标识和旧鱼都有自然描述', () => {

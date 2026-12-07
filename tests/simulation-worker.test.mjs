@@ -6,11 +6,12 @@ import { SimulationClient, startSimulationClock, subscribeSimulationChanges } fr
 import { WorkerSimulation, simulationBuffers } from '../www/simulation-worker.js';
 import { expandSimulationPatch } from '../www/simulation-delta.js';
 import { applyBondIntervals, compareBondIntervals } from '../www/bond-interval.js';
-import { LIFE, indexSchoolBodies, lifeContext, updateLife } from '../www/life.js';
+import { LIFE, indexSchoolBodies, lifeContext, prepareDenseNeighbors, updateLife } from '../www/life.js';
 import { applyInputRows, setParticipantName, subscribeBeforeSimulationPatch, worldEdited, worldRevision } from '../www/simulation-changes.js';
 import { CONTACT_TIME, updateContacts } from '../www/breeding.js';
 import { orderedCheckpoint } from '../www/ordered-session.js';
 import { FishStepProof } from '../www/fish-step-proof.js';
+import { makeFishWorld } from './capacity-fish.mjs';
 
 const start = Date.UTC(2025, 5, 15, 12, 17);
 const root = '00000000-0000-4000-8000-000000000012';
@@ -1194,4 +1195,34 @@ test('眼睛没看见食物时可批量避让，看见时仍优先游向食物',
   assert.equal(sea.data.fishes.far.x, 41, '邻鱼应按原方向避让');
   assert.deepEqual(sea.data.fishes, world.data.fishes);
   assert(!searched.includes('far'), '只落入食物粗筛范围的鱼应继续用已计算的避让方向');
+});
+
+test('同一性别的鱼群进食后，按已确认鱼身提前建立下一轮近邻', () => {
+  const world = makeFishWorld(World, 3, CONFIG.width, { now: start, spacingX: 4 });
+  const fish = Object.values(world.data.fishes)[0];
+  world.data.chars.meal = { id: 'meal', kind: 'food', entity: '',
+    x: fish.x + 2, y: fish.y, born: start, fall: 0, ch: '食', path: [] };
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, before = sea.fishGroups(), grid = sea.movementGrid(before);
+  const geometry = indexSchoolBodies(sea, grid.layout);
+  geometry.denseCrowd = true;
+  lifeContext(sea, start, new Map(), before, grid.layout).packedAvoidance();
+
+  worker.receive({ kind: 'step', base: start, names: [], foods: [] });
+  assert.equal(sea.data.chars.meal.entity, fish.id);
+  const fed = sea.fishGroups();
+  assert.notEqual(fed, before);
+  assert.equal(grid.layout.groups, before, '没有异性鱼时，接触阶段不重建占位网格');
+  const next = start + 2 * CONFIG.step;
+  prepareDenseNeighbors(sea, next);
+  assert.equal(geometry.prepared?.groups, fed);
+  assert.equal(grid.layout.groups, before, '准备近邻不改动旧占位网格');
+
+  world.step(start + CONFIG.step);
+  world.step(next);
+  worker.receive({ kind: 'step', base: start + CONFIG.step, names: [], foods: [] });
+  assert.deepEqual(sea.data.fishes, world.data.fishes);
+  assert.deepEqual(sea.data.chars, world.data.chars);
 });

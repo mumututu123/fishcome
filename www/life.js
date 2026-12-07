@@ -206,9 +206,16 @@ function readSchoolCenters(geometry, poses) {
 }
 
 export function prepareDenseNeighbors(world, tick) {
-  const layout = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
-  const geometry = layout?.school;
+  const previous = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
+  const geometry = previous?.school;
   if (!geometry?.crowdIndex || !poses || geometry.roster !== world.fishValues()) return;
+  const groups = world.fishGroups();
+  let layout = previous;
+  if (layout.groups !== groups) {
+    if (!world.bodyEdits?.(layout.groups, groups)?.sameOrder) return;
+    layout = world.bodyLayout(groups);
+    if (layout.school !== geometry) return;
+  }
   if (geometry.groups !== layout.groups) {
     // Eating changes a body without moving its row in the existing workspace.
     if (layout.reshaped?.before !== geometry.groups) return;
