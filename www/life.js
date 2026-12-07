@@ -270,10 +270,9 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     return geometry.leaders[p.slot];
   }
   function assignSchools(onGroup) {
-    const available = hasActiveBreeding(world.data)
-      ? Uint8Array.from(ordered, p => !world.breedingState(p.id))
-      : new Uint8Array(ordered.length).fill(1);
-    const { sorted } = neighborhood();
+    const { sorted, schoolAvailability } = neighborhood();
+    const available = schoolAvailability().fill(1);
+    if (hasActiveBreeding(world.data)) for (const p of ordered) if (world.breedingState(p.id)) available[p.slot] = 0;
     return schoolMembership(ordered, available, (point, free, out) => sorted(point, nearObstacle[point.slot], free, out), onGroup);
   }
   const schoolOpen = now % 60000 < 18000;

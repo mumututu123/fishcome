@@ -80,6 +80,31 @@ test('跨接缝、等距和单向遮挡时，分圈选鱼与完整排序相同',
   }
 });
 
+test('已建立密集避让索引时，组队复用同一份坐标且保持跨接缝的顺序', () => {
+  let reads = 0;
+  const ordered = Array.from({ length: 173 }, (_, slot) => ({ slot,
+    get x() { reads++; return (1000 + slot * 17 % 109 / 2 - 22) % 1000; },
+    y: slot * 31 % 45 / 2, halfWidth: 1, halfHeight: 1
+  }));
+  const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])), denseCrowd: true };
+  const buckets = schoolBuckets(geometry);
+  for (const p of ordered) placeSchoolCenter(buckets, p);
+  const neighbors = fishNeighbors(geometry, (p, q) => (p.slot + q.slot * 2) % 5 !== 0);
+  const free = neighbors.schoolAvailability();
+  const expected = ordered.map(p => neighbors.sorted(p, false));
+  const result = [];
+  reads = 0;
+  for (let i = 0; i < ordered.length; i++) {
+    for (const q of ordered) free[q.slot] = (q.slot + i) % 4 !== 0;
+    const p = ordered[i];
+    assert.equal(neighbors.sorted(p, false, free, result), result);
+    assert.deepEqual(result, expected[i].filter(q => free[q.slot]).slice(0, 4));
+  }
+  assert.equal(reads, 0, '组队无需重新读取鱼体的坐标');
+  const p = ordered[4];
+  assert.deepEqual(neighbors.sorted(p, true, free), neighbors.sorted(p, true).filter(q => free[q.slot]).slice(0, 4));
+});
+
 test('密集避让一次读取每条鱼的横坐标，旧坐标和遮挡仍按原距离与顺序选择', () => {
   const generation = slot => ({ slot, x: (1000 + slot * 17 % 109 / 2 - 22) % 1000,
     y: slot * 31 % 45 / 2, halfWidth: (slot * 3 % 27) / 2, halfHeight: (slot * 7 % 11) / 2 });

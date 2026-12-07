@@ -72,6 +72,15 @@ static int max(int a, int b) { return a > b ? a : b; }
 static int min(int a, int b) { return a < b ? a : b; }
 static int absolute(int x) { return x >= 0 ? x : -x; }
 
+typedef struct { int first, last, top, bottom; } NearbyBins;
+static NearbyBins nearby_bins(Center p, int width, int height, int bin, int reach) {
+  const int left = p.x - reach;
+  return (NearbyBins){
+    left < 0 ? (left + width) / bin - width / bin : left / bin, (p.x + reach) / bin,
+    max(0, p.y - reach) / bin, min(height, p.y + reach) / bin
+  };
+}
+
 // These coordinates are twice the sea coordinates, so half-cell distances
 // and their ties are exact. Rank is the immutable order of the center rows.
 void nearest_bodies(const Center *fish, int count, int width, int height, int bin, int widest,
@@ -88,11 +97,8 @@ void nearest_bodies(const Center *fish, int count, int width, int height, int bi
   for (int i = 0; i < count; i++) {
     const Center p = fish[i];
     const int reach = min(24, 4 + widest + max(p.half_width, p.half_height));
-    const int left = p.x - reach;
-    const int first = left < 0 ? (left + width) / bin - columns : left / bin;
-    const int last = (p.x + reach) / bin;
-    const int top = max(0, p.y - reach) / bin, bottom = min(height, p.y + reach) / bin;
-    for (int y = top; y <= bottom; y++) for (int x = first; x <= last; x++) {
+    const NearbyBins area = nearby_bins(p, width, height, bin, reach);
+    for (int y = area.top; y <= area.bottom; y++) for (int x = area.first; x <= area.last; x++) {
       int column = x, center = p.x;
       if (column < 0) { column += columns; center += width; }
       else if (column >= columns) { column -= columns; center -= width; }
@@ -113,6 +119,36 @@ void nearest_bodies(const Center *fish, int count, int width, int height, int bi
       }
     }
   }
+}
+
+// The same spatial index serves schools in open water. Keep the first four
+// free fish by exact doubled distance, then by their canonical slot.
+int school_companions(const Center *fish, int i, int width, int height, int bin,
+                      const int *heads, const int *links, const byte *available, int *picked) {
+  const Center p = fish[i];
+  const int columns = width / bin;
+  const NearbyBins area = nearby_bins(p, width, height, bin, 24);
+  int count = 0, distances[4];
+  for (int y = area.top; y <= area.bottom; y++) for (int x = area.first; x <= area.last; x++) {
+    int column = x, center = p.x;
+    if (column < 0) { column += columns; center += width; }
+    else if (column >= columns) { column -= columns; center -= width; }
+    for (int j = heads[y * columns + column]; j >= 0; j = links[j]) {
+      if (j == i || !available[j]) continue;
+      const int distance = max(absolute(fish[j].x - center), absolute(fish[j].y - p.y));
+      if (distance > 24 || (count == 4 && (distance > distances[3] || (distance == distances[3] && j >= picked[3])))) continue;
+      int place = min(count, 3);
+      if (count < 4) count++;
+      while (place > 0 && (distances[place - 1] > distance || (distances[place - 1] == distance && picked[place - 1] > j))) {
+        distances[place] = distances[place - 1];
+        picked[place] = picked[place - 1];
+        place--;
+      }
+      distances[place] = distance;
+      picked[place] = j;
+    }
+  }
+  return count;
 }
 
 // The first unobstructed contact follows the glyph order chosen by the breeding rules.

@@ -104,7 +104,16 @@ export function fishNeighbors(geometry, canSeeLine) {
     return out;
   }
   function sorted(p, obstacle, available, out = []) {
-    if (numericOrder && available) return schoolPartners(p, obstacle, available, out);
+    if (numericOrder && available) {
+      if (!obstacle && available === packed?.available) {
+        const { program, base, head, link, selection, school, selected } = packed;
+        out.length = program.school_companions(base, p.slot, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2,
+          base + head * 4, base + link * 4, base + school * 4, base + selection * 4);
+        for (let i = 0; i < out.length; i++) out[i] = ordered[selected[i]];
+        return out;
+      }
+      return schoolPartners(p, obstacle, available, out);
+    }
     const bins = collect(p, 12);
     let visible = 0;
     for (const bin of bins) for (const q of bin) {
@@ -145,10 +154,12 @@ export function fishNeighbors(geometry, canSeeLine) {
     return best;
   }
   let inspected = 0, packed;
-  function packedCrowd() {
+  function packedIndex() {
     if (numericOrder && geometry.denseCrowd) packed ??= packCrowdedBodies(geometry, size) || false;
     return packed || undefined;
   }
+  function packedCrowd() { return packedIndex()?.result; }
+  function schoolAvailability() { return packedIndex()?.available ?? new Uint8Array(n); }
   function nearestBody(p, radius, obstacle) {
     if (!geometry.denseCrowd) {
       const bins = collect(p, radius);
@@ -162,7 +173,7 @@ export function fishNeighbors(geometry, canSeeLine) {
     if (!best || !obstacle || canSeeLine(p, best)) return best;
     return crowded(p, radius, obstacle); // A blocked nearest fish can have a visible runner-up.
   }
-  return { visitPairPartners, sorted, packedCrowd, crowded: numericOrder ? nearestBody : crowded };
+  return { visitPairPartners, sorted, packedCrowd, schoolAvailability, crowded: numericOrder ? nearestBody : crowded };
 }
 
 function packCrowdedBodies(geometry, size) {
@@ -171,14 +182,17 @@ function packCrowdedBodies(geometry, size) {
   if (!geometry.crowdIndex) {
     const program = gridProgram(), base = Number(program.__heap_base.value);
     const link = count * 4, nearest = link + count, gap = nearest + count, head = gap + count;
-    const bytes = base + (head + bins) * Int32Array.BYTES_PER_ELEMENT;
+    const selection = head + bins, school = selection + 4;
+    const bytes = base + school * Int32Array.BYTES_PER_ELEMENT + count;
     const pages = Math.ceil((bytes - program.memory.buffer.byteLength) / 65536);
     if (pages > 0) program.memory.grow(pages);
-    geometry.crowdIndex = { program, base, link, nearest, gap, head,
+    geometry.crowdIndex = { program, base, link, nearest, gap, head, selection, school,
       coordinates: new Int32Array(program.memory.buffer, base, link),
-      result: new Int32Array(program.memory.buffer, base + nearest * 4, count) };
+      result: new Int32Array(program.memory.buffer, base + nearest * 4, count),
+      selected: new Int32Array(program.memory.buffer, base + selection * 4, 4),
+      available: new Uint8Array(program.memory.buffer, base + school * 4, count) };
   }
-  const { program, base, link, nearest, gap, head, coordinates, result } = geometry.crowdIndex;
+  const { program, base, link, nearest, gap, head, coordinates } = geometry.crowdIndex;
   let widest = 0;
   for (let i = 0; i < count; i++) {
     const { x, y, halfWidth, halfHeight } = ordered[i], offset = i * 4;
@@ -194,5 +208,5 @@ function packCrowdedBodies(geometry, size) {
   }
   program.nearest_bodies(base, count, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2, widest,
     base + head * 4, base + link * 4, base + nearest * 4, base + gap * 4);
-  return result;
+  return geometry.crowdIndex;
 }
