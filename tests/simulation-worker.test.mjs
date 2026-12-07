@@ -1555,6 +1555,35 @@ test('游动同一步的进食、消亡和行程修订只交付一次，并保�
   assert.equal(sea.data.travel.swam.days[day], 21);
 });
 
+test('少量完整记录挖掉的鱼位按连续区间搬运，保留其余鱼位和行程序号', t => {
+  const world = makeFishWorld(World, 120, CONFIG.width, { now: start, spacingX: 6 });
+  const worker = new WorkerSimulation(), roster = Object.keys(world.data.fishes);
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, complete = sea.completeSwimBatch;
+  let batch;
+  sea.completeSwimBatch = (frame, day, packed) => { batch = frame; complete(frame, day, packed); };
+  const tick = start + CONFIG.step;
+  sea.step(tick, []);
+  const n = batch.poses.length, middle = Math.floor(n / 2);
+  for (const i of [0, 1, middle, n - 1]) sea.data.fishes[roster[batch.poses[i]]].lastFed = tick;
+  const day = batch.day, trips = batch.travel.length;
+  assert(trips > 5);
+  for (const i of [0, 2, trips - 1]) sea.data.travel[roster[batch.travel[i]]].days[day] += 1;
+  const copy = t.mock.method(batch.motion, 'copyWithin');
+
+  const patch = worker.tracker.changes();
+  const expanded = expandSimulationPatch(world.data, patch, roster);
+  assert.equal(expanded.tables.fishes.set.length, n);
+  assert.equal(expanded.tables.travel.set.length, trips);
+  for (const field of ['fishes', 'travel']) for (const [id, record] of expanded.tables[field].set) {
+    assert.deepEqual(record, sea.data[field][id]);
+  }
+  assert.deepEqual(copy.mock.calls.map(call => call.arguments), [
+    [0, 10, middle * 5], [(middle - 2) * 5, (middle + 1) * 5, (n - 1) * 5]
+  ], '连续鱼位只搬运两段');
+});
+
 test('眼睛没看见食物时可批量避让，看见时仍优先游向食物', t => {
   const world = new World(start, root, { populate: false }), worker = new WorkerSimulation();
   for (const [id, x] of [['near', 19], ['near-neighbor', 17], ['far', 40], ['far-neighbor', 38]]) {

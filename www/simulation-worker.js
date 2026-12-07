@@ -511,27 +511,31 @@ function trackWorld() {
   function frameRows(field, edits) {
     if (!swimming || (field !== 'fishes' && field !== 'travel')) return [];
     const poses = field === 'fishes', list = poses ? swimming.poses : swimming.travel;
+    if (!edits.size) return list;
     const index = poses ? swimming.poseIndex : swimming.tripIndex;
-    let holes = 0;
+    const holes = [];
     for (const id of edits.keys()) {
       const at = index[knownFish.get(id)];
       if (!at) continue;
-      list[at - 1] = null;
+      holes.push(at - 1);
       edits.set(id, null);
-      holes++;
     }
-    if (holes) {
-      let count = 0;
-      for (let i = 0; i < list.length; i++) if (list[i] !== null) {
-        list[count] = list[i];
-        if (i !== count) {
-          if (poses) swimming.motion.copyWithin(count * 5, i * 5, i * 5 + 5);
-          else swimming.distances[count] = swimming.distances[i];
-        }
-        count++;
+    if (!holes.length) return list;
+    const columns = poses ? swimming.motion : swimming.distances, width = poses ? 5 : 1;
+    let count = 0, first = 0;
+    function keep(end) {
+      if (count !== first && first < end) {
+        columns.copyWithin(count * width, first * width, end * width);
+        for (let from = first, to = count; from < end; from++, to++) list[to] = list[from];
       }
-      list.length = count;
+      count += end - first;
+      first = end + 1;
     }
+    // A few edited fish split the packed rows into long runs. Move each
+    // surviving run once, keeping its row numbers and values together.
+    for (const at of holes.sort((a, b) => a - b)) keep(at);
+    keep(list.length);
+    list.length = count;
     return list;
   }
   function reset() {
