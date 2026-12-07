@@ -252,6 +252,10 @@ function visitNeighborPairs(ordered, { visitPairPartners }, obstacles, visit) {
   }
 }
 
+function visitPreparedPairs(pairs, visit) {
+  for (let i = 0; i < pairs.length; i += 3) visit(pairs[i].id, pairs[i + 1].id, pairs[i + 2]);
+}
+
 // The roster fixes both slot numbers. Retain names for repeated encounters.
 function bondKey(geometry, a, b) {
   const pairNames = geometry.pairNames ??= new Map();
@@ -290,20 +294,22 @@ export function prepareDenseNeighbors(world, tick, initial = false) {
   let blocked, blockers;
   const neighbors = fishNeighbors(geometry, (p, q) => clearLine(p, q, blocked, blockers), halfGrid), packed = neighbors.packedCrowd();
   if (!packed) return;
-  let schools, schoolWalls, pairs;
+  let schools, schoolWalls, pairs, bonds;
   const settled = world.data.tick;
   const schoolElapsed = tick % 60000;
   // The first step can pass without a request for the new formation.
   const opening = schoolElapsed < 2 * CONFIG.step || Math.floor(tick / 60000) > Math.floor(settled / 60000);
   const prepareSchools = schoolElapsed < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data);
-  const elapsed = tick - world.data.life?.at;
+  const previousAt = world.data.life?.at, elapsed = tick - previousAt;
   const preparePairs = geometry.orderedPairs && geometry.ordinalIds && elapsed >= 1000 && elapsed <= 2500;
   const { ordered } = geometry;
   if (preparePairs) {
-    // Index the committed positions only. The next observation still owns
-    // relationship counters and decisions under its own time and inputs.
+    // Prepare the observation from committed positions and the published bond
+    // table. The next step still decides whether these inputs are current.
     pairs = [];
     visitNeighborPairs(ordered, neighbors, [], (a, b) => pairs.push(a, b, bondKey(geometry, a, b)));
+    const spans = elapsed === 1000 && world.activeBondSpans?.(previousAt);
+    if (spans) bonds = observeOrderedBonds(visit => visitPreparedPairs(pairs, visit), spans.table, tick, previousAt, 1, spans);
   }
   if (prepareSchools) {
     const scenery = world.sceneryMap();
@@ -319,7 +325,7 @@ export function prepareDenseNeighbors(world, tick, initial = false) {
     }
     schools = chooseSchools(world, ordered, neighbors, obstacles, false);
   }
-  geometry.prepared = { poses, revision: world.poseRevision?.(), groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers, pairs };
+  geometry.prepared = { poses, revision: world.poseRevision?.(), groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers, pairs, bonds };
 }
 
 export function familiarFishIds(keys) {
@@ -484,15 +490,17 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return true;
   }
-  function visitBonds(visit) {
+  function visiblePreparedPairs() {
     const pairs = prepared?.pairs;
     // A blocked pair may make room for a later one beyond the cached limit.
-    if (pairs && (!nearObstacle.includes(1) || clearPreparedPairs(pairs))) {
-      for (let i = 0; i < pairs.length; i += 3) visit(pairs[i].id, pairs[i + 1].id, pairs[i + 2]);
-    } else {
-      visitNeighborPairs(ordered, neighborhood(), nearObstacle, (a, b) => visit(a.id, b.id, bondKey(geometry, a, b)));
-    }
+    return pairs && (!nearObstacle.includes(1) || clearPreparedPairs(pairs)) ? pairs : undefined;
   }
+  function visitBonds(visit) {
+    const pairs = visiblePreparedPairs();
+    if (pairs) visitPreparedPairs(pairs, visit);
+    else visitNeighborPairs(ordered, neighborhood(), nearObstacle, (a, b) => visit(a.id, b.id, bondKey(geometry, a, b)));
+  }
+  const preparedBonds = spans => prepared?.tick === now && prepared.bonds?.spans === spans && visiblePreparedPairs() ? prepared.bonds : undefined;
   function packedAvoidance(usesLayoutOrder = false) {
     const event = context.event;
     if (!sharedLayout || event?.kind === 'meeting' || event?.kind === 'parade' || hasActiveBreeding(world.data)) return;
@@ -516,7 +524,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
       if (heading !== undefined && (!nearObstacle[point.slot] || clearLine(point, ordered[result[point.slot]], blockedRows))) return heading;
     };
   }
-  const context = { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
+  const context = { points, neighbors, visitBonds, preparedBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
     knowsFish: sharedLayout && knowsFish, closestNeighbor: sharedLayout && closestNeighbor, packedAvoidance,
     get school() { return schoolMap(); }, weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
   return context;
@@ -526,12 +534,8 @@ export function updateLife(world, now, context) {
   if (elapsed < 1000 && elapsed >= 0) return;
   return withStoryBatch(world, record => observeLife(world, now, context, life, elapsed, record));
 }
-function observeLife(world, now, context, life, elapsed, record) {
-  const dt = elapsed > 0 && elapsed <= 2500 ? Math.min(1, elapsed / 1000) : 0;
+function bondObserver(now, previousAt, dt, spans) {
   const encounters = new Map();
-  const previousAt = life.at;
-  const spans = elapsed === 1000 && context.orderedPairs && world.activeBondSpans?.(previousAt);
-  const previous = spans?.table ?? world.readBonds?.() ?? life.bonds;
   function near(a, b, key, old) {
     if (spans && old) {
       const seconds = old.seconds + (previousAt - old.at) / 1000;
@@ -546,18 +550,34 @@ function observeLife(world, now, context, life, elapsed, record) {
     if (dt > 0 && old?.seconds >= LIFE.familiar && now - old.lastNear >= LIFE.reunion) encounters.set(key, { kind: 'reunion', a, b });
     return { a, b, seconds, at: now, lastNear: now, run: old && now - old.lastNear <= 2500 ? Math.min(120, old.run + dt) : 0 };
   }
+  return { encounters, near };
+}
+
+function observeOrderedBonds(visit, previous, now, previousAt, dt, spans) {
+  const { encounters, near } = bondObserver(now, previousAt, dt, spans);
+  const active = Object.create(null), head = [];
+  visit((a, b, key) => {
+    active[key] = near(a, b, key, previous[key]);
+    head.push(key);
+  });
+  // Accumulate thousands of arbitrary keys directly in a dictionary, then
+  // expose the same ordinary object as the rest of the world data.
+  Object.setPrototypeOf(active, Object.prototype);
+  const intervals = spans && compareBondIntervals(spans.keys, head, now, active);
+  return { active, head, encounters, near, intervals, spans };
+}
+
+function observeLife(world, now, context, life, elapsed, record) {
+  const dt = elapsed > 0 && elapsed <= 2500 ? Math.min(1, elapsed / 1000) : 0;
+  const previousAt = life.at;
+  const spans = elapsed === 1000 && context.orderedPairs && world.activeBondSpans?.(previousAt);
+  const previous = spans?.table ?? world.readBonds?.() ?? life.bonds;
+  const ordered = context.orderedPairs && ((spans && context.preparedBonds?.(spans)) ||
+    observeOrderedBonds(context.visitBonds, previous, now, previousAt, dt, spans));
+  const { active = {}, head = [], encounters, near, intervals } = ordered || bondObserver(now, previousAt, dt, spans);
   const limit = LIFE.bondLimit;
-  const active = context.orderedPairs ? Object.create(null) : {}, head = [];
   let newKeys;
-  if (context.orderedPairs) {
-    context.visitBonds((a, b, key) => {
-      active[key] = near(a, b, key, previous[key]);
-      head.push(key);
-    });
-    // Accumulate thousands of arbitrary keys directly in a dictionary, then
-    // expose the same ordinary object as the rest of the world data.
-    Object.setPrototypeOf(active, Object.prototype);
-  } else {
+  if (!ordered) {
     newKeys = new Set();
     let cutoff;
     for (const [id, others] of context.neighbors) for (const other of others) {
@@ -579,7 +599,6 @@ function observeLife(world, now, context, life, elapsed, record) {
   // pair-key ranges disjoint. A previous row outside the cap can still cause
   // a reunion or participate in an event before it leaves the retained table.
   const tail = new Map(), inactive = [];
-  const intervals = spans && compareBondIntervals(spans.keys, head, now, active);
   if (context.orderedPairs) for (const key of intervals ? intervals.removed : Object.keys(previous)) {
     if (!intervals && active[key]) continue;
     const old = previous[key];

@@ -332,6 +332,64 @@ test('移开挡住靠前候选的墙后，即使原入选路径全通，也要�
   assert.equal(clear.schoolFor(clear.points.get('f')), undefined);
 });
 
+test('已确认的近邻和伙伴表在空闲时准备观察，改过的伙伴表在结算时重读', () => {
+  const w = world(), groups = new Map(), now = Math.ceil(t / 60000) * 60000 + 16500;
+  w.data.tick = now - CONFIG.step;
+  w.data.life.at = now - 1000;
+  for (const [i, id] of ['a', 'b', 'c'].entries()) {
+    w.data.fishes[id] = { id, x: 20 + 2 * i, y: 20, facing: 1, lastFed: now, created: now };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups), scenery = new Map();
+  const doubles = Float64Array.from(roster.flatMap(({ x, y }) => [x, y, 1, 0, 0]));
+  const columns = { grid: { doubles, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3) };
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => groups;
+  indexSchoolBodies(w, layout).denseCrowd = true;
+  lifeContext(w, w.data.tick, scenery, groups, layout).packedAvoidance();
+
+  let reads = 0, written;
+  const previous = seconds => ({ 'a|b': { a: 'a', b: 'b', seconds, at: now - 1000, lastNear: now - 1000, run: 0 } });
+  const snapshot = table => ({ table, keys: ['a|b'], retain(row) { reads++; return row; } });
+  let spans = snapshot(w.data.life.bonds = previous(44));
+  w.activeBondSpans = at => at === now - 1000 && spans;
+  w.writeActiveBonds = (table, keys, at, patch) => { written = { table, keys, at, patch }; };
+
+  prepareDenseNeighbors(w, now);
+  assert.equal(reads, 1, '现有伙伴记录在空闲时已检查过');
+  assert.equal(written, undefined);
+  assert.equal(w.data.life.at, now - 1000);
+  assert.deepEqual(w.data.life.stories, {});
+  updateLife(w, now, lifeContext(w, now, scenery, groups, layout));
+  assert.equal(reads, 1, '确认输入没变时不重复检查伙伴记录');
+  assert.deepEqual(written.keys, ['a|b', 'a|c', 'b|c']);
+  assert.equal(written.table['a|b'].seconds, 44);
+  assert.deepEqual(written.patch.keys, ['a|c', 'b|c']);
+  assert(Object.values(w.data.life.stories).some(story => story.kind === 'friend' && story.fish === 'a' && story.other === 'b'));
+
+  w.data.life.at = now - 1000;
+  spans = snapshot(w.data.life.bonds = previous(34));
+  prepareDenseNeighbors(w, now);
+  assert.equal(reads, 2);
+  spans = snapshot(w.data.life.bonds = previous(8));
+  updateLife(w, now, lifeContext(w, now, scenery, groups, layout));
+  assert.equal(reads, 3);
+  assert.equal(written.table['a|b'].seconds, 8, '伙伴表在结算前改过时不能采用已过时的观察');
+
+  w.data.life.at = now - 1000;
+  w.data.life.stories = {};
+  spans = snapshot(w.data.life.bonds = previous(44));
+  prepareDenseNeighbors(w, now);
+  const wall = new Map([['21,20', { scene: { id: 'wall', x: 21, y: 20 }, cell: cell(0, 0) }]]);
+  updateLife(w, now, lifeContext(w, now, wall, groups, layout));
+  assert.deepEqual(w.data.life.stories, {}, '新墙挡住相处时不能发布已准备的熟鱼故事');
+  assert.equal(w.data.life.bonds['a|b'].seconds, 44);
+  assert.equal(w.data.life.bonds['b|c'].at, now);
+});
+
 test('每条鱼的小性格稳定，创建、自然出生标识和旧鱼都有自然描述', () => {
   const w = world(), id = fish(w), saved = w.serialize();
   assert.equal(personality(id), personality(saved.fishes[id].id)); assert(personalityText(id));
