@@ -115,11 +115,16 @@ export function fishNeighbors(geometry, canSeeLine, halfGrid, packed) {
   }
   function sorted(p, obstacle, available, out = []) {
     if (numericOrder && available) {
-      if (!obstacle && available === packed?.available) {
+      if (available === packed?.available) {
         const { program, base, head, link, selection, school, selected } = packed;
         out.length = program.school_companions(base, p.slot, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2,
           base + head * 4, base + link * 4, base + school * 4, base + selection * 4);
-        for (let i = 0; i < out.length; i++) out[i] = ordered[selected[i]];
+        for (let i = 0; i < out.length; i++) {
+          const candidate = ordered[selected[i]];
+          // Blocking cannot change the order of the candidates that remain.
+          if (obstacle && !canSeeLine(p, candidate)) return schoolPartners(p, obstacle, available, out);
+          out[i] = candidate;
+        }
         return out;
       }
       return schoolPartners(p, obstacle, available, out);

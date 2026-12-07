@@ -99,6 +99,25 @@ test('已建立密集避让索引时，组队复用同一份坐标且保持跨�
   assert.deepEqual(neighbors.sorted(p, true, free), neighbors.sorted(p, true).filter(q => free[q.slot]).slice(0, 4));
 });
 
+test('造景未挡住靠前的组队候选时从密集索引直接取鱼，只在遮挡时找替补', () => {
+  let reads = 0, blocked;
+  const ordered = Array.from({ length: 137 }, (_, slot) => ({ slot,
+    get x() { reads++; return (1000 + (slot % 17) / 2 - 4) % 1000; },
+    y: 20 + Math.floor(slot / 17) / 2, halfWidth: 1, halfHeight: 1
+  }));
+  const geometry = { ordered, ranks: new Map(ordered.map(p => [p, p.slot])), denseCrowd: true };
+  const neighbors = fishNeighbors(geometry, (_, q) => q !== blocked);
+  const available = neighbors.schoolAvailability().fill(1);
+  const leader = ordered[35];
+  available[18] = 0;
+  const expected = neighbors.sorted(leader, false).filter(q => available[q.slot]);
+  reads = 0;
+  assert.deepEqual(neighbors.sorted(leader, true, available), expected.slice(0, 4));
+  assert.equal(reads, 0, '最佳候选均可见时，不必扫描邻桶');
+  blocked = expected[1];
+  assert.deepEqual(neighbors.sorted(leader, true, available), expected.filter(q => q !== blocked).slice(0, 4));
+});
+
 test('开阔水域的伙伴观察复用密集坐标并从鱼序中截取规定数量', () => {
   let reads = 0;
   const ordered = Array.from({ length: 173 }, (_, slot) => ({ slot,
