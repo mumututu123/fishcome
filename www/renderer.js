@@ -506,9 +506,7 @@ export class Renderer {
         if (fishes !== fishTable || c.entity !== fishId) {
           fishTable = fishes;
           fishId = c.entity;
-          const slot = SimulationRows.current(fishes)?.at(fishId);
-          fish = slot?.frame && Object.getOwnPropertyDescriptor(fishes, fishId)?.get === slot.read
-            ? slot.frame.readPose(slot.index, coordinates) : fishes[fishId];
+          fish = SimulationRows.readPose(fishes, fishId, coordinates);
         }
         if (fish) draw(c.ch, c.color, wrapX(fish.x + fish.facing * c.x) * size, (fish.y + c.y) * size);
       } else if (c.kind === 'scene') {

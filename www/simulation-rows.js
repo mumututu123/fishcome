@@ -1,5 +1,10 @@
 const tables = new WeakMap();
 
+function committedSlot(table, id) {
+  const slot = tables.get(table)?.byId.get(id);
+  if (slot?.frame && Object.getOwnPropertyDescriptor(table, id)?.get === slot.read) return slot;
+}
+
 // Keep the ordinary enumerable dictionary at the page boundary. Each slot's
 // getter reads the last committed frame. A foreground write still replaces the
 // row, and a reference read before the next step keeps its earlier position.
@@ -24,8 +29,13 @@ export class SimulationRows {
   }
 
   static readForCheckpoint(table, id) {
-    const slot = tables.get(table)?.byId.get(id);
-    return slot?.frame && Object.getOwnPropertyDescriptor(table, id)?.get === slot.read ? slot.frame.readForCheckpoint(slot.index) : table[id];
+    const slot = committedSlot(table, id);
+    return slot ? slot.frame.readForCheckpoint(slot.index) : table[id];
+  }
+
+  static readPose(table, id, coordinates) {
+    const slot = committedSlot(table, id);
+    return slot ? slot.frame.readPose(slot.index, coordinates) : table[id];
   }
 
   static current(table) {

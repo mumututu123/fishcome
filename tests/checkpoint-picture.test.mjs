@@ -4,6 +4,7 @@ import { CONFIG, World } from '../www/engine.js';
 import { CheckpointPictures } from '../www/checkpoint-picture.js';
 import { Renderer } from '../www/renderer.js';
 import { applyResult } from '../www/simulation-client.js';
+import { SimulationRows } from '../www/simulation-rows.js';
 
 const makeWorld = id => new World(0, id, { populate: false, ambient: false });
 test('合影在独立线程按原次序绘制，回传图片后释放线程', async t => {
@@ -51,14 +52,19 @@ test('合影逐批读取已提交鱼位，无需展开整条记录', () => {
   assert(glyphs.every(([, , x, y]) => x === 0 && y === 126));
   assert.equal(initial.records, undefined, '合影只取鱼位列');
   const next = commit(1000, 0, 22, -1);
+  SimulationRows.invalidate(world.data.fishes);
   assert.equal(painting.next().done, true);
   assert.deepEqual(glyphs.at(-1), ['鱼', '#abcdef', 5994, 132]);
   assert.equal(next.records, undefined, '跨批读取新鱼位无需展开记录');
 
   Object.defineProperty(world.data.fishes, 'fish', { value: { x: 5, y: 23, facing: 1 } });
   glyphs.length = 0;
-  for (const _ of Renderer.prototype.snapshotGlyphs(world, (...glyph) => glyphs.push(glyph))) { /* read both batches */ }
+  const replaced = Renderer.prototype.snapshotGlyphs(world, (...glyph) => glyphs.push(glyph));
+  assert.equal(replaced.next().done, false);
   assert(glyphs.every(([, , x, y]) => x === 36 && y === 138));
+  world.data.fishes = { fish: { x: 7, y: 24, facing: 1 } };
+  assert.equal(replaced.next().done, true);
+  assert.deepEqual(glyphs.at(-1), ['鱼', '#abcdef', 48, 144]);
 });
 test('存档合影和字块使用适合读回的画布', async t => {
   const contexts = [], output = [];
