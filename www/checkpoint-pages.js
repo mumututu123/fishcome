@@ -1,4 +1,5 @@
 import { worldTables } from './simulation-changes.js';
+import { checkpointLifeCut } from './simulation-delta.js';
 import { SimulationRows } from './simulation-rows.js';
 import { PAGE_HEAD, compatibilityMark, mirrorOldVersion, preserveOldBranch } from './legacy-checkpoint.js';
 
@@ -404,7 +405,12 @@ export function beginCheckpoint(store, prior, checkpoint, options, done, fail) {
       sources.set(field, world[field]); world[field] = {};
     }
   }
+  // The save owns these rows. Cloning through the live getter would also
+  // expand the next step's compact bond basis and retain a second dictionary.
+  const lifeCut = checkpointLifeCut(world.life);
+  if (lifeCut) world.life = lifeCut.fields;
   const head = { format: FORMAT, revision: crypto.randomUUID(), legacy: prior?.legacy, lengths: {}, checkpoint: structuredClone({ ...checkpoint, world }) };
+  if (lifeCut) head.checkpoint.world.life.bonds = lifeCut.bonds;
   let mirror = false;
   if (options.legacyBundle) {
     const old = options.legacyBundle.checkpoint;

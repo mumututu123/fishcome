@@ -137,13 +137,14 @@ export class BondFrame {
     const index = this.names.indexOf(name);
     if (index >= 0) return advanceBond(this.rows[index], this.at);
   }
-  table() {
-    if (this.materialized) return this.materialized;
+  table({ detached = false } = {}) {
+    if (this.materialized) return detached ? structuredClone(this.materialized) : this.materialized;
     const table = {};
     for (let i = 0; i < this.names.length; i++) {
       const row = this.rows[i], record = advanceBond(row, this.at);
-      table[this.names[i]] = this.sharedRows && record === row ? { ...row } : record;
+      table[this.names[i]] = (detached || this.sharedRows) && record === row ? { ...row } : record;
     }
-    return this.materialized = table;
+    if (!detached) this.materialized = table;
+    return table;
   }
 }

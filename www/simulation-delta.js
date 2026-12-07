@@ -135,6 +135,13 @@ export function lifeBond(life, key) {
   return frame ? frame.read(key) : life?.bonds?.[key];
 }
 
+export function checkpointLifeCut(life) {
+  const frame = life?.[bondProjection];
+  if (!frame || frame.materialized || Object.getOwnPropertyDescriptor(life, 'bonds')?.get !== bondProperty.get) return;
+  const fields = Object.fromEntries(Object.keys(life).map(key => [key, key === 'bonds' ? undefined : life[key]]));
+  return { fields, bonds: frame.table({ detached: true }) };
+}
+
 // Retain the worker's numbers and the unchanged fields of each record.
 class CommittedRows {
   constructor(table, change, knownFish, tick, commitRows) {
