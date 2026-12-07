@@ -62,13 +62,16 @@ class PackedGrid {
     const { memory } = this.program;
     const pages = Math.ceil((bytes - memory.buffer.byteLength) / pageBytes);
     if (pages > 0) memory.grow(pages);
-    if (this.bytes?.buffer === memory.buffer) return;
-    const oldCells = this.grid.cells;
-    this.bytes = new Uint8Array(memory.buffer);
+    if (this.words?.buffer === memory.buffer) return;
+    const { cells, obstacles } = this.grid;
     this.words = new Int32Array(memory.buffer);
     this.doubles = new Float64Array(memory.buffer);
     this.grid.cells = new Int32Array(memory.buffer, this.ownersOffset, this.ownersLength);
-    if (oldCells.length && oldCells.buffer !== memory.buffer) this.grid.cells.set(oldCells);
+    this.grid.obstacles = new Uint8Array(memory.buffer, this.maskOffset, WORLD_WIDTH * MAX_FLOOR);
+    // Growing WebAssembly memory keeps its contents and invalidates the old
+    // views. Import the existing JS tables only when first attaching the grid.
+    if (cells.length && cells.buffer !== memory.buffer) this.grid.cells.set(cells);
+    if (obstacles?.length && obstacles.buffer !== memory.buffer) this.grid.obstacles.set(obstacles);
   }
   prepare(count) {
     if (this.capacity < count || this.shapes?.size > this.grid.layout.geometryLimit) {
@@ -80,10 +83,6 @@ class PackedGrid {
       this.swimmers = [];
       this.hulls = [];
       this.reserve(this.shapeEnd);
-    }
-    if (this.grid.obstacles && this.mask !== this.grid.obstacles) {
-      this.mask = this.grid.obstacles;
-      this.bytes.set(this.mask, this.maskOffset);
     }
   }
   shape(hull) {

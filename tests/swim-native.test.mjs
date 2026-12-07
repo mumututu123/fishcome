@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { World } from '../www/engine.js';
+import { ContactField } from '../www/contact-field.js';
 import { compileHull } from '../www/motion-hull.js';
 import { packedGrid, singlePose, swimHeading, swimOne } from '../www/swim-kernel.js';
 
@@ -45,6 +46,48 @@ test('游动表扩容后保留即时占格，跨海界的下一条鱼能看见�
   assert.deepEqual([...grid.get(0, 10)], ['east']);
   assert.deepEqual([...grid.get(1, 9)], ['west']);
   assert.equal(grid.get(999, 10), undefined);
+});
+
+test('逐鱼和批量游动共用障碍表，障碍移走和扩容后仍按当前地形和食物避让', () => {
+  const world = new World(100, 'test', { populate: false }), grid = world.movementGrid(new Map());
+  const reef = new Map([['100,10', {}]]), food = new Map([['101,10', 1]]);
+  grid.prepareMovement(world.data, reef, food, []);
+  const packed = packedGrid(grid, 1);
+  const first = grid.obstacles, at = (x, y) => y * 1000 + x;
+  assert(first.buffer === packed.program.memory.buffer, '普通与批量游动应共用同一张障碍表');
+  assert.equal(first[at(100, 10)], 3);
+  assert.equal(first[at(101, 10)], 1);
+
+  grid.prepareMovement(world.data, new Map(), new Map([['999,11', 1]]), [{ kind: 'seaweed', x: -1, y: 11 }]);
+  assert(grid.obstacles === first, '只更改动态障碍时应复用已分配的内存');
+  assert.equal(first[at(100, 10)], 0);
+  assert.equal(first[at(101, 10)], 0);
+  assert.equal(first[at(999, 11)], 3);
+  grid.prepareMovement(world.data, new Map(), new Map(), [{ kind: 'seaweed', x: -1, y: 11 }]);
+  assert.equal(first[at(999, 11)], 2, '拿走食物后仍应保留同一格的海草');
+
+  const originalBuffer = first.buffer;
+  const grown = packedGrid(grid, 30000);
+  assert.equal(grown, packed);
+  assert(grid.obstacles.buffer !== originalBuffer, '压测行数应触发真正的内存扩容');
+  assert(grid.obstacles.buffer === grown.program.memory.buffer);
+  assert.equal(grid.obstacles[at(999, 11)], 2);
+  const beforeContact = grid.obstacles.buffer;
+  const contact = new ContactField(grid, Uint8Array.of(0), new Map());
+  assert(contact.buffer !== beforeContact, '接触检查应再次扩容');
+  assert(grid.obstacles.buffer === contact.buffer);
+  assert.equal(grid.obstacles[at(999, 11)], 2);
+  const depths = world.data.terrain.depths.map((depth, x) => x === 8 ? 10 : depth);
+  grid.prepareMovement({ ...world.data, terrain: { ...world.data.terrain, depths } }, new Map(), new Map(), []);
+  assert.equal(grid.obstacles[at(999, 11)], 0);
+  assert.equal(grid.obstacles[at(8, 10)], 3);
+
+  const fish = { id: 'fish', x: 998, y: 11, facing: 1 }, shape = [{ x: 0, y: 0 }];
+  grid.update(fish, shape);
+  grown.put(0, { fish, hull: compileHull(shape), slot: grid.slot(fish.id), speedX: 2, speedY: 2 },
+    swimHeading({ dx: 1, dy: 0 }), 0);
+  grown.advance(1, 0.5, 0, 0b11100100);
+  assert.deepEqual(grid.get(999, 11), new Set([fish.id]), '批量游动能立即通过刚清掉障碍的位置');
 });
 
 test('已有批次只改本步的游动方向和避让顺序，保留每条鱼自己的避让种子', () => {

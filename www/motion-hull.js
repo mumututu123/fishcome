@@ -68,16 +68,19 @@ export class BodyLayout {
   }
 }
 
-export function obstacleMask(scenery, foods, weeds, mask = new Uint8Array(WORLD_WIDTH * MAX_FLOOR)) {
+export function markObstacles(scenery, foods, weeds, mask, marked) {
   function mark(x, y, flags) {
-    if (Number.isInteger(x) && Number.isInteger(y) && y >= 0 && y < MAX_FLOOR) mask[y * WORLD_WIDTH + x] |= flags;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || y < 0 || y >= MAX_FLOOR) return;
+    const index = y * WORLD_WIDTH + x, previous = mask[index], next = previous | flags;
+    if (previous === undefined || next === previous) return;
+    mask[index] = next;
+    if (previous === 0) marked.push(index);
   }
   for (const [records, flags] of [[scenery, 3], [foods, 1]]) for (const position of records.keys()) {
     const comma = position.indexOf(',');
     mark(Number(position.slice(0, comma)), Number(position.slice(comma + 1)), flags);
   }
   for (const weed of weeds) if (weed.kind === 'seaweed') mark(((weed.x % WORLD_WIDTH) + WORLD_WIDTH) % WORLD_WIDTH, weed.y, 2);
-  return mask;
 }
 
 function readCoordinates(cells) {

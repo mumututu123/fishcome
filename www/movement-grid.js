@@ -1,5 +1,5 @@
 import { WORLD_WIDTH, MAX_FLOOR, terrainOf, wrapX, worldKey } from './geography.js';
-import { obstacleMask } from './motion-hull.js';
+import { markObstacles } from './motion-hull.js';
 
 const occupancyRows = MAX_FLOOR + 1;
 const maxExactDelta = Number.MAX_SAFE_INTEGER - 2 * WORLD_WIDTH;
@@ -206,14 +206,18 @@ export class MovementGrid {
   }
   prepareMovement(data, scenery, foods, weeds) {
     const depths = terrainOf(data).depths;
+    const mask = this.obstacles ??= new Uint8Array(WORLD_WIDTH * MAX_FLOOR);
+    const marked = this.markedObstacles ??= [];
     if (this.depths !== depths) {
       this.depths = depths;
       const terrain = this.terrain = new Uint8Array(WORLD_WIDTH * MAX_FLOOR);
       for (let x = 0; x < WORLD_WIDTH; x++) for (let y = Math.max(0, Math.ceil(depths[x])); y < MAX_FLOOR; y++) {
         terrain[y * WORLD_WIDTH + x] = 3;
       }
-    }
-    this.obstacles = obstacleMask(scenery, foods, weeds, this.terrain.slice());
+      mask.set(terrain);
+    } else for (const index of marked) mask[index] = this.terrain[index];
+    marked.length = 0;
+    markObstacles(scenery, foods, weeds, mask, marked);
   }
   clearCell(x, y, id, pair, obstacle) {
     const column = x >= 0 && x < WORLD_WIDTH ? x : wrapX(x);
