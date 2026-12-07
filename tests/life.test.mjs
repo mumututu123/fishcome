@@ -136,7 +136,9 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   w.movingPopulation = { grid: { layout }, groups };
   const geometry = indexSchoolBodies(w, layout);
   geometry.denseCrowd = true;
+  lifeContext(w, at - CONFIG.step, scenery, groups, layout).packedAvoidance();
   prepareDenseNeighbors(w, at);
+  assert.equal(Boolean(geometry.prepared?.schools), false, '上一轮未用队形时只准备近邻');
   let reads = 0;
   const middle = geometry.points.get('middle');
   let x = middle.x;
@@ -146,18 +148,21 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   assert.deepEqual(current.packedAvoidance()('middle', w.data.fishes.middle), { dx: 1, dy: 0 });
   assert.equal(reads, 0, '相同鱼位的近邻读取直接复用空闲时的索引');
 
-  prepareDenseNeighbors(w, at);
+  w.data.tick = at;
+  const next = at + CONFIG.step;
+  prepareDenseNeighbors(w, next);
+  assert.ok(geometry.prepared?.schools, '上一轮确实查过队形时提前准备下一轮');
   const divider = { id: 'divider', x: 21, y: 20 };
-  const blocked = lifeContext(w, at, new Map([['21,20', { scene: divider, cell: cell(0, 0) }]]), groups, layout);
+  const blocked = lifeContext(w, next, new Map([['21,20', { scene: divider, cell: cell(0, 0) }]]), groups, layout);
   assert.equal(blocked.schoolFor(middle), undefined);
   assert.equal(blocked.packedAvoidance()('middle', w.data.fishes.middle), undefined);
   assert.equal(blocked.crowdedNeighbor(middle).id, 'right');
 
-  prepareDenseNeighbors(w, at);
+  prepareDenseNeighbors(w, next);
   reads = 0;
   w.data.fishes.middle.x = poses[5] = 100;
   columns = { ...columns };
-  const edited = lifeContext(w, at, scenery, groups, layout);
+  const edited = lifeContext(w, next, scenery, groups, layout);
   assert.equal(edited.schoolFor(middle), undefined);
   assert.equal(edited.packedAvoidance()('middle', w.data.fishes.middle), undefined);
   assert(reads > 0, '权威鱼位改变后重新读取鱼体中心');

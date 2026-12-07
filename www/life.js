@@ -207,14 +207,13 @@ function readSchoolCenters(geometry, poses) {
 
 export function prepareDenseNeighbors(world, tick) {
   const layout = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
-  if (!layout?.school?.denseCrowd || !poses) return;
-  const geometry = indexSchoolBodies(world, layout);
-  if (!geometry.denseCrowd) return;
+  const geometry = layout?.school;
+  if (!geometry?.crowdIndex || !poses || geometry.groups !== layout.groups || geometry.roster !== world.fishValues()) return;
   const halfGrid = readSchoolCenters(geometry, poses);
   const neighbors = fishNeighbors(geometry, undefined, halfGrid), packed = neighbors.packedCrowd();
   if (!packed) return;
   let schools;
-  if (tick % 60000 < 18000 && !hasActiveBreeding(world.data)) {
+  if (geometry.schoolsAt === world.data.tick && tick % 60000 < 18000 && !hasActiveBreeding(world.data)) {
     neighbors.schoolAvailability().fill(1);
     schools = neighbors.packedSchools();
   }
@@ -297,6 +296,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     return geometry.leaders[p.slot];
   }
   function assignSchools(onGroup) {
+    if (!onGroup) geometry.schoolsAt = now;
     const breeding = hasActiveBreeding(world.data);
     if (!onGroup && !breeding && prepared?.tick === now && prepared.schools && !nearObstacle.includes(1)) return prepared.schools;
     const { sorted, schoolAvailability, packedSchools } = neighborhood();
