@@ -87,15 +87,23 @@ export class Renderer {
   }
   background(ctx, w, h, cam, size, world = this.world) {
     ctx.fillStyle = '#04121f'; ctx.fillRect(0, 0, w, h);
-    const top = -cam.y * size + h / 2;
-    for (let row = 0; row < CONFIG.depth; row += 3) { const d = row / CONFIG.depth, r = Math.round(26 - d * 23), g = Math.round(79 - d * 61), b = Math.round(108 - d * 74); ctx.fillStyle = `rgb(${r},${g},${b})`; ctx.fillRect(0, top + row * size, w, 3 * size + 1); }
+    const top = -cam.y * size + h / 2, bandHeight = 3 * size + 1;
+    for (let row = 0; row < CONFIG.depth; row += 3) {
+      const y = top + row * size;
+      if (y >= h) break;
+      if (y + bandHeight <= 0) continue;
+      const d = row / CONFIG.depth, r = Math.round(26 - d * 23), g = Math.round(79 - d * 61), b = Math.round(108 - d * 74);
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(0, y, w, bandHeight);
+    }
     ctx.fillStyle = '#6dbfc54d'; ctx.fillRect(0, top, w, Math.max(1, size / 7));
     ctx.fillStyle = '#6dbfc510'; ctx.fillRect(0, top, w, size);
     ctx.strokeStyle = '#b8eeee05'; ctx.lineWidth = 1; for (let y = Math.max(0, Math.floor(top)); y < h; y += size) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
     if (world) for (let x = Math.floor(cam.x - w / (2 * size)) - 1; x <= Math.ceil(cam.x + w / (2 * size)); x += Math.max(1, Math.floor(1 / size))) {
       const depth = world.floorAt(x), px = (x - cam.x) * size + w / 2, py = (depth - cam.y) * size + h / 2;
-      ctx.fillStyle = '#102d36'; ctx.fillRect(px, py, size + 1, Math.max(0, h - py));
-      if (py > -size && py < h) this.glyph(ctx, '底', '#527d72', px, py, size, .8);
+      if (py >= h) continue;
+      ctx.fillStyle = '#102d36'; ctx.fillRect(px, py, size + 1, h - py);
+      if (py > -size) this.glyph(ctx, '底', '#527d72', px, py, size, .8);
     }
   }
   worldChanged(world, patch, origin, startedAt) {

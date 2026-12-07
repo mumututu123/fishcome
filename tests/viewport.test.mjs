@@ -253,6 +253,22 @@ test('画面只按鱼体查询一次健康状态，病鱼仍只画一个图标',
   assert.equal(painted.filter(ch => ch === '郁').length, 1);
 });
 
+test('海景只提交与视窗相交的水色和海底，保留边缘部分可见的色带', async () => {
+  const { Renderer } = await import('../www/renderer.js');
+  const bands = [], bottom = [];
+  const ctx = {
+    fillRect(_x, y, _w, height) {
+      if (this.fillStyle.startsWith('rgb(')) bands.push([y, height]);
+      if (this.fillStyle === '#102d36') bottom.push([y, height]);
+    },
+    beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}
+  };
+  const renderer = Object.create(Renderer.prototype);
+  renderer.background(ctx, 120, 100, { x: 12, y: 50 }, 10, { floorAt: () => 80 });
+  assert.deepEqual(bands, [[-30, 31], [0, 31], [30, 31], [60, 31], [90, 31]]);
+  assert.deepEqual(bottom, []);
+});
+
 test('镜头跨海域接缝保留完整鱼体、点击顺序和移动后的占格', () => {
   const fish = { x: 999, y: 16, facing: 1 };
   const data = { fishes: { f: fish }, scenes: { s: { x: 0, y: 16 } }, chars: {
