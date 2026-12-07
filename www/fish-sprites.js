@@ -51,16 +51,16 @@ export class FishSprites {
     const dpr = renderer.dpr ?? 1, pad = 6;
     let phaseX = 0, phaseY = 0;
     if (dpr !== 1) {
-      const px = x * dpr * 2, py = y * dpr * 2;
-      const halfX = Math.round(px), halfY = Math.round(py);
-      // Match the glyphs' sampling on the destination before blending them.
-      // A half-pixel offset interpolated in world coordinates can round a
-      // few ulps away from that same half pixel in the canvas transform.
-      if (!(Math.abs(px - halfX) < 1e-8 && Math.abs(py - halfY) < 1e-8 && Number.isInteger(pad * dpr))) return;
-      phaseX = (halfX & 1) / 2;
-      phaseY = (halfY & 1) / 2;
+      const px = x * dpr * 4, py = y * dpr * 4;
+      const quarterX = Math.round(px), quarterY = Math.round(py);
+      // An odd CSS viewport at 1.5x scale centers fish on quarter pixels.
+      // Keep that sampling phase through the blend and place the finished
+      // sprite on an integer device pixel without resampling it.
+      if (!(Math.abs(px - quarterX) < 2e-8 && Math.abs(py - quarterY) < 2e-8 && Number.isInteger(pad * dpr))) return;
+      phaseX = (quarterX & 3) / 4;
+      phaseY = (quarterY & 3) / 4;
     }
-    const phase = phaseX + 2 * phaseY;
+    const phase = phaseX + 4 * phaseY;
     const cached = run.sprite;
     const sameLocation = cached?.size === size && cached.facing === facing && cached.dpr === dpr && cached.phase === phase;
     if (sameLocation && cached.image && cached.usedAt === renderer.frameTime) return cached;

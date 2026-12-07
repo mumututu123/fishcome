@@ -42,11 +42,16 @@ test('高分屏鱼眼和相邻鱼元在设备像素上合成，再按同一相�
   assert.equal((49 + stamp.left) * 1.5, 64);
   assert.equal((51 + stamp.top) * 1.5, 67);
   assert.equal(sprites.get(renderer, run, 18, 1, 51, 53), stamp);
-  assert.equal(sprites.get(renderer, run, 18, 1, 51 + 1e-12, 53 - 1e-12), stamp);
+  assert.equal(sprites.get(renderer, run, 18, 1, 51 + 2e-9, 53 - 2e-9), stamp);
   assert.equal(sprites.get(renderer, run, 18, 1, -1, -1), stamp);
   assert.equal((-1 + stamp.left) * 1.5, -11);
   assert.notEqual(sprites.get(renderer, run, 18, 1, 50, 52), stamp);
   assert.equal(sprites.get(renderer, run, 18, 1, 49.2, 51), undefined);
+  const oddWindow = sprites.get(renderer, run, 18, 1, 49.5, 50.5);
+  assert(oddWindow, '高分屏的奇数窗口尺寸也可复用鱼身位图');
+  assert.deepEqual(transforms.at(-1), [1.5, 0, 0, 1.5, .25, .75]);
+  assert.deepEqual([(49.5 + oddWindow.left) * 1.5, (50.5 + oddWindow.top) * 1.5], [65, 66]);
+  assert.equal(sprites.get(renderer, run, 18, 1, -.5, -1.5), oddWindow);
 });
 
 test('缩放跨过整像素时，发光字使用当前尺寸的位图', async t => {
