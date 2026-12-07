@@ -116,3 +116,22 @@ test('不同海床合流后的自动安置会更新触须锚点，冻结不会�
   assert(w.fishCells(id).every(c => { const at = cellPosition(w.data.fishes[id], c); return w.waterAt(at.x, at.y); }));
   assert(capturedFish(w.data, id, started + 23500).migratedAt); assert(validLegends(w.data.legends, sources(w)));
 });
+
+test('补算冻结鱼时保留已确认的修复时间，重新定位的触须仍能更新鱼位', () => {
+  const { w, e } = fixture('cthulhu'), time = started + 22000;
+  const position = legendGeometry(w.data, e, time).find(c => c.role === 'arm' && c.arm === 0);
+  const id = fish(w, position.x, position.y);
+  const f = w.data.fishes[id], repairedAt = time + 1500;
+  e.arms[0] = { fish: id, at: time, x: f.x, y: f.y, pose: { x: f.x, y: f.y, facing: f.facing }, cells: w.fishCells(id).map(c => c.id) };
+  f.posAt = repairedAt;
+  at(w, time + 500);
+  assert.equal(f.posAt, repairedAt, '冻结在同一位置时必须保留先前的修复时间');
+
+  e.arms[0].pose.x = wrapX(f.x + 1);
+  at(w, time + 1000);
+  assert.equal(f.x, e.arms[0].pose.x);
+  assert(f.posAt > repairedAt, '实际移动的冻结鱼必须能覆盖上次修复位置');
+  const movedAt = f.posAt;
+  at(w, time + 1200);
+  assert.equal(f.posAt, movedAt, '重复补算不能给同一次定位再加时间');
+});

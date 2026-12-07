@@ -87,6 +87,28 @@ test('分开繁殖中的重叠鱼保持双亲相对位置，修正位置不计�
   assert.equal(world.reconcileGeometry(t + 5500).fishMoved, 1); unique(world); assert.equal(world.data.fishes[male].x - world.data.fishes[female].x, before.x); assert.equal(world.data.fishes[male].y - world.data.fishes[female].y, before.y);
   assert.equal(Object.values(world.data.breeding)[0].status, 'active'); for (const id of [male, female, third]) assert.equal(world.fishStatus(id, t + 5500).movement, 0);
 });
+test('孕期双亲修复后补算，配对记录和双方鱼位一起前进', () => {
+  const { world, male, female } = pair();
+  const other = fish(world, 40, 20, undefined, undefined, '00000000-0000-4000-8000-000000000001');
+  world.data.fishes[other].x = 21;
+  const pairRecord = Object.values(world.data.breeding)[0];
+  const base = world.data.tick = t + 5000;
+  world.data.fishes[male].posAt = base + 2 * CONFIG.step;
+  assert.equal(world.reconcileGeometry(base + 4 * CONFIG.step).fishMoved, 1);
+  const previous = pairRecord.at;
+  const follower = new World(base);
+  follower.merge(world.serialize());
+  world.step(base + CONFIG.step);
+  follower.merge(world.serialize());
+
+  assert(pairRecord.at > previous);
+  for (const id of [male, female]) {
+    assert.equal(world.data.fishes[id].posAt, pairRecord.at);
+    assert.deepEqual(follower.data.fishes[id], world.data.fishes[id]);
+  }
+  assert.deepEqual(follower.data.breeding[pairRecord.id], pairRecord);
+  unique(follower);
+});
 test('合体实际游动遇到第三条鱼时停住，保持孕期和亲鱼相对位置', () => {
   const { world, male, female } = pair('o'); fish(world, 26, 20, undefined, undefined, direction(0, 0)); food(world, 28, 20);
   const record = Object.values(world.data.breeding)[0]; record.motion.cx = 2; world.data.tick = t + 5000;
@@ -121,6 +143,24 @@ test('无法安置的鱼保留原样，重试不遍历显然放不下的整片�
     assert.equal(world.fishCells(waiting).length, 2);
     assert(waterChecks < CONFIG.width, '超过水深的鱼不应扫描整片海');
   }
+});
+
+test('密集鱼群分开时，已经被其他鱼占据的候选格跳过地形检查', () => {
+  const world = new World(t);
+  let serial = 0;
+  const add = (x, y) => fish(world, x, y, undefined, undefined,
+    '00000000-0000-4000-8000-' + String(++serial).padStart(12, '0'));
+  for (let y = 15; y <= 25; y++) for (let x = 20; x < 42; x += 2) add(x, y);
+  const id = add(60, 20);
+  world.data.fishes[id].x = 30;
+  const waterAt = world.waterAt.bind(world);
+  let waterChecks = 0;
+  world.waterAt = (x, y) => { waterChecks++; return waterAt(x, y); };
+
+  assert.deepEqual(world.separateFish(), { moved: 1, waiting: 0 });
+  assert.deepEqual([world.data.fishes[id].x, world.data.fishes[id].y], [30, 14]);
+  unique(world);
+  assert(waterChecks <= 505, `密集鱼群修复做了 ${waterChecks} 次地形检查`);
 });
 
 test('拥挤时等待的鱼可以在另一轮用上刚腾出的跨接缝空位', () => {

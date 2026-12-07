@@ -1,7 +1,7 @@
 import { CONFIG, EYES, key, hash, bounds, sightRadius, cellPosition } from './engine.js';
 import { LIFE, idleMotion, wanderDirection } from './life.js';
 import { POPULATION, illnessOf } from './population.js';
-import { motionOrder, commitUnit } from './breeding.js';
+import { motionOrder, commitUnit, nextPoseAt } from './breeding.js';
 import { WORLD_WIDTH, MAX_FLOOR, wrapX, deltaX } from './geography.js';
 import { shanghaiDay } from './fish-status.js';
 import { fitsHullAt, sweepsHullAt } from './motion-hull.js';
@@ -166,7 +166,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   const avoidance = [0, 1, 2, 3].map(seed => hash(phase, seed) & 3);
   const schedule = grid.intentPlan, order = ordered === singles ? singles : layout.pairOrder?.entries;
   const oldRuns = packed && previous && packed.runs;
-  const runs = oldRuns && unchangedRuns(oldRuns, packed, ordered, order, layout.groups, batch.inputs, waitingToEat, captured);
+  const runs = oldRuns && now > oldRuns.tick && unchangedRuns(oldRuns, packed, ordered, order, layout.groups, batch.inputs, waitingToEat, captured);
   const sameDirections = runs && oldRuns.schedule === schedule && oldRuns.next === schedule.next && oldRuns.phase === phase;
   const list = packed && [], byOrder = packed && [];
   let start = 0, count = 0, rank = 0, allWander = true, travelDay;
@@ -174,7 +174,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   function publishPose(fish, ordinal, rank) {
     const { x, y, facing, cx, cy } = fish;
     if (ordinal !== undefined) {
-      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(facing) && Number.isFinite(cx) && Number.isFinite(cy)) {
+      if (fish.posAt === now && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(facing) && Number.isFinite(cx) && Number.isFinite(cy)) {
         const offset = batch.poses.length * 5;
         batch.poseIndex[ordinal] = batch.poses.push(ordinal);
         batch.motion[offset] = x;
@@ -269,7 +269,9 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       Number.isSafeInteger(oldY) && Math.abs(oldFacing) === 1;
     const hull = canonical && !waiting ? (swimmer ? swimmer.hull : layout.hull(cells)) : null;
     const slot = hull && !pair && breeding[id]?.status !== 'active' ? swimmer?.slot ?? grid.slots.get(id) : undefined;
+    // Packed rows share the step timestamp. An edited or restored fish can be ahead of that clock.
     const bulk = packed && !grid.overlapped && !waiting && ordinal !== undefined && slot !== undefined && !hull.duplicate &&
+      !(f.posAt >= now) &&
       Number.isFinite(f.cx || 0) && Number.isFinite(f.cy || 0) &&
       oldY + hull.bounds.minY >= 0 && oldY + hull.bounds.maxY < MAX_FLOOR;
     if (bulk) {
@@ -310,7 +312,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       commitUnit(pair, now);
       if (!waiting) for (const member of pair.members) grid.update(member, groups.get(member.id) || []);
     } else {
-      f.posAt = now;
+      f.posAt = nextPoseAt(f, now);
       if (!waiting && (oldX !== f.x || oldY !== f.y || oldFacing !== f.facing)) grid.moveFish(f, cells, oldX, oldY, oldFacing, hull, slot);
     }
     if (!waiting && magma.size) noteMagmaContact(magma, magmaVictims, groups, f, cells, pair, f.x, f.y, f.facing);
@@ -319,7 +321,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   }
   flush();
   if (packed) {
-    packed.runs = order && schedule ? { order, groups: layout.groups, shapes: packed.shapes, schedule, next: schedule.next, phase, list, byOrder } : undefined;
+    packed.runs = order && schedule ? { order, groups: layout.groups, shapes: packed.shapes, schedule, next: schedule.next, phase, tick: now, list, byOrder } : undefined;
   }
   if (batch) world.completeSwimBatch(batch, travelDay, packed);
 }

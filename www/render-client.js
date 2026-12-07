@@ -10,7 +10,8 @@ export class RenderClient {
     this.hits = new Map();
   }
 
-  get visible() { return this.worker && this.ready === this.generation && !this.renderer.scene3d; }
+  // The current surface can still be shown while the worker prepares a new world frame.
+  get visible() { return this.worker && !this.surface.hidden && !this.renderer.scene3d; }
 
   setTab(hidden, resume) {
     this.tabHidden = hidden;
@@ -55,8 +56,9 @@ export class RenderClient {
   }
 
   display() {
-    this.surface.hidden = !this.visible;
-    this.renderer.canvas.style.opacity = this.visible ? '0' : '';
+    const shown = !this.renderer.scene3d && (this.ready === this.generation || !this.surface.hidden);
+    this.surface.hidden = !shown;
+    this.renderer.canvas.style.opacity = shown ? '0' : '';
   }
 
   reset(world, swims, startedAt) {
@@ -84,25 +86,22 @@ export class RenderClient {
       this.signature = signature;
       this.active = active;
       this.worker?.postMessage({ view, active });
-      if (this.worker) this.display();
     }
     const replacement = this.world !== world || this.data !== world.data;
-    if (active && this.worker) {
-      if (!this.generation || this.needsReset || replacement || this.pending && !this.pending.merge) {
-        this.needsReset = false;
-        this.reset(world);
-        this.display();
-        return true;
-      }
-    } else {
+    const reload = active && this.worker && (!this.generation || this.needsReset || replacement || this.pending && !this.pending.merge);
+    if (reload) {
+      this.needsReset = false;
+      this.reset(world);
+    } else if (!active || !this.worker) {
       this.world = world;
       this.data = world.data;
     }
-    return changed || replacement;
+    if (this.worker && (changed || reload)) this.display();
+    return changed || replacement || Boolean(reload);
   }
 
   offer(world, roster) {
-    if (!this.visible || !this.active || this.pending || this.world !== world || this.data !== world.data) return;
+    if (!this.visible || this.ready !== this.generation || !this.active || this.pending || this.world !== world || this.data !== world.data) return;
     const { port1, port2 } = new MessageChannel();
     const worker = this.worker, id = ++this.offerId, generation = this.generation;
     const offer = {
@@ -146,7 +145,7 @@ export class RenderClient {
     const request = ++this.hitId;
     return new Promise(resolve => {
       this.hits.set(request, resolve);
-      this.worker.postMessage({ generation: this.generation, hit: [request, x, y, performance.timeOrigin + performance.now()] });
+      this.worker.postMessage({ generation: this.ready, hit: [request, x, y, performance.timeOrigin + performance.now()] });
     });
   }
 }

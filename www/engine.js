@@ -485,11 +485,15 @@ export class World {
             const pair = this.data.breeding[fish.id];
             const staticFits = (x, y) => offsets.every(([dx, dy]) =>
               this.waterAt(x + dx, y + dy) && !blocked.has(key(x + dx, y + dy)));
+            const fishClear = (x, y) => offsets.every(([dx, dy]) =>
+              !foreignOwner(occupants.get(key(x + dx, y + dy)), fish.id, pair));
             let hasWater = staticFits(fish.x, fish.y);
             target = nearestWaterAnchor(fish.x, fish.y, cells, (x, y) => {
+              // Once this shape is known to fit the terrain, reject occupied anchors first.
+              if (hasWater) return fishClear(x, y) && staticFits(x, y);
               if (!staticFits(x, y)) return false;
               hasWater = true;
-              return offsets.every(([dx, dy]) => !foreignOwner(occupants.get(key(x + dx, y + dy)), fish.id, pair));
+              return fishClear(x, y);
             });
             if (!hasWater) impossibleShapes.add(shape);
           }
@@ -498,7 +502,17 @@ export class World {
           target = nearestWaterAnchor(fish.x, fish.y, cells, (x, y) =>
             this.canOccupy({ ...fish, x, y }, cells, blocked, occupants));
         }
-        if (target) { this.updateFishOccupants(occupants, members, groups, true); [fish.x, fish.y] = target; fish.cx = fish.cy = 0; commitUnit(unit, Math.max(now, ...members.map(member => member.posAt + 1))); for (const member of members) retargetCapture(this.data, member.id, now); this.updateFishOccupants(occupants, members, groups); moved++; this.dirty = true; }
+        if (target) {
+          this.updateFishOccupants(occupants, members, groups, true);
+          [fish.x, fish.y] = target;
+          fish.cx = fish.cy = 0;
+          // Order the repaired positions on the simulation clock so catch-up can resume from them.
+          commitUnit(unit, this.data.tick);
+          for (const member of members) retargetCapture(this.data, member.id, now);
+          this.updateFishOccupants(occupants, members, groups);
+          moved++;
+          this.dirty = true;
+        }
         else waiting++;
       }
       for (const member of members) processed.add(member.id);

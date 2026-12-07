@@ -35,7 +35,7 @@ import { WORLD_RULES, rulesCompatible } from './rules.js';
 import { assetPlatformLabel, classifyPeerCompatibility, detectUpdateSource, formatUpdateBytes, normalizeAssetSuffix, pickHigherVersionPeers } from './update.js';
 const $ = id => document.getElementById(id);
 const renderer = new Renderer($('sea'));
-const pageFrames = new SeaFrames(render, { readTick: () => world.data.tick });
+const pageFrames = new SeaFrames(render, { readTick: () => world.data.tick, step: CONFIG.step });
 const renderClient = new RenderClient(renderer, () => {
   pageFrames.setRate(renderClient.visible && !trackedFish ? null : renderer.frameRate);
   pageFrames.refresh();
@@ -43,13 +43,16 @@ const renderClient = new RenderClient(renderer, () => {
 const simulation = new SimulationClient();
 simulation.displayStep = (world, roster) => renderClient.offer(world, roster);
 let displayedWorld, displayedFish, displayedScenes;
+function presentPageCommit() {
+  if (pageFrames.committed() && !renderClient.visible) queueMicrotask(pageFrames.presentCommitted);
+}
 subscribeSimulationChanges((target, patch, origin, merge) => {
   const shownAt = performance.now();
   renderClient.changed(target, patch, origin, merge, performance.timeOrigin + shownAt);
   renderer.worldChanged(target, patch, origin, shownAt);
   if (target === world && origin !== 'archive') {
     if (!patch) queueMicrotask(syncSeaView);
-    pageFrames.committed();
+    presentPageCommit();
   }
 });
 subscribeSimulationChanges((target, patch) => {
@@ -416,6 +419,8 @@ function presentReplicaMovement(movement) {
     renderer.presentSwims(world, movement.directions, movement.startedAt);
     renderClient.merged(world, movement);
   } else renderClient.merged(world);
+  // The merge invalidation arrives before the new tick and swim paths are installed.
+  if (!renderClient.visible) presentPageCommit();
 }
 async function mergeReplica(data, peer, context = 'merge', worldMessage, joined) {
   const previousTerrain = world.data.terrain?.seed;

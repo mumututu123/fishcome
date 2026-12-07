@@ -2,7 +2,7 @@ import { components, cellPosition, hash, key } from './engine.js';
 import { wrapX, deltaX, makeTerrain } from './geography.js';
 import { modelCells, legendaryModel, atomicPhase } from './legendary-models.js';
 import { recordStory, withStoryBatch } from './life.js';
-import { cancelBreeding } from './breeding.js';
+import { cancelBreeding, nextPoseAt } from './breeding.js';
 
 export const LEGENDS = Object.freeze({ period: 600000, cooldown: 7200000, opening: 2000, warning: 20000, limit: 64 });
 const terrains = new Map();
@@ -118,7 +118,11 @@ function settleCaptures(world, now, transition, onPose) {
         world.data.legends.deaths[c.fish] ||= { seed: s.seed, slot: s.slot, at: s.ends, reason: 'cthulhu' };
         if (world.data.fishes[c.fish]) { delete world.data.fishes[c.fish]; onPose?.(c.fish); story(world, 'cthulhuDepart', c.fish, s.ends, s); recordStory(world, 'depart', c.fish, s.ends); world.dirty = true; }
       } else if (world.data.fishes[c.fish]) {
-        cancelPair(world, c.fish, now); const f = world.data.fishes[c.fish]; Object.assign(f, c.pose, { cx: 0, cy: 0, posAt: now });
+        const fish = world.data.fishes[c.fish], pose = { ...c.pose, cx: 0, cy: 0 };
+        const moved = Object.entries(pose).some(([field, value]) => fish[field] !== value);
+        const posAt = moved ? nextPoseAt(fish, now) : Math.max(now, fish.posAt || 0);
+        cancelPair(world, c.fish, now);
+        Object.assign(fish, pose, { posAt });
         onPose?.(c.fish);
       }
     }

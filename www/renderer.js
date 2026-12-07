@@ -99,6 +99,12 @@ export class Renderer {
     }
     if (!patch.workerChanges && patch.tables?.chars) this.fishRuns = this.characters = undefined;
     if (Object.hasOwn(patch.values || {}, 'tick')) this.presentSwims(world, patch.swims, startedAt);
+    else if (this.swims && patch.tables?.fishes) {
+      const { frame, remove } = patch.tables.fishes;
+      if (frame) for (const id of frame.ids) this.swims.delete(id);
+      else for (const [id] of patch.tables.fishes.set) this.swims.delete(id);
+      for (const id of remove) this.swims.delete(id);
+    }
     if (this.viewport?.data === world.data && !this.indexInvalid) {
       this.viewport.update(patch.tables || {});
       this.indexedTick = world.data.tick;
@@ -323,22 +329,23 @@ export class Renderer {
     ctx.restore();
   }
   hit(x, y, paintedFrame = this) {
-    if (!this.world) return null;
+    const world = paintedFrame.world ?? this.world;
+    if (!world) return null;
     const { paintedLeft, paintedTop, paintedSize, paintedFish, paintedCoordinates, paintedFishOwners, paintedCells } = paintedFrame;
     const p = { x: wrapX(Math.floor(paintedLeft + x / paintedSize)), y: Math.floor(paintedTop + y / paintedSize) };
-    const monument = this.world.monument;
+    const monument = world.monument;
     if (p.x >= monument.x && p.x < monument.x + 8 && p.y >= monument.y && p.y < monument.y + 5) return { kind: 'monument' };
     // Select the last painted frame, including while the next index is building.
     for (let i = (paintedFish?.length || 0) - 1; i >= 0; i--) {
       const left = paintedCoordinates[i * 2], top = paintedCoordinates[i * 2 + 1];
       if (x < left || y < top || x >= left + paintedSize || y >= top + paintedSize) continue;
-      const drawn = paintedFish[i], live = this.world.data.chars[drawn.id];
-      if (live?.kind === 'fish' && live.entity === paintedFishOwners[i] && this.world.data.fishes[live.entity]) return { kind: 'fish', id: live.entity };
+      const drawn = paintedFish[i], live = world.data.chars[drawn.id];
+      if (live?.kind === 'fish' && live.entity === paintedFishOwners[i] && world.data.fishes[live.entity]) return { kind: 'fish', id: live.entity };
     }
     const painted = paintedCells?.get(worldKey(p.x, p.y));
-    const live = painted && this.world.data.chars[painted.id];
-    if (live?.kind === 'scene' && live.entity === painted.entity && this.world.data.scenes[live.entity]) return { kind: 'scene', id: live.entity, cell: live.id };
-    return this.eventHit(x, y);
+    const live = painted && world.data.chars[painted.id];
+    if (live?.kind === 'scene' && live.entity === painted.entity && world.data.scenes[live.entity]) return { kind: 'scene', id: live.entity, cell: live.id };
+    return world === this.world ? this.eventHit(x, y) : null;
   }
   *paintSnapshot(world, canvas) {
     const size = Math.min(6, 6000 / CONFIG.width);
