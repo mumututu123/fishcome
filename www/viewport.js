@@ -48,10 +48,10 @@ const outside = 0, partial = 1, inside = 2;
 // test. A body straddling the window can have empty cells inside its bounds.
 function fishSectorCoverage(bounds, x, y, facing, x1, x2, y1, y2, wraps, all) {
   if (!bounds || !Number.isInteger(x) || x < 0 || x >= WORLD_WIDTH ||
-      !Number.isInteger(y) || Math.abs(y) > WORLD_WIDTH || Math.abs(facing) !== 1) return partial;
+      !Number.isInteger(y) || Math.abs(y) > WORLD_WIDTH || (facing !== 1 && facing !== -1)) return partial;
   const top = y + bounds.top, bottom = y + bounds.bottom;
   if (top >= y2 || bottom < y1) return outside;
-  const containedRows = typeof facing === 'number' && top >= y1 && bottom < y2;
+  const containedRows = top >= y1 && bottom < y2;
   if (all) return containedRows ? inside : partial;
   const left = x + (facing === 1 ? bounds.left : -bounds.right);
   const right = x + (facing === 1 ? bounds.right : -bounds.left);
@@ -232,12 +232,14 @@ export class ViewportCells {
   update(tables) {
     const { chars, fishes, scenes } = tables;
     if (!chars && !fishes && !scenes) return;
-    if (chars) this.queryKey = undefined;
     if (fishes) this.fishQueryDirty = true;
     for (const id of chars?.remove || []) this.remove(id);
     for (const [id, cell] of chars?.set || []) {
       if (this.remaining && !this.cells.has(id)) this.appended.add(id);
-      else this.refresh(id, cell);
+      else {
+        const entry = this.refresh(id, cell);
+        if (entry?.kind === 'fish' || entry && this.queriedSectors?.has(entry.sector)) this.queryKey = undefined;
+      }
     }
     if (scenes) {
       for (const id of scenes.remove || []) this.moveOwner(this.owners.scene.get(id));

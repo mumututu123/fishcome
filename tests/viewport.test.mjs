@@ -24,6 +24,42 @@ test('相同鱼形可共用图像，穿插在其他鱼之后的字符保留叠�
   assert.deepEqual(paints, [['鱼', 6, 6], ['口', 24, 6], ['鱼', 24, 6], ['口', 6, 6]]);
 });
 
+test('高分屏鱼眼和相邻鱼元在设备像素上合成，再按同一相位贴回画布', t => {
+  const transforms = [], paints = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    createElement() { return { getContext() { return { setTransform: (...args) => transforms.push(args) }; } }; }
+  } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
+  const renderer = { dpr: 1.5, frameTime: 1, glyph(ctx, ch, color, x, y, size, alpha, glow) { paints.push([ch, x, y, glow]); } };
+  const run = { cells: [{ x: 0, y: 0, ch: 'o' }, { x: 1, y: 0, ch: '鱼' }] };
+  const sprites = new FishSprites();
+  const stamp = sprites.get(renderer, run, 18, 1, 49, 51);
+  assert.deepEqual(transforms, [[1.5, 0, 0, 1.5, .5, .5]]);
+  assert.deepEqual(paints, [['o', 6, 6, true], ['鱼', 24, 6, false]]);
+  assert.deepEqual([stamp.image.width, stamp.image.height], [73, 46]);
+  assert.equal((49 + stamp.left) * 1.5, 64);
+  assert.equal((51 + stamp.top) * 1.5, 67);
+  assert.equal(sprites.get(renderer, run, 18, 1, 51, 53), stamp);
+  assert.equal(sprites.get(renderer, run, 18, 1, -1, -1), stamp);
+  assert.equal((-1 + stamp.left) * 1.5, -11);
+  assert.notEqual(sprites.get(renderer, run, 18, 1, 50, 52), stamp);
+  assert.equal(sprites.get(renderer, run, 18, 1, 49.2, 51), undefined);
+});
+
+test('缩放跨过整像素时，发光字使用当前尺寸的位图', async t => {
+  const { Renderer } = await import('../www/renderer.js');
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    createElement() { return { getContext() { return { fillText() {} }; } }; }
+  } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
+  const widths = [], renderer = Object.create(Renderer.prototype);
+  const ctx = { drawImage: image => widths.push(image.width) };
+  for (const size of [18.004, 18, 18.004]) renderer.glyph(ctx, 'o', '#abcdef', 0, 0, size, 1, true);
+  assert.deepEqual(widths, [31, 30, 31]);
+});
+
 test('浏览器的近似一倍像素比仍以一倍绘制，真实的非整数缩放保持原样', async () => {
   const { Renderer } = await import('../www/renderer.js');
   const transforms = [], canvas = { getContext: () => ({ setTransform: (...args) => transforms.push(args) }) };
@@ -36,6 +72,34 @@ test('浏览器的近似一倍像素比仍以一倍绘制，真实的非整数�
   assert.equal(renderer.dpr, 1.25);
   assert.deepEqual([canvas.width, canvas.height], [1600, 1000]);
   assert.deepEqual(transforms[1], [1.25, 0, 0, 1.25, 0, 0]);
+});
+
+test('高分屏上整设备像素的鱼元批量绘制，坐标和点选保持一致', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const now = Date.UTC(2026, 11, 7, 7, 17, 22);
+  const world = new World(now, 'test', { populate: false, ambient: false });
+  world.data.fishes.f = { id: 'f', x: 10, y: 10, facing: 1 };
+  world.data.chars.a = { id: 'a', kind: 'fish', entity: 'f', x: 0, y: 0, ch: 'o' };
+  world.data.chars.b = { id: 'b', kind: 'fish', entity: 'f', x: 1, y: 0, ch: '鱼' };
+  const stamps = [], glyphs = [], image = { width: 72, height: 45 };
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    width: 100, height: 100, scale: 1, cell: 18, dpr: 1.5, camera: { x: 10, y: 10 },
+    ctx: { drawImage: (...args) => stamps.push(args) },
+    fishSprites: { get: () => ({ image, left: -6, top: -6 }) },
+    glyph(_ctx, char, color, x, y) { if (char === 'o' || char === '鱼') glyphs.push([x, y]); },
+    background() {}, weather() {}, eventHit() { return null; }
+  });
+  renderer.draw(world, 100);
+  assert.deepEqual(stamps, [[image, 44, 44, 48, 30]]);
+  assert.deepEqual(glyphs, []);
+  assert.deepEqual([...renderer.paintedCoordinates], [50, 50, 68, 50]);
+  assert.deepEqual(renderer.hit(69, 51), { kind: 'fish', id: 'f' });
+
+  renderer.dpr = 1.25;
+  renderer.draw(world, 101);
+  assert.equal(stamps.length, 1);
+  assert.deepEqual(glyphs, [[50, 50], [68, 50]]);
 });
 
 test('鱼身保持原叠放顺序，只有改变的连续鱼元需要重组', () => {
@@ -84,6 +148,31 @@ test('页面写入完整运动记录，视窗只处理改变占格的鱼，旧�
   assert.deepEqual(first.set.map(([id, f]) => [id, f.x, f.posAt]), [['a', 5, 500], ['b', 33, 500]]);
   assert.deepEqual(viewport.query(64, 66, 4, 6).map(cell => cell.id), ['b']);
   assert.equal(fishes.a.posAt, 1000);
+});
+
+test('连续完整鱼位共用未变的字段，已读旧帧的编辑留在对应的记录里', () => {
+  const fishes = { a: { id: 'a', x: 5, nick: '甲' }, b: { id: 'b', x: 10, nick: '乙' } };
+  const data = { fishes }, known = ['a', 'b'];
+  function commit(tick, x) {
+    const { tables } = expandSimulationPatch(data, { values: { tick }, tables: { fishes: {
+      set: [0, 1], remove: [], motion: Float64Array.of(x, 5, 1, 0, 0, 10, 5, -1, 0, 0)
+    } } }, known, true);
+    const { frame } = tables.fishes;
+    frame.commit(fishes);
+    return frame;
+  }
+  const first = commit(500, 6), second = commit(1000, 7);
+  assert.equal(second.bases, first.bases);
+  const edited = fishes.a;
+  edited.nick = '新名字';
+  const third = commit(1500, 8);
+  assert.notEqual(third.bases, second.bases);
+  assert.deepEqual([fishes.a.x, fishes.a.nick, edited.x, first.recordAt(0).nick], [8, '新名字', 7, '甲']);
+
+  fishes.b = { id: 'b', x: 10, nick: '另一条鱼' };
+  const fourth = commit(2000, 9);
+  assert.notEqual(fourth.bases, third.bases);
+  assert.equal(fishes.b.nick, '另一条鱼');
 });
 
 test('归档或合流移除再写入同编号时，下一步沿用新鱼和新行程', () => {
@@ -179,6 +268,36 @@ test('游动后仍按原顺序选到同一批鱼元时，视窗直接沿用上�
   assert.deepEqual(visible, [first, next], '刷新视窗须保留旧帧已经取到的列表');
 });
 
+test('鱼在同一视野内游近或游远时，远方新增食物的这一步仍刷新聊天回声', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const { CHAT_FLOOR } = await import('../www/chat.js');
+  const world = new World(Date.now(), 'test', { populate: false, ambient: false });
+  const fish = world.data.fishes.f = { id: 'f', x: 23, y: 10, facing: 1 };
+  world.data.chars.g = { id: 'g', kind: 'fish', entity: 'f', x: 0, y: 0, ch: '鱼' };
+  world.data.scenes[CHAT_FLOOR] = { x: 20, y: 10 };
+  world.data.chars.memory = { id: 'memory', kind: 'scene', entity: CHAT_FLOOR, x: 0, y: 0, ch: '鱼', chat: 'm' };
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    width: 100, height: 100, scale: 1, cell: 18, camera: { x: 20, y: 10 }, ctx: {},
+    glyph() {}, background() {}, weather() {}
+  });
+  renderer.draw(world, 100);
+  const visible = renderer.characters;
+  assert.equal(renderer.echoes.has('memory'), false);
+
+  for (const [x, at] of [[22, 101], [23, 102]]) {
+    fish.x = x;
+    const food = { id: `f${at}`, kind: 'food', x: 150, y: 3 };
+    world.data.chars[food.id] = food;
+    renderer.worldChanged(world, { values: {}, workerChanges: true, tables: {
+      chars: { set: [[food.id, food]] }, fishes: { set: [['f', fish]] }
+    } });
+    renderer.draw(world, at);
+    assert.equal(renderer.echoes.has('memory'), x === 22);
+    assert.equal(renderer.characters, visible);
+  }
+});
+
 test('仅完全落在查询分区内的鱼体可以省去逐格查找', t => {
   const inside = { id: 'inside', x: 12, y: 10, facing: 1 };
   const outside = { id: 'outside', x: 31, y: 31, facing: 1 };
@@ -201,6 +320,7 @@ test('旧档的文本朝向仍按实际鱼元判断是否进入视窗', () => {
   const next = { ...first, id: 'b', x: 6 };
   const index = new ViewportCells({ fishes, chars: { a: first, b: next }, scenes: {} });
   assert.equal(index.query(4, 30, 3, 3).length, 0);
+  assert.deepEqual(index.query(32, 63, 3, 3), [first, next]);
   assert.deepEqual(index.query(4, 65, 3, 3), [first, next]);
 });
 

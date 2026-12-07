@@ -69,11 +69,12 @@ export class Renderer {
   zoom(value) { this.scale = Math.min(2, Math.max(.4, value)); }
   glyph(ctx, ch, color, x, y, size, alpha = 1, glow = false) {
     this.glyphs ||= new Map();
-    const id = `${ch}:${color}:${size.toFixed(2)}:${glow}`, pad = glow ? 6 : 1;
+    const pad = glow ? 6 : 1, pixels = Math.ceil(size + pad * 2);
+    const id = `${ch}:${color}:${size.toFixed(2)}:${pixels}:${glow}`;
     let sprite = this.glyphs.get(id);
     if (!sprite) {
       const canvas = spriteCanvas();
-      canvas.width = canvas.height = Math.ceil(size + pad * 2);
+      canvas.width = canvas.height = pixels;
       const g = canvas.getContext('2d', this.glyphContextOptions);
       g.fillStyle = color;
       g.font = `${Math.max(3, size * .85)}px ${FONT}`;
@@ -125,7 +126,10 @@ export class Renderer {
       this.swims = null;
       return;
     }
-    if (!patch.workerChanges && patch.tables?.chars) this.fishRuns = this.characters = undefined;
+    if (patch.tables?.chars) {
+      this.echoes = undefined;
+      if (!patch.workerChanges) this.fishRuns = this.characters = undefined;
+    }
     if (patch.tables?.chars || patch.tables?.scenes || patch.tables?.rocks || patch.values?.population) this.legendSceneryTick = undefined;
     if (Object.hasOwn(patch.values || {}, 'tick')) this.presentSwims(world, patch.swims, startedAt);
     else if (this.swims && patch.tables?.fishes) {
@@ -228,9 +232,10 @@ export class Renderer {
     const characters = index.query(left - 2, right + 2, top - 2, bottom + 2);
     if (this.characters !== characters) {
       this.characters = characters;
-      this.echoes = echoCells(world.data, characters);
+      this.echoes = undefined;
       this.fishRuns = fishRuns(characters, this.fishRuns);
     }
+    this.echoes ??= echoCells(world.data, characters);
     if (!this.paintedCoordinates || this.paintedCoordinates.length < characters.length * 2) {
       this.paintedCoordinates = new Float64Array(Math.max(characters.length * 2, (this.paintedCoordinates?.length || 0) * 2));
     }
@@ -241,7 +246,7 @@ export class Renderer {
     if (occasion?.kind === 'whale') this.drawEvent(world, occasion, Date.now(), size, visible);
     for (const c of characters) if (c.kind === 'scene') { const s = world.data.scenes[c.entity]; if (!s) continue; const p = { x: s.x + c.x, y: s.y + c.y }; if (!visible(p)) continue; this.paintedCells.set(worldKey(p.x, p.y), { id: c.id, entity: c.entity }); const pixel = this.screen(p.x, p.y), selected = this.selected === c.entity && (!c.chat || this.selectedCell === c.id), echo = this.echoes.has(c.id); paint.glyph(ctx, c.ch, echo ? '#d7efe1' : c.color, pixel.x, pixel.y, size, selected ? 1 : echo ? .8 + .2 * Math.sin(Date.now() / 450) : .85, echo, c.kind); if (selected) { ctx.strokeStyle = '#b7f7de55'; ctx.strokeRect(pixel.x, pixel.y, size, size); } }
     this.scene3d?.drawFishLinks?.(this, world, characters, size, visible);
-    const batchFish = !this.scene3d && this.dpr === 1 && Number.isInteger(size) && right - left < CONFIG.width / 2;
+    const batchFish = !this.scene3d && Number.isInteger(size) && Number.isInteger(size * this.dpr) && right - left < CONFIG.width / 2;
     const camera = this.camera, horizontalRange = (right - left) / 2;
     const fishes = world.data.fishes, rows = SimulationRows.current(fishes);
     const coordinatesOnly = { x: 0, y: 0, facing: 1 }, progress = this.swimProgress(now);
@@ -266,11 +271,11 @@ export class Renderer {
         owners[painted++] = run.id;
         if (canBatch) {
           canBatch = false;
-          stamp = (this.fishSprites ??= new FishSprites()).get(this, run, size, pose.facing);
+          const first = run.cells[0];
+          const x = pixelX + (first.x - cell.x) * pose.facing * size, y = pixelY + (first.y - cell.y) * size;
+          stamp = (this.fishSprites ??= new FishSprites()).get(this, run, size, pose.facing, x, y);
           if (stamp) {
-            const first = run.cells[0];
-            ctx.drawImage(stamp.image, pixelX + (first.x - cell.x) * pose.facing * size + stamp.left,
-              pixelY + (first.y - cell.y) * size + stamp.top);
+            ctx.drawImage(stamp.image, x + stamp.left, y + stamp.top, stamp.image.width / this.dpr, stamp.image.height / this.dpr);
           }
         }
         if (stamp) continue;

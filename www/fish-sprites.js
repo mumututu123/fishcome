@@ -47,12 +47,24 @@ export class FishSprites {
   images = new Map();
   pixels = 0;
 
-  get(renderer, run, size, facing) {
+  get(renderer, run, size, facing, x = 0, y = 0) {
+    const dpr = renderer.dpr ?? 1, pad = 6;
+    let phaseX = 0, phaseY = 0;
+    if (dpr !== 1) {
+      const px = x * dpr, py = y * dpr;
+      // Match the glyphs' sampling on the destination before blending them.
+      // Only whole and half device pixels can share a stamp across frames.
+      if (!Number.isInteger(px * 2) || !Number.isInteger(py * 2) || !Number.isInteger(pad * dpr)) return;
+      phaseX = px - Math.floor(px);
+      phaseY = py - Math.floor(py);
+    }
+    const phase = phaseX + 2 * phaseY;
     const cached = run.sprite;
-    if (cached?.image && cached.size === size && cached.facing === facing && cached.usedAt === renderer.frameTime) return cached;
+    const sameLocation = cached?.size === size && cached.facing === facing && cached.dpr === dpr && cached.phase === phase;
+    if (sameLocation && cached.image && cached.usedAt === renderer.frameTime) return cached;
     const parts = run.cells, first = parts[0];
     const shape = run.shape ??= JSON.stringify(parts.map(c => [c.x - first.x, c.y - first.y, c.ch, c.color]));
-    const key = cached?.size === size && cached.facing === facing ? cached.key : size + '/' + facing + '/' + shape;
+    const key = sameLocation ? cached.key : `${size}/${facing}/${dpr}/${phase}/${shape}`;
     let stamp = this.images.get(key);
     if (stamp) {
       if (stamp.usedAt !== renderer.frameTime) {
@@ -69,7 +81,8 @@ export class FishSprites {
       left = Math.min(left, dx); right = Math.max(right, dx);
       top = Math.min(top, dy); bottom = Math.max(bottom, dy);
     }
-    const pad = 6, width = right - left + size + 2 * pad, height = bottom - top + size + 2 * pad;
+    const width = Math.ceil((right - left + size + 2 * pad) * dpr + phaseX);
+    const height = Math.ceil((bottom - top + size + 2 * pad) * dpr + phaseY);
     if (width > 512 || height > 512) return;
     // Keep up to eight MiB of RGBA pixels. If this view is already full,
     // draw the other fish directly rather than rebuilding them every frame.
@@ -84,10 +97,12 @@ export class FishSprites {
     const image = spriteCanvas();
     image.width = width; image.height = height;
     const ctx = image.getContext('2d');
+    if (dpr !== 1) ctx.setTransform(dpr, 0, 0, dpr, phaseX, phaseY);
     for (const cell of parts) renderer.glyph(ctx, cell.ch, cell.color,
       (cell.x - first.x) * facing * size - left + pad, (cell.y - first.y) * size - top + pad,
       size, 1, EYES.has(cell.ch));
-    stamp = { key, size, facing, image: finishSprite(image), left: left - pad, top: top - pad, usedAt: renderer.frameTime };
+    stamp = { key, size, facing, dpr, phase, image: finishSprite(image), left: left - pad - phaseX / dpr,
+      top: top - pad - phaseY / dpr, usedAt: renderer.frameTime };
     this.images.set(key, stamp);
     this.pixels += width * height;
     return run.sprite = stamp;
