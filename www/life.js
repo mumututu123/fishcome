@@ -205,6 +205,14 @@ function readSchoolCenters(geometry, poses) {
   return halfGrid;
 }
 
+function visitClosePairs(ordered, neighbors, obstacles, visit) {
+  let remaining = LIFE.bondLimit;
+  for (const point of ordered) {
+    remaining -= neighbors.visitPairPartners(point, remaining, obstacles, visit);
+    if (!remaining) break;
+  }
+}
+
 export function prepareDenseNeighbors(world, tick) {
   const previous = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
   const geometry = previous?.school;
@@ -224,14 +232,23 @@ export function prepareDenseNeighbors(world, tick) {
   const halfGrid = readSchoolCenters(geometry, poses);
   const neighbors = fishNeighbors(geometry, undefined, halfGrid), packed = neighbors.packedCrowd();
   if (!packed) return;
-  let schools;
+  let schools, pairs;
   const settled = world.data.tick;
   const opening = Math.floor(tick / 60000) > Math.floor(settled / 60000);
   if (tick % 60000 < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data)) {
     neighbors.schoolAvailability().fill(1);
     schools = neighbors.packedSchools();
   }
-  geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools };
+  if (geometry.orderedPairs && geometry.ordinalIds && tick - world.data.life?.at >= 1000) {
+    const slots = new Uint32Array(2 * LIFE.bondLimit);
+    let length = 0;
+    visitClosePairs(geometry.ordered, neighbors, [], (a, b) => {
+      slots[length++] = a.slot;
+      slots[length++] = b.slot;
+    });
+    pairs = slots.subarray(0, length);
+  }
+  geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools, pairs };
 }
 
 export function lifeContext(world, now, scenery, groups, sharedLayout) {
@@ -394,13 +411,19 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     return ordered.sort((a, b) => a.first - b.first || a.distance - b.distance || a.partner - b.partner);
   }
   function visitBonds(visit) {
-    let remaining = LIFE.bondLimit;
     const accept = (p, q) => visit(p.id, q.id, bondKey(p, q));
-    const { visitPairPartners } = neighborhood();
-    for (const p of ordered) {
-      remaining -= visitPairPartners(p, remaining, nearObstacle, accept);
-      if (!remaining) break;
+    const pairs = prepared?.tick === now && prepared.pairs;
+    if (pairs && pairsStillVisible(pairs)) {
+      for (let i = 0; i < pairs.length; i += 2) accept(ordered[pairs[i]], ordered[pairs[i + 1]]);
+    } else visitClosePairs(ordered, neighborhood(), nearObstacle, accept);
+  }
+  function pairsStillVisible(pairs) {
+    // Blocking lines can remove but cannot introduce a pair from the open water.
+    for (let i = 0; i < pairs.length; i += 2) {
+      const a = pairs[i], b = pairs[i + 1];
+      if (nearObstacle[a] && nearObstacle[b] && !visibleFrom(ordered[a], ordered[b]) && !visibleFrom(ordered[b], ordered[a])) return false;
     }
+    return true;
   }
   // The roster fixes both slot numbers. Reusing pair names avoids flattening
   // and hashing two long IDs for every familiar encounter on every update.
