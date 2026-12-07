@@ -559,6 +559,54 @@ test('连续两次已核合流只更新热线程里变过的鱼元，保留旧�
   } finally { client.close(); cold.close(); }
 });
 
+test('已装完的旧基准遇到连续副本时只补变过的鱼元，旧约定仍然失效', async () => {
+  const make = () => new World(start, root, { populate: false, ambient: false });
+  const replica = make(), authority = make();
+  for (const world of [replica, authority]) world.attachArchives(new ArchiveStore());
+  const food = { id: crypto.randomUUID(), kind: 'food', actor: 'visitor', nick: '甲', x: 5, y: 0, ch: '鱼', color: '#ace123', t: start, cost: 1 };
+  for (const world of [replica, authority]) assert.ok(world.apply(food).ok);
+  const enteredReady = Promise.withResolvers(), releaseReady = Promise.withResolvers();
+  const sent = [], worker = new WorkerSimulation();
+  const client = new SimulationClient(() => localWorker(async message => {
+    sent.push(message);
+    if (message.kind === 'ready') {
+      enteredReady.resolve();
+      await releaseReady.promise;
+    }
+  }, worker));
+  const cold = new SimulationClient(() => localWorker());
+  try {
+    const preparing = client.prepareAgreed(replica, () => true);
+    await enteredReady.promise;
+    const nextFood = { ...food, id: crypto.randomUUID(), x: food.x + 1 };
+    assert.ok(authority.apply(nextFood).ok);
+    const priorTick = replica.data.tick, priorRevision = worldRevision(replica);
+    const delta = { ...authority.serialize(), chars: { [nextFood.id]: authority.data.chars[nextFood.id] }, tick: priorTick + CONFIG.step };
+    const changes = replica.merge(delta, {}, 'replica', true);
+    sent.length = 0;
+    const localFood = { ...food, id: crypto.randomUUID(), x: food.x + 2 };
+    assert.ok(replica.apply(localFood).ok);
+    const following = client.followVerifiedReplica(replica, priorTick, priorRevision, changes, () => true);
+    const lateFood = { ...food, id: crypto.randomUUID(), x: food.x + 3 };
+    assert.ok(replica.apply(lateFood).ok);
+    releaseReady.resolve();
+    assert.equal(await preparing, null, '旧基准不能继续提交这一步');
+    await following;
+    assert.equal(sent.find(message => message.kind === 'open')?.rebase?.base, priorTick);
+    assert.deepEqual(sent.flatMap(message => message.rows || []).filter(row => row[0] === 'chars').map(row => row[1]),
+      [nextFood.id, localFood.id, lateFood.id]);
+    assert.deepEqual(Object.keys(worker.world.data.chars), Object.keys(replica.data.chars));
+
+    const fresh = make();
+    fresh.data = replica.serialize();
+    fresh.attachArchives(new ArchiveStore());
+    const results = await Promise.all([[client, replica], [cold, fresh]].map(async ([simulation, world]) =>
+      simulation.advanceAgreed(world, world.data.tick + CONFIG.step, () => true, await simulation.prepareAgreed(world, () => true))));
+    assert.equal(results[0].changesDigest, results[1].changesDigest);
+    assert.equal(JSON.stringify(replica.data), JSON.stringify(fresh.data));
+  } finally { releaseReady.resolve(); client.close(); cold.close(); }
+});
+
 test('旧伙伴线程只复用逐页一致的鱼元，补齐换序、增删和未知字段，过期检查点重装', async () => {
   const world = new World(start, root, { populate: false, ambient: false });
   const store = new ArchiveStore();
