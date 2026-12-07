@@ -116,27 +116,34 @@ test('预订显示回调的计时器晚一帧时，仍能赶上到期的显示�
   assert.deepEqual(updates, [1500]);
 });
 
-test('到期前最后一个显示回调可补订短定时器，避免长定时器迟到一帧', t => {
+test('普通计时器连一毫秒也会迟到时，前台通过任务队列按期唤醒', t => {
   let now = 1000, frame;
   const timers = [], updates = [];
   t.mock.method(Date, 'now', () => now);
   t.mock.method(globalThis, 'setTimeout', (run, delay) => {
-    timers.push({ run, at: now + delay + (delay === CONFIG.step ? 7 : 0) });
+    timers.push({ run, at: now + delay + 8 });
   });
   function advance(instant) {
-    now = instant;
-    for (const timer of timers.filter(timer => !timer.ran && timer.at <= now)) {
-      timer.ran = true;
+    timers.sort((a, b) => a.at - b.at);
+    while (timers[0]?.at <= instant) {
+      const timer = timers.shift();
+      now = timer.at;
       timer.run();
+      timers.sort((a, b) => a.at - b.at);
     }
+    now = instant;
   }
-  startSimulationClock(() => 1000, () => updates.push(now), { requestFrame: run => { frame = run; } });
-  advance(1499);
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame: run => { frame = run; },
+    postTask: run => timers.push({ run, at: now + 1 })
+  });
+  advance(1494);
   frame();
+  advance(1499);
   assert.deepEqual(updates, [], '显示在到期前经过时不能提前结算');
   advance(1500);
   assert.deepEqual(updates, [1500]);
-  advance(1507);
+  advance(1508);
   frame();
   assert.deepEqual(updates, [1500], '原定时器和下一帧晚到时不能重复结算');
 });

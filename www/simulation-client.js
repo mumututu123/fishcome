@@ -7,7 +7,9 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 
 // The stored sea supplies the phase of the simulation clock. An independent
 // half-second interval can fire just before a step is due, then skip a whole turn.
-export function startSimulationClock(readTick, update, { requestFrame } = {}) {
+export function startSimulationClock(readTick, update, { requestFrame, postTask } = {}) {
+  const displayInterval = Math.ceil(1000 / 60);
+  const nearDeadline = 8;
   let frameWake;
   function observeFrame(wake) {
     const pending = frameWake;
@@ -36,16 +38,27 @@ export function startSimulationClock(readTick, update, { requestFrame } = {}) {
     }
     setTimeout(wake, delay);
     if (requestFrame) {
-      // Arm two display intervals ahead so a timer delayed by one interval
-      // can still subscribe to the pulse at the deadline.
+      let checking = false;
+      function checkDeadline() {
+        if (triggered) return;
+        const remaining = due - Date.now();
+        if (remaining <= 0) wake();
+        else if (remaining <= nearDeadline) postTask(checkDeadline);
+      }
       function onFrame() {
         if (triggered) return;
-        // A pulse just before the deadline can arm a short timer while the
-        // original timer is still waiting for the browser to dispatch it.
-        if (due - Date.now() <= 2) wake();
+        const remaining = due - Date.now();
+        if (remaining <= 0 || !postTask && remaining <= 2) wake();
+        else if (postTask && !checking && remaining <= nearDeadline) {
+          // Chromium can delay even a short timer to the next display pulse.
+          // Yield to separate tasks until this deadline instead.
+          checking = true;
+          postTask(checkDeadline);
+        }
         if (!triggered) observeFrame(onFrame);
       }
-      setTimeout(() => { if (!triggered) observeFrame(onFrame); }, Math.max(0, delay - 2 * Math.ceil(1000 / 60)));
+      // A timer can be dispatched one interval late.
+      setTimeout(() => { if (!triggered) observeFrame(onFrame); }, Math.max(0, delay - 2 * displayInterval));
     }
   }
   schedule(Date.now());
