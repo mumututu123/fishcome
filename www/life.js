@@ -218,7 +218,9 @@ export function prepareDenseNeighbors(world, tick) {
   const neighbors = fishNeighbors(geometry, undefined, halfGrid), packed = neighbors.packedCrowd();
   if (!packed) return;
   let schools;
-  if (geometry.schoolsAt === world.data.tick && tick % 60000 < 18000 && !hasActiveBreeding(world.data)) {
+  const settled = world.data.tick;
+  const opening = Math.floor(tick / 60000) > Math.floor(settled / 60000);
+  if (tick % 60000 < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data)) {
     neighbors.schoolAvailability().fill(1);
     schools = neighbors.packedSchools();
   }

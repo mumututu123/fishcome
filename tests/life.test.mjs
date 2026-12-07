@@ -137,8 +137,12 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   const geometry = indexSchoolBodies(w, layout);
   geometry.denseCrowd = true;
   lifeContext(w, at - CONFIG.step, scenery, groups, layout).packedAvoidance();
+  w.data.tick = at + CONFIG.step;
+  prepareDenseNeighbors(w, at + 2 * CONFIG.step);
+  assert.equal(Boolean(geometry.prepared?.schools), false, '同游期间上一轮未用队形时只准备近邻');
+  w.data.tick = at - CONFIG.step;
   prepareDenseNeighbors(w, at);
-  assert.equal(Boolean(geometry.prepared?.schools), false, '上一轮未用队形时只准备近邻');
+  assert.ok(geometry.prepared?.schools, '进入新的同游时段前即准备第一轮队形');
   let reads = 0;
   const middle = geometry.points.get('middle');
   let x = middle.x;
