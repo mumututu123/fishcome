@@ -166,6 +166,17 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   assert.equal(edited.schoolFor(middle), undefined);
   assert.equal(edited.packedAvoidance()('middle', w.data.fishes.middle), undefined);
   assert(reads > 0, '权威鱼位改变后重新读取鱼体中心');
+
+  const fed = new Map(groups);
+  fed.set('middle', [cell(0, 0), cell(1, 0)]);
+  const afterMeal = layout.updated(fed, new Set(['middle']), true);
+  w.movingPopulation = { grid: { layout: afterMeal }, groups: fed };
+  w.data.tick = next;
+  const after = next + CONFIG.step;
+  prepareDenseNeighbors(w, after);
+  assert.equal(geometry.prepared?.groups, fed, '已确认的进食改变鱼身后仍可在空闲时准备近邻');
+  assert.equal(middle.halfWidth, 0.5);
+  assert.equal(lifeContext(w, after, scenery, fed, afterMeal).packedAvoidance()('middle', w.data.fishes.middle), undefined);
 });
 
 test('每条鱼的小性格稳定，创建、自然出生标识和旧鱼都有自然描述', () => {
