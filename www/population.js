@@ -94,6 +94,23 @@ function lineClear(world, a, b, scenery) {
   for (let i = 1; i <= n; i++) { const x = Math.round(a.x + dx * i / n), y = Math.round(a.y + dy * i / n); if (!world.waterAt(x, y) || scenery.has(key(x, y))) return false; }
   return true;
 }
+const maturityByRoster = new WeakMap();
+function matureFish(fishes, now) {
+  const previous = maturityByRoster.get(fishes);
+  if (previous && now >= previous.at && now < previous.next) return previous.adults;
+  const adults = [];
+  let next = Infinity;
+  for (const fish of fishes) {
+    const { created } = fish;
+    if (now - created >= POPULATION.juvenile) adults.push(fish);
+    else {
+      const due = created + POPULATION.juvenile;
+      next = Math.min(next, Number.isSafeInteger(created) && Number.isSafeInteger(due) ? due : now);
+    }
+  }
+  maturityByRoster.set(fishes, { at: now, next, adults });
+  return adults;
+}
 function updatePredators(world, now, dt, transition) {
   const state = world.data.population, fishes = world.fishValues(), count = fishes.length;
   const wanted = Math.min(POPULATION.predators, Math.max(0, Math.ceil((count - POPULATION.predatorThreshold) / 100)));
@@ -117,7 +134,14 @@ function updatePredators(world, now, dt, transition) {
     const mouth = predatorCells(p)[0], ready = now - p.lastBite >= POPULATION.biteCooldown && now - state.huntAt >= POPULATION.huntCooldown;
     const targets = [];
     if (ready) {
-      prey ??= fishes.filter(f => now - f.created >= POPULATION.juvenile && (groups.get(f.id)?.length || Infinity) <= POPULATION.preySize);
+      if (!prey) {
+        const small = f => (groups.get(f.id)?.length || Infinity) <= POPULATION.preySize;
+        // The worker replaces its roster when a creation time or its membership changes.
+        // Body size can still change between hunts, so only the ages are reused.
+        // Legacy fractional timestamps use subtraction at every step.
+        prey = world.stableFishRoster && Number.isSafeInteger(now) ? matureFish(fishes, now).filter(small) :
+          fishes.filter(f => now - f.created >= POPULATION.juvenile && small(f));
+      }
       const nearby = prey.length && !occupants.unsafeHorizontal && occupants.ownersNear([mouth], POPULATION.sight);
       for (const f of prey) {
         if ((nearby && !nearby[occupants.slots.get(f.id)]) || !world.data.fishes[f.id]) continue;
