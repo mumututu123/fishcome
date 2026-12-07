@@ -112,10 +112,11 @@ export class Renderer {
     if (!patch.workerChanges && patch.tables?.chars) this.fishRuns = this.characters = undefined;
     if (Object.hasOwn(patch.values || {}, 'tick')) this.presentSwims(world, patch.swims, startedAt);
     else if (this.swims && patch.tables?.fishes) {
+      const paths = this.swimIndex();
       const { frame, remove } = patch.tables.fishes;
-      if (frame) for (const id of frame.ids) this.swims.delete(id);
-      else for (const [id] of patch.tables.fishes.set) this.swims.delete(id);
-      for (const id of remove) this.swims.delete(id);
+      if (frame) for (const id of frame.ids) paths.delete(id);
+      else for (const [id] of patch.tables.fishes.set) paths.delete(id);
+      for (const id of remove) paths.delete(id);
     }
     if (this.viewport?.data === world.data && !this.indexInvalid) {
       this.viewport.update(patch.tables || {});
@@ -137,21 +138,24 @@ export class Renderer {
   }
   presentSwims(world, directions, startedAt = performance.now()) {
     if (world !== this.cachedWorld) return;
-    this.swims = null;
-    if (directions?.length) {
-      this.swims = new Map();
-      directions.forEach((ids, direction) => { if (ids) for (const id of ids) this.swims.set(id, direction); });
-      this.swimStart = startedAt;
-    }
+    this.swims = directions?.length ? directions : null;
+    this.swimStart = startedAt;
     this.frameFish?.clear();
+  }
+  swimIndex() {
+    const directions = this.swims;
+    if (!Array.isArray(directions)) return directions;
+    const paths = new Map();
+    directions.forEach((ids, direction) => { if (ids) for (const id of ids) paths.set(id, direction); });
+    return this.swims = paths;
   }
   fishPose(world, id, now = this.frameTime) {
     const fish = world.data.fishes[id];
     if (!fish || world !== this.cachedWorld) return fish;
-    const direction = this.swims?.get(id);
-    if (direction === undefined) return fish;
     const progress = this.swimProgress(now);
     if (progress >= 1) return fish;
+    const direction = this.swimIndex()?.get(id);
+    if (direction === undefined) return fish;
     const poses = this.frameFish ||= new Map();
     let pose = poses.get(id);
     if (pose?.time === now) return pose;
@@ -223,12 +227,13 @@ export class Renderer {
     const camera = this.camera, horizontalRange = (right - left) / 2;
     const fishes = world.data.fishes, rows = SimulationRows.current(fishes);
     const coordinatesOnly = { x: 0, y: 0, facing: 1 }, progress = this.swimProgress(now);
+    const paths = progress >= 1 ? null : this.swimIndex();
     const drawFish = (run, observed) => {
       const slot = rows?.at(run.id), frame = slot?.frame;
       const fish = frame ? frame.readPose(slot.index, coordinatesOnly) : slot ? slot.value : fishes[run.id];
       if (!fish) return;
-      const direction = this.swims?.get(run.id);
-      const pose = direction === undefined || progress >= 1 ? fish : swimPose(coordinatesOnly, fish, direction, progress);
+      const direction = paths?.get(run.id);
+      const pose = direction === undefined ? fish : swimPose(coordinatesOnly, fish, direction, progress);
       let canBatch = batchFish && !observed && run.cells.length > 1, stamp;
       for (let index = 0; index < run.cells.length; index++) {
         const cell = run.cells[index], y = pose.y + cell.y;

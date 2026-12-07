@@ -8,11 +8,14 @@ test('默认海景和跟随镜头显示刚结算的鱼位，指定帧率能看�
   const world = { data: { fishes: { a: fish } } };
   const painter = Object.assign(Object.create(Renderer.prototype), { cachedWorld: world, frameRate: null });
   const directions = [];
-  directions[5] = ['a'];
+  let pathReads = 0;
+  Object.defineProperty(directions, 5, { get: () => { pathReads++; return ['a']; } });
   painter.presentSwims(world, directions, 470);
   assert.deepEqual(painter.fishPose(world, 'a', 470), fish);
+  assert.equal(pathReads, 0, '默认帧率直接显示已结算鱼位');
   painter.frameRate = 30;
   assert.equal(painter.fishPose(world, 'a', 720).x, 10.5);
+  assert.equal(pathReads, 1);
 });
 
 test('补发同一步的重叠鱼修复后立即显示修正坐标，其余鱼继续原来的游动', () => {
@@ -20,13 +23,14 @@ test('补发同一步的重叠鱼修复后立即显示修正坐标，其余鱼�
     moved: { id: 'moved', x: 11, y: 12, facing: 1 },
     swimming: { id: 'swimming', x: 21, y: 12, facing: 1 }
   } } };
-  const painter = Object.assign(Object.create(Renderer.prototype), { cachedWorld: world, frameRate: 30 });
+  const painter = Object.assign(Object.create(Renderer.prototype), { cachedWorld: world, frameRate: null });
   const directions = [];
   directions[5] = ['moved', 'swimming'];
   painter.presentSwims(world, directions, 470);
-  assert.equal(painter.fishPose(world, 'moved', 720).x, 10.5);
+  assert.equal(painter.fishPose(world, 'moved', 720).x, 11);
   const repaired = world.data.fishes.moved = { ...world.data.fishes.moved, x: 8, y: 10 };
   painter.worldChanged(world, { values: {}, tables: { fishes: { set: [['moved', repaired]], remove: [] } } });
+  painter.frameRate = 30;
   assert.deepEqual(painter.fishPose(world, 'moved', 720), repaired);
   assert.equal(painter.fishPose(world, 'swimming', 720).x, 20.5);
 });
@@ -94,6 +98,29 @@ test('新结算刚错过30帧档的一次绘制时，可以提前使用下一帧
   assert.equal(drawn.length, 300, '提前绘制应使用同一个个人帧率时点');
   const longestGap = Math.max(...drawn.slice(1).map((frame, i) => frame.now - drawn[i].now));
   assert(longestGap <= 1000 / 30 + 20, '提前的新鱼位不能让后续画面明显停住');
+});
+
+test('提前呈现鱼位后即使错过一次屏幕刷新，仍保持30帧档的间隔', () => {
+  let next, tick = 0;
+  const draws = [];
+  const frames = new SeaFrames(now => draws.push(now), {
+    step: 500,
+    readTick: () => tick,
+    request: callback => { next = callback; return 1; }
+  });
+  frames.setRate(30);
+  for (let now = 0; now < 800; now += 8) {
+    if (now !== 552) next(now);
+    if (now === 504) {
+      tick = 500;
+      frames.committed();
+      frames.presentCommitted(now);
+      assert.equal(draws.at(-1), now);
+    }
+  }
+  const gaps = draws.slice(1).map((now, index) => now - draws[index]);
+  assert.equal(draws.length, 24);
+  assert(Math.max(...gaps) <= 1000 / 30 + 20);
 });
 
 test('连续快到的多个结算步不会透支之后的个人帧率时点', () => {

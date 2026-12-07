@@ -117,8 +117,9 @@ export class SeaFrames {
     if (this.dirty || due || early) {
       this.dirty = false;
       if (due || early) {
-        // Use the scheduled frame once and return to its phase over the next few draws.
-        this.lead = Math.max(0, this.deadline - now - interval / 4);
+        // Ease back to the scheduled phase. Leave room for a missed display
+        // pulse so returning from an early frame does not leave a visible gap.
+        this.lead = Math.max(0, this.deadline - now - interval / 8);
         const missed = Math.max(0, Math.floor((now + 0.1 - this.deadline) / interval));
         this.deadline = this.deadline ? this.deadline + (missed + 1) * interval : now + interval;
       }
