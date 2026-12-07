@@ -307,7 +307,7 @@ export class ViewportCells {
       let slot = group.slot;
       if (rows && (!slot || slot.removed)) slot = group.slot = rows.at(group.id);
       const frame = slot?.frame;
-      const pose = frame ? frame.readPose(slot.index, coordinates) : slot ? slot.value : fishes[group.id];
+      const pose = frame ? frame.readPose(slot.index, coordinates) : slot ? slot.value : SimulationRows.readPose(fishes, group.id, coordinates);
       if (pose?.x === undefined) continue;
       const { x, y, facing } = pose;
       const bounds = group.bounds ??= bodyBounds(group);

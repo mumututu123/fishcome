@@ -329,7 +329,7 @@ export class Renderer {
       for (const run of this.fishRuns) {
         if ((run.id === this.observedFish) !== observed) continue;
         const slot = rows?.at(run.id), frame = slot?.frame;
-        const fish = frame ? frame.readPose(slot.index, coordinatesOnly) : slot ? slot.value : fishes[run.id];
+        const fish = frame ? frame.readPose(slot.index, coordinatesOnly) : slot ? slot.value : SimulationRows.readPose(fishes, run.id, coordinatesOnly);
         if (!fish) continue;
         const direction = paths?.get(run.id, slot);
         const pose = direction === undefined ? fish : swimPose(coordinatesOnly, fish, direction, progress);

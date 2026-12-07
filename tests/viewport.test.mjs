@@ -216,6 +216,39 @@ test('页面写入完整运动记录，视窗只处理改变占格的鱼，旧�
   assert.equal(fishes.a.posAt, 1000);
 });
 
+test('合流换名册时的首帧继续直接筛选和绘制有效鱼位列', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const world = new World(0, 'test', { populate: false, ambient: false });
+  world.data.fishes.f = { id: 'f', x: 40, y: 10, facing: 1 };
+  const glyph = { id: 'a', kind: 'fish', entity: 'f', x: 1, y: 0, ch: '鱼' };
+  world.data.chars.a = glyph;
+  const patch = applyResult(world, { foodRevision: 0, patch: { values: { tick: 500 }, tables: {
+    fishes: { set: [0], remove: [], motion: Float64Array.of(0, 10, -1, 0, 0) }
+  } } }, ['f']);
+  const { frame } = patch.tables.fishes;
+  worldEdited(world, 'replica');
+
+  const marks = [], renderer = Object.assign(Object.create(Renderer.prototype), {
+    width: 180, height: 100, scale: 1, cell: 18, dpr: 1, camera: { x: 0, y: 10 }, frameRate: null,
+    ctx: { fillRect() {}, strokeRect() {} }, background() {}, weather() {},
+    glyph(_ctx, ch, _color, x, y, _size, _alpha, _glow, kind) { if (kind === 'fish') marks.push([ch, x, y]); }
+  });
+  const index = renderer.cellIndex(world);
+  index.advance(Infinity);
+  assert.deepEqual(index.query(995, 1002, 8, 12, true), [glyph]);
+  assert.equal(frame.records, undefined, '换名册期间的视窗筛选只读有效的鱼位列');
+  renderer.draw(world, 500);
+  assert.deepEqual(marks, [['鱼', 72, 50]]);
+  assert.equal(frame.records, undefined, '首帧绘制未展开与像素无关的字段');
+
+  Object.defineProperty(world.data.fishes, 'f', { value: { id: 'f', x: 1, y: 10, facing: 1 } });
+  renderer.viewport.update({ fishes: { set: [['f', world.data.fishes.f]] } });
+  marks.length = 0;
+  renderer.draw(world, 501);
+  assert.deepEqual(marks, [['鱼', 126, 50]], '同编号改位后只使用当前记录');
+});
+
 test('连续完整鱼位共用未变的字段，已读旧帧的编辑留在对应的记录里', () => {
   const fishes = { a: { id: 'a', x: 5, nick: '甲' }, b: { id: 'b', x: 10, nick: '乙' } };
   const data = { fishes }, known = ['a', 'b'];
