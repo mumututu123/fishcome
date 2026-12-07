@@ -27,6 +27,11 @@ export function swimOne(fish, pivot, dt, speedX, speedY, direction, offset, avoi
 }
 export const singlePose = scalarPose;
 
+// The native input stores each axis as a signed two-bit value.
+export function swimHeading({ dx, dy }) {
+  return (dx & 3) | ((dy & 3) << 2);
+}
+
 export function packedGrid(grid, count) {
   let packed = grids.get(grid);
   if (!packed) {
@@ -95,7 +100,7 @@ class PackedGrid {
     this.shapes.set(hull, ptr);
     return ptr;
   }
-  put(index, swimmer, intent, avoidanceSeed, previous) {
+  put(index, swimmer, heading, avoidanceSeed, previous) {
     const fish = swimmer.fish, pose = this.poseOffset / 8 + index * 5;
     const input = (this.inputOffset + index * inputBytes) / 8, word = input * 2;
     if (!previous || this.swimmers[index] !== swimmer || this.hulls[index] !== swimmer.hull) {
@@ -116,11 +121,11 @@ class PackedGrid {
     }
     doubles[pose + 3] = fish.cx || 0;
     doubles[pose + 4] = fish.cy || 0;
-    this.aim(index, intent);
+    this.aim(index, heading);
   }
-  aim(index, intent) {
+  aim(index, heading) {
     const word = (this.inputOffset + index * inputBytes) / 4;
-    this.words[word + 6] = (intent.dx & 3) | ((intent.dy & 3) << 2);
+    this.words[word + 6] = heading;
   }
   advance(count, dt, start, avoidanceOrder) {
     this.program.swim(count, this.ownersOffset, this.maskOffset, WORLD_WIDTH, MAX_FLOOR,

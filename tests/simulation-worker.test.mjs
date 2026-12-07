@@ -1191,6 +1191,16 @@ test('眼睛没看见食物时可批量避让，看见时仍优先游向食物',
       created: start, lastFed: start, hungerAt: start + CONFIG.hunger };
     world.data.chars[id] = { id, kind: 'fish', entity: id, x: 0, y: 0, ch: 'o', path: [] };
   }
+  // The ring and its neighbor share a center without occupying any common cell.
+  for (const id of ['ring', 'still']) {
+    world.data.fishes[id] = { ...world.data.fishes.far, id, x: 80 };
+  }
+  world.data.chars.still = { ...world.data.chars.far, id: 'still', entity: 'still' };
+  for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) {
+    if (!x && !y) continue;
+    const id = `ring:${x},${y}`;
+    world.data.chars[id] = { ...world.data.chars.far, id, entity: 'ring', x, y };
+  }
   for (const [id, x, y] of [['visible-food', 15, 35], ['out-of-sight-food', 40, 51]]) {
     world.data.chars[id] = { id, kind: 'food', entity: '', x, y, born: start, fall: 0, ch: '*', path: [] };
   }
@@ -1208,6 +1218,8 @@ test('眼睛没看见食物时可批量避让，看见时仍优先游向食物',
   assert.equal(sea.data.fishes.far.x, 41, '邻鱼应按原方向避让');
   assert.deepEqual(sea.data.fishes, world.data.fishes);
   assert(!searched.includes('far'), '只落入食物粗筛范围的鱼应继续用已计算的避让方向');
+  assert.equal(sea.data.fishes.still.x, 80);
+  assert(!searched.includes('still'), '预先算出的静止方向也应跳过逐鱼计算');
 });
 
 test('同一性别的鱼群进食后，按已确认鱼身提前建立下一轮近邻', () => {

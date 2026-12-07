@@ -5,6 +5,7 @@ import { World, CONFIG, clone, hash } from '../www/engine.js';
 import { restoreCheckpoint } from '../www/lifecycle.js';
 import { LIFE, personality, personalityText, weatherAt, indexSchoolBodies, prepareDenseNeighbors, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
 import { fishCatalog } from '../www/fish-profile.js';
+import { swimHeading } from '../www/swim-kernel.js';
 const t = Math.floor((Date.now() - 3600000) / 180000) * 180000 + 80000;
 
 test('一批故事中再次遇到已裁掉或保留的同一条，与逐条裁剪顺序一致', () => {
@@ -154,7 +155,7 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   const current = lifeContext(w, at, scenery, groups, layout);
   assert.equal(current.schoolFor(middle).leader, 'left');
   assert.equal(schoolRuns, 1, '首步直接使用空闲时准备的队形');
-  assert.deepEqual(current.packedAvoidance()('middle', w.data.fishes.middle), { dx: 1, dy: 0 });
+  assert.equal(current.packedAvoidance()('middle', w.data.fishes.middle), swimHeading({ dx: 1, dy: 0 }));
   assert.equal(reads, 0, '相同鱼位的近邻读取直接复用空闲时的索引');
 
   w.data.tick = at;
@@ -302,7 +303,7 @@ test('游动可复用方向结果，避让和饥饿漂游仍与独立调用一�
 });
 test('成批游动直接读取已选的避让方向，饥饿和正在配对的鱼沿用原决策', () => {
   const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 80000;
-  const placements = [['right', 1], ['left', 999], ['hungry', 3], ['alone', 120]];
+  const placements = [['right', 1], ['left', 999], ['hungry', 3], ['alone', 120], ['still', 240], ['still-neighbor', 240]];
   for (const [id, x] of placements) {
     w.data.fishes[id] = { id, x, y: 20, facing: 1, lastFed: at, created: at };
     groups.set(id, [cell(0, 0)]);
@@ -317,16 +318,17 @@ test('成批游动直接读取已选的避让方向，饥饿和正在配对的�
   const working = lifeContext(w, at, scenery, groups, layout);
   const avoid = working.packedAvoidance();
   assert.equal(Boolean(geometry.buckets), false, '开阔水域只构建一份密集索引');
-  for (const fish of roster.slice(0, 2)) assert.deepEqual(avoid(fish.id, fish), idleMotion(w, fish, at, working));
+  for (const fish of roster.slice(0, 2)) assert.equal(avoid(fish.id, fish), swimHeading(idleMotion(w, fish, at, working)));
   assert.equal(avoid('hungry', w.data.fishes.hungry), undefined);
   assert.equal(avoid('alone', w.data.fishes.alone), undefined);
+  assert.equal(avoid('still', w.data.fishes.still), 0, '同一中心的鱼已有静止方向');
   const right = w.data.fishes.right, point = working.points.get(right.id), getPoint = working.points.get;
-  const rightDirection = idleMotion(w, right, at, working);
+  const rightHeading = swimHeading(idleMotion(w, right, at, working));
   let lookups = 0;
   working.points.get = function (id) { lookups++; return getPoint.call(this, id); };
-  assert.deepEqual(avoid(right.id, right, point.slot), rightDirection);
+  assert.equal(avoid(right.id, right, point.slot), rightHeading);
   assert.equal(lookups, 0, '排名仍指向这条鱼，可以直接读取位置');
-  assert.deepEqual(avoid(right.id, right, point.slot + 1), rightDirection);
+  assert.equal(avoid(right.id, right, point.slot + 1), rightHeading);
   assert.equal(lookups, 1, '缺少或错开的排名仍按鱼号找回正确位置');
   let coordinateReads = 0;
   for (const { id } of roster) {
@@ -339,7 +341,7 @@ test('成批游动直接读取已选的避让方向，饥饿和正在配对的�
       });
     }
   }
-  assert.deepEqual(avoid(right.id, right, point.slot), rightDirection);
+  assert.equal(avoid(right.id, right, point.slot), rightHeading);
   assert.equal(coordinateReads, 0, '开阔水域复用避让索引的方向，跨海缝也无需重新读取坐标');
   w.data.breeding = { pair: { id: 'pair', status: 'active', male: 'left', female: 'right' } };
   assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(), undefined);
@@ -358,7 +360,7 @@ test('同一步新开的临时会议优先于成批避让', () => {
   const warm = lifeContext(w, t, scenery, groups, layout);
   for (const point of warm.points.values()) warm.crowdedNeighbor(point);
   const current = lifeContext(w, t, scenery, groups, layout);
-  assert.deepEqual(current.packedAvoidance()('first', roster[0]), { dx: -1, dy: 0 });
+  assert.equal(current.packedAvoidance()('first', roster[0]), swimHeading({ dx: -1, dy: 0 }));
   // updateLife can open an event after this context was constructed.
   current.event = { kind: 'meeting', started: t, fishes };
   assert.deepEqual(idleMotion(w, roster[0], t, current), { dx: 0, dy: 0 });
@@ -382,7 +384,7 @@ test('成批避让只读取实际查询的鱼的觅食信息', () => {
   reads = 0;
   const avoid = current.packedAvoidance();
   assert.equal(reads, 0, '建立避让索引时无需读取所有鱼的觅食情况');
-  assert.deepEqual(avoid(roster[0].id, roster[0]), { dx: -1, dy: 0 });
+  assert.equal(avoid(roster[0].id, roster[0]), swimHeading({ dx: -1, dy: 0 }));
   assert.equal(reads, 1);
 });
 test('无熟鱼可跟随时跳过近邻排序，达到相处阈值的一步仍按距离选择', () => {

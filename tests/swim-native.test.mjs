@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { World } from '../www/engine.js';
 import { compileHull } from '../www/motion-hull.js';
-import { packedGrid, singlePose, swimOne } from '../www/swim-kernel.js';
+import { packedGrid, singlePose, swimHeading, swimOne } from '../www/swim-kernel.js';
 
 test('配送的游动程序由当前源码生成', async () => {
   const load = name => readFile(new URL(name, import.meta.url), 'utf8');
@@ -39,7 +39,7 @@ test('游动表扩容后保留即时占格，跨海界的下一条鱼能看见�
   const large = packedGrid(grid, 10000);
   assert.equal(first, large);
   for (const [i, fish] of [east, west].entries()) {
-    large.put(i, { hull, fish, slot: grid.slot(fish.id), speedX: 2, speedY: 2 }, { dx: fish.facing, dy: 0 }, 0);
+    large.put(i, { hull, fish, slot: grid.slot(fish.id), speedX: 2, speedY: 2 }, swimHeading({ dx: fish.facing, dy: 0 }), 0);
   }
   large.advance(2, 0.5, 0, 0b11100100);
   assert.deepEqual([...grid.get(0, 10)], ['east']);
@@ -59,13 +59,13 @@ test('已有批次只改本步的游动方向和避让顺序，保留每条鱼�
   grid.prepareMovement(world.data, new Map([['101,10', {}], ['201,10', {}]]), new Set(), []);
   const packed = packedGrid(grid, fishes.length);
   for (const [row, fish] of fishes.entries()) {
-    packed.put(row, { hull, fish, slot: grid.slot(fish.id), speedX: 2, speedY: 2 }, { dx: 0, dy: 0 }, row);
+    packed.put(row, { hull, fish, slot: grid.slot(fish.id), speedX: 2, speedY: 2 }, 0, row);
   }
   // Slots 0 and 1 prefer north and south respectively. No fish moves yet.
   packed.advance(fishes.length, 0.5, 0, 0b11100100);
   for (const fish of fishes) assert.deepEqual(grid.get(fish.x, fish.y), new Set([fish.id]));
 
-  for (const [row] of fishes.entries()) packed.aim(row, { dx: 1, dy: 0 });
+  for (const [row] of fishes.entries()) packed.aim(row, swimHeading({ dx: 1, dy: 0 }));
   // Change both priorities without replacing either fish's row.
   packed.advance(1, 0.5, 0, 0b11010010);
   packed.advance(1, 0.5, 1, 0b11010010);

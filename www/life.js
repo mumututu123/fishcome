@@ -6,6 +6,7 @@ import { advanceBond, bondLimit, compareBondIntervals } from './bond-interval.js
 import { WORLD_WIDTH, wrapX, deltaX, worldKey } from './geography.js';
 import { EVENTS, activeEvent, updateEvents, validEvent, eventSchedule, eventNarration, eventMotion } from './random-events.js';
 import { validLegendStory } from './legends.js';
+import { swimHeading } from './swim-kernel.js';
 
 // Ambient life has no player commands. All randomness is tied to world/fish IDs.
 export const LIFE = Object.freeze({ wanderPeriod: 12000, weatherPeriod: 180000, weatherDuration: 55000, familiar: 45, haunt: 45, reunion: 180000, storyLimit: 512, bondLimit, planktonLife: 75000 });
@@ -426,8 +427,8 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
       const ranked = ordered[rank];
       const point = ranked?.id === id ? ranked : points.get(id);
       if (!point) return;
-      const direction = directions[escapeDirections[point.slot]];
-      if (direction && (!nearObstacle[point.slot] || clearLine(point, ordered[result[point.slot]], blockedRows))) return direction;
+      const heading = escapeHeadings[escapeDirections[point.slot]];
+      if (heading !== undefined && (!nearObstacle[point.slot] || clearLine(point, ordered[result[point.slot]], blockedRows))) return heading;
     };
   }
   const context = { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
@@ -542,6 +543,7 @@ function observeLife(world, now, context, life, elapsed, record) {
 }
 const wandering = new WeakMap();
 const directions = Array.from({ length: 9 }, (_, i) => Object.freeze({ dx: i % 3 - 1, dy: Math.floor(i / 3) - 1 }));
+const escapeHeadings = directions.map(swimHeading);
 export function wanderDirection(prefix, phaseText) {
   return directions[hash(phaseText, prefix) % directions.length];
 }

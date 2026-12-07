@@ -5,7 +5,7 @@ import { motionOrder, commitUnit, nextPoseAt } from './breeding.js';
 import { WORLD_WIDTH, MAX_FLOOR, wrapX, deltaX } from './geography.js';
 import { shanghaiDay } from './fish-status.js';
 import { fitsHullAt, sweepsHullAt } from './motion-hull.js';
-import { packedGrid, swimOne, singlePose } from './swim-kernel.js';
+import { packedGrid, swimHeading, swimOne, singlePose } from './swim-kernel.js';
 
 const DIAGONAL_SWIM = Math.hypot(1, 1);
 
@@ -221,11 +221,12 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
     const planned = intended && now - fish.lastFed >= CONFIG.hunger ? intended : undefined;
     const center = swimmer.hull.bounds;
     const meal = sight && seekMeal(world, id, fish, cells, null, center, sight, canEat);
-    if (!meal && !planned && escape === undefined) escape = ambient.packedAvoidance() || false;
-    const direction = meal || planned || escape && escape(id, fish, swimmer.rank) ||
-      swimWhenIdle(world, id, fish, center, now, ambient, midpoint, idleDirection);
-    if (prepare) packed.put(row, swimmer, direction, swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3, previous);
-    else packed.aim(row, direction);
+    const intent = meal || planned;
+    if (!intent && escape === undefined) escape = ambient.packedAvoidance() ?? null;
+    const heading = intent ? swimHeading(intent) : escape?.(id, fish, swimmer.rank) ??
+      swimHeading(swimWhenIdle(world, id, fish, center, now, ambient, midpoint, idleDirection));
+    if (prepare) packed.put(row, swimmer, heading, swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3, previous);
+    else packed.aim(row, heading);
     return !sight && !!planned;
   }
   function flush() {
