@@ -172,10 +172,39 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
 
   prepareDenseNeighbors(w, next);
   const divider = { id: 'divider', x: 21, y: 20 };
-  const blocked = lifeContext(w, next, new Map([['21,20', { scene: divider, cell: cell(0, 0) }]]), groups, layout);
+  const dividerScenery = new Map([['21,20', { scene: divider, cell: cell(0, 0) }]]);
+  const blocked = lifeContext(w, next, dividerScenery, groups, layout);
   assert.equal(blocked.schoolFor(middle), undefined);
   assert.equal(blocked.packedAvoidance()('middle', w.data.fishes.middle), undefined);
   assert.equal(blocked.crowdedNeighbor(middle).id, 'right');
+
+  w.sceneryMap = () => dividerScenery;
+  lifeContext(w, at, dividerScenery, groups, layout).schoolFor(middle);
+  prepareDenseNeighbors(w, next);
+  const resetsBeforeStep = resets;
+  const unchanged = lifeContext(w, next, new Map(dividerScenery), groups, layout);
+  assert.equal(unchanged.schoolFor(middle), undefined);
+  assert.equal(resets, resetsBeforeStep, '预备时已检查过同一处障碍，结算无需重新分组');
+  const oldDistant = new Map(dividerScenery).set('35,20', { scene: { id: 'far', x: 35, y: 20 }, cell: cell(0, 0) });
+  const newDistant = new Map(dividerScenery).set('34,20', { scene: { id: 'far', x: 34, y: 20 }, cell: cell(0, 0) });
+  w.sceneryMap = () => oldDistant;
+  lifeContext(w, at, oldDistant, groups, layout).schoolFor(middle);
+  prepareDenseNeighbors(w, next);
+  const beforeDistantMove = resets;
+  assert.equal(lifeContext(w, next, newDistant, groups, layout).schoolFor(middle), undefined);
+  assert.equal(resets, beforeDistantMove, '移动未挡过候选鱼的障碍不必让全海重新分组');
+  w.sceneryMap = () => dividerScenery;
+  lifeContext(w, at, dividerScenery, groups, layout).schoolFor(middle);
+  prepareDenseNeighbors(w, next);
+  const cleared = lifeContext(w, next, new Map([['21,21', { scene: nearbyWall, cell: cell(0, 0) }]]), groups, layout);
+  assert.equal(cleared.schoolFor(middle).leader, 'left', '障碍在结算前移开时须恢复完整选择');
+  const besideOnly = new Map([['21,21', { scene: nearbyWall, cell: cell(0, 0) }]]);
+  w.sceneryMap = () => besideOnly;
+  assert.equal(lifeContext(w, at, besideOnly, groups, layout).schoolFor(middle).leader, 'left');
+  prepareDenseNeighbors(w, next);
+  const newlyBlocked = new Map(besideOnly).set('21,20', dividerScenery.get('21,20'));
+  assert.equal(lifeContext(w, next, newlyBlocked, groups, layout).schoolFor(middle), undefined, '新障碍挡住所选同伴时须重新分组');
+  w.sceneryMap = () => scenery;
 
   prepareDenseNeighbors(w, next);
   reads = 0;
@@ -208,6 +237,36 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   const afterEdit = afterMeal.updated(editedBodies, new Set(['middle']), true);
   assert.equal(lifeContext(w, later, scenery, editedBodies, afterEdit).schoolFor(middle), undefined);
   assert.equal(schoolRuns, beforeEdit + 1, '队形预先算好后再改变鱼身，旧队形不得覆盖新鱼身');
+});
+
+test('移开挡住靠前候选的墙后，即使原入选路径全通，也要换下替补鱼', () => {
+  const w = world(), groups = new Map(), at = Math.ceil(t / 60000) * 60000;
+  w.data.tick = at - CONFIG.step;
+  const positions = [['a', 100, 20], ['b', 102, 20], ['c', 99, 20], ['d', 100, 18], ['e', 100, 22], ['f', 104, 22]];
+  for (const [id, x, y] of positions) {
+    w.data.fishes[id] = { id, x, y, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const layout = w.bodyLayout(groups), roster = Object.values(w.data.fishes);
+  const doubles = Float64Array.from(roster.flatMap(({ x, y }) => [x, y, 1, 0, 0]));
+  const columns = { grid: { doubles, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3, 4, 5, 6) };
+  const wall = new Map([['101,20', { scene: { id: 'wall', x: 101, y: 20 }, cell: cell(0, 0) }]]);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => groups;
+  w.sceneryMap = () => wall;
+  indexSchoolBodies(w, layout).denseCrowd = true;
+  const warm = lifeContext(w, w.data.tick, wall, groups, layout);
+  warm.packedAvoidance();
+  const formed = lifeContext(w, at, wall, groups);
+  assert.equal(formed.school.get('b'), undefined);
+  assert.equal(formed.school.get('f').leader, 'a');
+  prepareDenseNeighbors(w, at);
+  const clear = lifeContext(w, at, new Map(), groups, layout);
+  assert.equal(clear.schoolFor(clear.points.get('b'))?.leader, 'a');
+  assert.equal(clear.schoolFor(clear.points.get('f')), undefined);
 });
 
 test('每条鱼的小性格稳定，创建、自然出生标识和旧鱼都有自然描述', () => {

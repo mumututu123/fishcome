@@ -89,14 +89,17 @@ export function withStoryBatch(world, work) {
     }
   }
 }
-function clearLine(a, b, blockedRows) {
+function clearLine(a, b, blockedRows, blockers) {
   const dx = deltaX(b.x, a.x), dy = b.y - a.y, steps = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)));
   for (let i = 1; i < steps; i++) {
-    const row = blockedRows[Math.round(a.y + dy * i / steps)];
+    const y = Math.round(a.y + dy * i / steps), row = blockedRows[y];
     if (!row) continue;
     const x = Math.round(a.x + dx * i / steps);
     const column = x < 0 ? x + WORLD_WIDTH : x >= WORLD_WIDTH ? x - WORLD_WIDTH : x;
-    if (row[column]) return false;
+    if (row[column]) {
+      blockers?.add(worldKey(column, y));
+      return false;
+    }
   }
   return true;
 }
@@ -206,6 +209,41 @@ function readSchoolCenters(geometry, poses) {
   return halfGrid;
 }
 
+const sectorSize = 10, sectorColumns = WORLD_WIDTH / sectorSize;
+function sightWalls(scenery) {
+  const blocked = [], sectors = [], marked = new Set();
+  // Sight extends twelve cells. Mark the surrounding ten-cell sectors once
+  // per obstacle so swimmers away from scenery need no wall search.
+  for (const key of scenery.keys()) {
+    const comma = key.indexOf(','), x = Number(key.slice(0, comma)), y = Number(key.slice(comma + 1));
+    const col = Math.floor(x / sectorSize), row = Math.floor(y / sectorSize);
+    const sector = row * sectorColumns + col;
+    if (!marked.has(sector)) {
+      marked.add(sector);
+      for (let dy = -2; dy <= 2; dy++) {
+        const nearby = sectors[row + dy] ??= new Uint8Array(sectorColumns);
+        for (let dx = -2; dx <= 2; dx++) nearby[(col + dx + sectorColumns) % sectorColumns] = 1;
+      }
+    }
+    if (Number.isInteger(x) && Number.isInteger(y)) (blocked[y] ??= new Uint8Array(WORLD_WIDTH))[x] = 1;
+  }
+  return { blocked, sectors };
+}
+function nearWall(p, sectors) {
+  return sectors[Math.floor(p.y / sectorSize)]?.[Math.floor(p.x / sectorSize)] || 0;
+}
+function keepsWalls(scenery, walls) {
+  for (const key of walls.keys()) if (!scenery.has(key)) return false;
+  return true;
+}
+function chooseSchools(world, ordered, neighbors, obstacles, breeding, onGroup) {
+  const { sorted, schoolAvailability, packedSchools } = neighbors;
+  const available = schoolAvailability().fill(1);
+  if (breeding) for (const p of ordered) if (world.breedingState(p.id)) available[p.slot] = 0;
+  return (!onGroup && !obstacles?.includes(1) && packedSchools()) ||
+    schoolMembership(ordered, available, (point, free, out) => sorted(point, obstacles?.[point.slot], free, out), onGroup);
+}
+
 export function prepareDenseNeighbors(world, tick) {
   const previous = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
   const geometry = previous?.school;
@@ -223,16 +261,27 @@ export function prepareDenseNeighbors(world, tick) {
     indexSchoolBodies(world, layout);
   }
   const halfGrid = readSchoolCenters(geometry, poses);
-  const neighbors = fishNeighbors(geometry, undefined, halfGrid), packed = neighbors.packedCrowd();
+  let blocked, blockers;
+  const neighbors = fishNeighbors(geometry, (p, q) => clearLine(p, q, blocked, blockers), halfGrid), packed = neighbors.packedCrowd();
   if (!packed) return;
-  let schools;
+  let schools, schoolWalls;
   const settled = world.data.tick;
   const opening = Math.floor(tick / 60000) > Math.floor(settled / 60000);
   if (tick % 60000 < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data)) {
-    neighbors.schoolAvailability().fill(1);
-    schools = neighbors.packedSchools();
+    const scenery = world.sceneryMap(), { ordered } = geometry;
+    let obstacles;
+    if (scenery.size) {
+      const walls = sightWalls(scenery);
+      blocked = walls.blocked;
+      obstacles = Uint8Array.from(ordered, point => nearWall(point, walls.sectors));
+      if (obstacles.includes(1)) {
+        schoolWalls = scenery;
+        blockers = new Set();
+      }
+    }
+    schools = chooseSchools(world, ordered, neighbors, obstacles, false);
   }
-  geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools };
+  geometry.prepared = { poses, groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers };
 }
 
 export function lifeContext(world, now, scenery, groups, sharedLayout) {
@@ -242,24 +291,11 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   const geometry = sharedLayout ? indexSchoolBodies(world, layout) : schoolGeometry(world, layout, world.fishValues());
   const { points, ordered, maxRadius } = geometry;
   const sortedNeighbors = new Map(), scenes = new Map();
-  const sceneryPoints = [], blockedRows = [], nearWalls = [], wallSectors = new Set();
-  // Sight extends twelve cells. Mark the surrounding ten-cell sectors once
-  // per obstacle so swimmers away from scenery need no wall search.
-  const sectorSize = 10, columns = WORLD_WIDTH / sectorSize;
-  for (const [key, { scene, cell }] of scenery) {
-    const sx = wrapX(scene.x + cell.x), sy = scene.y + cell.y;
-    if (world.data.ops[scene.id]?.kind === 'scene') sceneryPoints.push({ id: scene.id, x: sx, y: sy });
-    const col = Math.floor(sx / sectorSize), row = Math.floor(sy / sectorSize);
-    const sector = row * columns + col;
-    if (!wallSectors.has(sector)) {
-      wallSectors.add(sector);
-      for (let dy = -2; dy <= 2; dy++) {
-        const nearby = nearWalls[row + dy] ??= new Uint8Array(columns);
-        for (let dx = -2; dx <= 2; dx++) nearby[(col + dx + columns) % columns] = 1;
-      }
+  const sceneryPoints = [], { blocked: blockedRows, sectors } = sightWalls(scenery);
+  for (const { scene, cell } of scenery.values()) {
+    if (world.data.ops[scene.id]?.kind === 'scene') {
+      sceneryPoints.push({ id: scene.id, x: wrapX(scene.x + cell.x), y: scene.y + cell.y });
     }
-    const comma = key.indexOf(','), x = Number(key.slice(0, comma)), y = Number(key.slice(comma + 1));
-    if (Number.isInteger(x) && Number.isInteger(y)) (blockedRows[y] ??= new Uint8Array(WORLD_WIDTH))[x] = 1;
   }
   const nearScenery = sceneryPoints.length ? indexPoints(sceneryPoints) : null;
   const nearObstacle = geometry.obstacles ??= new Uint8Array(ordered.length);
@@ -269,7 +305,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   const halfGrid = prepared?.halfGrid ?? readSchoolCenters(geometry, poses);
   if (!scenery.size) nearObstacle.fill(0);
   else for (const p of points.values()) {
-    nearObstacle[p.slot] = nearWalls[Math.floor(p.y / sectorSize)]?.[Math.floor(p.x / sectorSize)] || 0;
+    nearObstacle[p.slot] = nearWall(p, sectors);
     if (!nearScenery || !nearObstacle[p.slot]) continue;
     const spots = nearScenery(p, 16);
     let closest, closestDistance = 16;
@@ -313,17 +349,16 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   function assignSchools(onGroup) {
     if (!onGroup) geometry.schoolsAt = now;
     const breeding = hasActiveBreeding(world.data);
-    const hasWalls = !onGroup && nearObstacle.includes(1);
     const schools = !onGroup && !breeding && prepared?.tick === now && prepared.schools;
-    // A barrier can only remove candidates. The same groups win while all
-    // the selected companions are still visible to their respective leaders.
-    if (schools && (!hasWalls || schools.every((leader, member) =>
-      !leader || leader === member + 1 || !nearObstacle[leader - 1] || clearLine(ordered[leader - 1], ordered[member], blockedRows)))) return schools;
-    const { sorted, schoolAvailability, packedSchools } = neighborhood();
-    const available = schoolAvailability().fill(1);
-    if (breeding) for (const p of ordered) if (world.breedingState(p.id)) available[p.slot] = 0;
-    return (!onGroup && !hasWalls && packedSchools()) ||
-      schoolMembership(ordered, available, (point, free, out) => sorted(point, nearObstacle[point.slot], free, out), onGroup);
+    if (schools) {
+      const { schoolWalls, blockers } = prepared;
+      if (schoolWalls?.size === scenery.size && keepsWalls(scenery, schoolWalls)) return schools;
+      // The greedy choices are unchanged while their selected paths stay open
+      // and each path that was rejected for a wall still has that blocker.
+      if ((!blockers || keepsWalls(scenery, blockers)) && (!nearObstacle.includes(1) || schools.every((leader, member) =>
+        !leader || leader === member + 1 || !nearObstacle[leader - 1] || clearLine(ordered[leader - 1], ordered[member], blockedRows)))) return schools;
+    }
+    return chooseSchools(world, ordered, neighborhood(), nearObstacle, breeding, onGroup);
   }
   const schoolOpen = now % 60000 < 18000;
   let school, assignments;
