@@ -1,6 +1,7 @@
 import { worldTables } from './simulation-changes.js';
 import { checkpointLifeCut } from './simulation-delta.js';
 import { SimulationRows } from './simulation-rows.js';
+import { sameRecord } from './step-digest.js';
 import { PAGE_HEAD, compatibilityMark, mirrorOldVersion, preserveOldBranch } from './legacy-checkpoint.js';
 
 const FORMAT = 'tide-checkpoint-pages-1';
@@ -191,14 +192,6 @@ function* firstLargeChar(capture, source, ids) {
     if (!fitsDenseChar(lookup(capture, 'chars', source, id))) return id;
     if (++count % PAGE_SIZE === 0) yield;
   }
-}
-
-function sameRecord(a, b) {
-  if (Object.is(a, b)) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
-  if (!Array.isArray(a) && (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype)) return false;
-  const keys = Object.keys(a), other = Object.keys(b);
-  return keys.length === other.length && keys.every((key, n) => key === other[n] && sameRecord(a[key], b[key]));
 }
 
 function patchSavedPage(ids, previous, changes) {

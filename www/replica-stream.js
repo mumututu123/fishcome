@@ -1,6 +1,7 @@
 import { worldTables } from './simulation-changes.js';
 import { CONFIG } from './engine.js';
 import { DAY, shanghaiDay } from './fish-status.js';
+import { sameRecord } from './step-digest.js';
 import { coalesceStepFields, committedStepFields, decodeReplicaRowDelta, defineTravelRows, encodeReplicaRowDelta, replicaRowBase } from './replica-row-delta.js';
 
 // One record per line lets the receiver assemble tables without retaining the wire text.
@@ -114,6 +115,7 @@ export function replicaRowEquality(tick) {
     // A changed clock or distance proves these JSON records differ. In
     // particular, equal clocks do not imply equal positions or other fields.
     if (left !== right && Number.isFinite(left) && Number.isFinite(right)) return false;
+    if ((field === 'chars' || field === 'ops') && sameRecord(before, after)) return true;
     return JSON.stringify(before) === JSON.stringify(after);
   };
 }

@@ -8,6 +8,7 @@ import { mergeBreeding } from '../www/breeding.js';
 import { ARCHIVE_FIELDS, ArchiveStore } from '../www/archive.js';
 import { applyInputRows, simulationApplied, worldEdited } from '../www/simulation-changes.js';
 import { ReplicaInventory, ReplicaRecovery, ReplicaSwims, WorldBroadcast } from '../www/world-broadcast.js';
+import { chooseClaim } from '../www/engine.js';
 
 test('心跳按已知记录并集修复，允许在途记录先到达，搬入归档不会触发全海重传', () => {
   const records = () => ({ roots: { sea: 1 }, ops: { fish: 1, feed: 1 }, chats: {}, chatSources: {} });
@@ -86,6 +87,26 @@ test('确认版本后只补齐新增、同毫秒修改和出生的记录，过�
   const message = { kind: 'replicaPage', from: 's', actor: 'a', body: { kind: 'catchup', id: crypto.randomUUID(), index: 0, ...page } };
   await assert.rejects(receiver.receive(message, { node: 's', confirmedReplica: 'current' }), /未确认/);
   assert.equal(merged, false);
+});
+
+test('合流与补发直接核对未变鱼元，异序或旧字段仍沿用存档表示', async t => {
+  const first = { id: 'same', kind: 'fish', entity: 'f', x: 2, y: 3, path: [] };
+  const equal = structuredClone(first);
+  const earlier = { id: 'modified', kind: 'fish', entity: 'f', x: 7, y: 3, path: [] };
+  const edited = { ...earlier, x: 8 };
+  const reordered = { kind: 'fish', ...earlier, id: 'reordered' };
+  const legacy = { ...earlier, id: 'legacy', optional: undefined };
+  const stringify = JSON.stringify;
+  let encodedUnchanged = 0;
+  t.mock.method(JSON, 'stringify', (value, ...args) => {
+    if (value === first || value === equal) encodedUnchanged++;
+    return stringify(value, ...args);
+  });
+  assert.equal(chooseClaim(first, equal), first);
+  const before = { tick: 1000, chars: { same: first, modified: earlier, reordered: { ...earlier, id: 'reordered' }, legacy } };
+  const after = { tick: 1500, chars: { same: equal, modified: edited, reordered, legacy: JSON.parse(stringify(legacy)) } };
+  assert.deepEqual((await changesSince(before, after)).chars, { modified: edited, reordered });
+  assert.equal(encodedUnchanged, 0, '分别读入的同一鱼元无需各自生成 JSON');
 });
 
 test('同毫秒的鱼位置修正和先前日期的运动修正在广播和补发中保留', async () => {

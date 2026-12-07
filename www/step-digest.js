@@ -1,5 +1,20 @@
 const encoder = new TextEncoder();
 
+// Identical plain records keep their JSON field order without encoding another copy.
+export function sameRecord(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const array = Array.isArray(a), prototype = array ? Array.prototype : Object.prototype;
+  if (array !== Array.isArray(b) || Object.getPrototypeOf(a) !== prototype || Object.getPrototypeOf(b) !== prototype ||
+      array && a.length !== b.length || typeof a.toJSON === 'function' || typeof b.toJSON === 'function') return false;
+  const keys = Object.keys(b);
+  let index = 0;
+  for (const key in a) {
+    if (Object.hasOwn(a, key) && (key !== keys[index++] || !sameRecord(a[key], b[key]))) return false;
+  }
+  return index === keys.length;
+}
+
 export async function digestBytes(bytes) {
   const hash = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');

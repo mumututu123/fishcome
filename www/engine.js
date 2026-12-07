@@ -1,4 +1,5 @@
 import { hash } from './world-hash.js';
+import { sameRecord } from './step-digest.js';
 import { advanceSwimming, foodSight } from './swimming.js';
 import { BodyLayout, fitsHull, sweepsHull } from './motion-hull.js';
 import { MovementGrid, foreignOwner } from './movement-grid.js';
@@ -248,7 +249,7 @@ export function chooseClaim(a, b) {
   if (aa.length !== bb.length) return aa.length > bb.length ? a : b;
   if ((a.moveAt || 0) !== (b.moveAt || 0)) return (a.moveAt || 0) > (b.moveAt || 0) ? a : b;
   if ((a.editAt || 0) !== (b.editAt || 0)) return (a.editAt || 0) > (b.editAt || 0) ? a : b;
-  return ordinal(JSON.stringify(a), JSON.stringify(b)) >= 0 ? a : b;
+  return sameRecord(a, b) || ordinal(JSON.stringify(a), JSON.stringify(b)) >= 0 ? a : b;
 }
 function transition(c, next, record) { Object.assign(c, next); c.path.push({ ...record, target: next.entity || '', x: next.x, y: next.y }); }
 
