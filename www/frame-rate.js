@@ -194,8 +194,10 @@ export class SeaFrames {
           if (elapsed >= 0 && elapsed <= presentationBudget) {
             // Align recurring frame slots with the settlement clock so old
             // positions do not keep taking the slot just before each step.
-            this.deadline = now - elapsed + presentationBudget / 2 + interval;
-            this.lead = 0;
+            const offset = presentationBudget / 2 - elapsed;
+            this.deadline = now + interval + offset;
+            // Leave time for the next callback and its presentation after an early draw.
+            this.lead = Math.max(0, offset + 2 * this.displayInterval - presentationBudget);
           }
         }
       }
