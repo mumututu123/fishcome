@@ -131,7 +131,7 @@ test('预订显示回调的计时器晚一帧时，仍能赶上到期的显示�
   assert.deepEqual(updates, [1500]);
 });
 
-test('到期前最后一个显示回调只向后台预约一次，并按期唤醒结算', t => {
+test('同一步每个线程只预约一次，换过线程后仍按期唤醒结算', t => {
   let now = 1000, frame;
   const timers = [], updates = [], alarms = [];
   t.mock.method(Date, 'now', () => now);
@@ -148,19 +148,32 @@ test('到期前最后一个显示回调只向后台预约一次，并按期唤�
     }
     now = instant;
   }
+  const client = new SimulationClient(), world = new World(start, root, { populate: false });
+  function clockWorker(name) {
+    const worker = {
+      terminate() {},
+      postMessage({ clockDue }) {
+        alarms.push([name, clockDue]);
+        timers.push({ run: () => worker.onmessage({ data: { clockDue } }), at: clockDue });
+      }
+    };
+    return worker;
+  }
+  client.bindWorker(world, clockWorker('旧线程'));
   startSimulationClock(() => 1000, () => updates.push(now), {
     requestFrame: run => { frame = run; },
-    armDeadline(due, run) {
-      alarms.push(due);
-      timers.push({ run, at: due });
-      return true;
-    }
+    armDeadline: (due, wake) => client.armDeadline(due, wake)
   });
   advance(1486);
   frame();
   advance(1492);
   frame();
-  assert.deepEqual(alarms, [1500]);
+  assert.deepEqual(alarms, [['旧线程', 1500]]);
+  client.close();
+  client.bindWorker(world, clockWorker('新线程'));
+  advance(1494);
+  frame();
+  assert.deepEqual(alarms, [['旧线程', 1500], ['新线程', 1500]]);
   advance(1499);
   assert.deepEqual(updates, [], '显示在到期前经过时不能提前结算');
   advance(1500);
@@ -168,6 +181,7 @@ test('到期前最后一个显示回调只向后台预约一次，并按期唤�
   advance(1508);
   frame();
   assert.deepEqual(updates, [1500], '原定时器和下一帧晚到时不能重复结算');
+  client.close();
 });
 
 test('后台唤醒独立于结算回包，换过线程后忽略旧线程的唤醒', async () => {

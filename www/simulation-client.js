@@ -37,15 +37,11 @@ export function startSimulationClock(readTick, update, { requestFrame, armDeadli
     }
     setTimeout(wake, delay);
     if (requestFrame) {
-      let armed = false;
       function onFrame() {
         if (triggered) return;
         const remaining = due - Date.now();
         if (remaining <= 0) wake();
-        else if (!armed && remaining <= displayInterval) {
-          armed = armDeadline?.(due, wake);
-          if (!armed && remaining <= 2) wake();
-        }
+        else if (remaining <= displayInterval && !armDeadline?.(due, wake) && remaining <= 2) wake();
         if (!triggered) observeFrame(onFrame);
       }
       // A timer can be dispatched one interval late.
@@ -169,6 +165,7 @@ export class SimulationClient {
   }
   armDeadline(due, wake) {
     if (!this.worker) return false;
+    if (this.clockAlarm?.wake === wake) return true;
     this.clockAlarm = { due, wake };
     this.worker.postMessage({ clockDue: due });
     return true;
