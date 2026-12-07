@@ -7,9 +7,9 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 
 // The stored sea supplies the phase of the simulation clock. An independent
 // half-second interval can fire just before a step is due, then skip a whole turn.
-export function startSimulationClock(readTick, update, { requestFrame, wakeChannel } = {}) {
+export function startSimulationClock(readTick, update, { requestFrame, wakeChannel, visible = () => true } = {}) {
   const displayInterval = Math.ceil(1000 / 60);
-  let frameWake, clockCheck;
+  let frameWake, clockCheck, deadline, lastWake = -Infinity;
   if (wakeChannel) wakeChannel.port1.onmessage = () => {
     const run = clockCheck;
     clockCheck = undefined;
@@ -32,7 +32,7 @@ export function startSimulationClock(readTick, update, { requestFrame, wakeChann
   function schedule(now) {
     const phase = (now - readTick()) % CONFIG.step;
     const delay = phase < 0 ? -phase : CONFIG.step - phase;
-    const due = now + delay;
+    const due = deadline = now + delay;
     let triggered = false;
     function wake() {
       if (triggered) return;
@@ -42,6 +42,7 @@ export function startSimulationClock(readTick, update, { requestFrame, wakeChann
         return;
       }
       triggered = true;
+      lastWake = performance.now();
       schedule(at);
       update();
     }
@@ -49,28 +50,36 @@ export function startSimulationClock(readTick, update, { requestFrame, wakeChann
     if (requestFrame) {
       let checking = false;
       function checkDeadline() {
-        if (triggered) return;
+        checking = false;
+        if (triggered || !visible()) return;
         const remaining = due - Date.now();
         if (remaining <= 0) wake();
-        else if (remaining <= displayInterval) postClockCheck(checkDeadline);
+        else if (remaining <= displayInterval) {
+          checking = true;
+          postClockCheck(checkDeadline);
+        }
       }
       function onFrame() {
         if (triggered) return;
         const remaining = due - Date.now();
         if (remaining <= 0 || !wakeChannel && remaining <= 2) wake();
-        else if (wakeChannel && !checking && remaining <= displayInterval) {
-          // Chromium can delay even a short timer to the next display pulse.
-          // Yield to separate tasks until this deadline instead.
-          checking = true;
-          postClockCheck(checkDeadline);
-        }
+        else if (wakeChannel && !checking && remaining <= displayInterval) checkDeadline();
         if (!triggered) observeFrame(onFrame);
       }
       // A timer can be dispatched one interval late.
       setTimeout(() => { if (!triggered) observeFrame(onFrame); }, Math.max(0, delay - 2 * displayInterval));
+      // The last display callback can also be skipped. Arm the same short
+      // polling window independently, without running it in a hidden tab.
+      if (wakeChannel) setTimeout(() => { if (!checking) checkDeadline(); }, Math.max(0, delay - displayInterval));
     }
   }
   schedule(Date.now());
+  return () => {
+    const now = Date.now(), remaining = deadline - now;
+    const presentationWindow = 20;
+    if (remaining <= presentationWindow) return Math.max(0, remaining) + presentationWindow;
+    return Math.max(0, lastWake + presentationWindow - performance.now());
+  };
 }
 
 function* initialRows(world, missingCharacters) {

@@ -205,6 +205,37 @@ async function motionCheckpoint(page) {
   });
 }
 
+async function deferredCheckpointRead(page) {
+  await page.goto(origin + '/welcome.html');
+  const actual = await page.evaluate(async () => {
+    const { get, putMany } = await import('./storage.js');
+    await putMany([['checkpoint', { world: { tick: 1000 } }], ['known', ['prior']]]);
+    const originalGet = IDBObjectStore.prototype.get;
+    const originalResult = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'result');
+    let head, reads = 0, deferred = false;
+    const pause = Symbol('等待结算首帧');
+    IDBObjectStore.prototype.get = function (key) {
+      const request = originalGet.call(this, key);
+      if (key === 'checkpoint-head') head = request;
+      return request;
+    };
+    Object.defineProperty(IDBRequest.prototype, 'result', { ...originalResult, get() {
+      if (this === head) reads++;
+      return originalResult.get.call(this);
+    } });
+    try {
+      await putMany(() => [['checkpoint', { world: { tick: 1500 } }], ['known', ['next']]], {
+        beforeCheckpointRead() { throw pause; }
+      });
+    } catch (error) { deferred = error === pause; }
+    finally {
+      IDBObjectStore.prototype.get = originalGet;
+      Object.defineProperty(IDBRequest.prototype, 'result', originalResult);
+    }
+    return { deferred, reads, tick: (await get('checkpoint')).world.tick, known: await get('known') };
+  });
+  assert.deepEqual(actual, { deferred: true, reads: 0, tick: 1000, known: ['prior'] });
+}
 async function replicaCheckpointJournal(page) {
   await page.goto(origin + '/welcome.html');
   const result = await page.evaluate(async () => {
@@ -514,6 +545,7 @@ async function main() {
       await replicaCheckpointJournal(await isolated.newPage());
       await detachedReplicaCheckpoint(await isolated.newPage());
       await concurrentCheckpoints(isolated);
+      await deferredCheckpointRead(await isolated.newPage());
     }
   }
   finally { await isolated.close(); }

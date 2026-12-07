@@ -119,6 +119,31 @@ test('半秒时钟对齐存档步，提前醒来只等剩余时间，迟醒也�
   assert.equal(requested.at(-1), 500);
 });
 
+test('定时存档避开已预约和刚发起的结算，合流换相位时也使用同一时钟', t => {
+  let now = 1500, tick = 1000, monotonic = 0;
+  const timers = [], updates = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(performance, 'now', () => monotonic);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  const checkpointWriteDelay = startSimulationClock(() => tick, () => updates.push(now));
+  now = 1979;
+  assert.equal(checkpointWriteDelay(), 0);
+  tick = 1450;
+  now = 1980;
+  assert.equal(checkpointWriteDelay(), 40, '新鱼位已经换相位，旧唤醒仍在等到期');
+  now = 2003;
+  assert.equal(checkpointWriteDelay(), 20, '晚到的唤醒仍未发起结算');
+  timers.shift().run();
+  assert.deepEqual(updates, [2003]);
+  assert.equal(timers[0].at, 2450);
+  now = 1022;
+  monotonic = 19;
+  assert.equal(checkpointWriteDelay(), 1, '从实际唤醒后的呈现预算计算');
+  monotonic = 20;
+  assert.equal(checkpointWriteDelay(), 0, '系统时钟回拨不会拖住后续存档');
+  now = 2449;
+  assert.equal(checkpointWriteDelay(), 21);
+});
 test('前台显示时钟可唤醒已到期的结算，晚到的计时器不会重复启动同一步', t => {
   let now = 1000, frame;
   const timers = [], updates = [];
@@ -213,6 +238,41 @@ test('页面长时间停发显示脉冲时，计时器继续结算且只保留�
   assert.equal(frames.length, 1);
   frames.shift()();
   assert.equal(steps.length, 4);
+});
+
+test('前台缺少到期前的显示脉冲时，提早预约的任务按期唤醒', t => {
+  let now = 1000, visible = false, polls = 0;
+  const timers = [], updates = [], frames = [];
+  const wakeChannel = {
+    port1: {},
+    port2: { postMessage() {
+      polls++;
+      timers.push({ run: () => wakeChannel.port1.onmessage(), at: now + 1 });
+    } },
+  };
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay + 8 }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame: run => frames.push(run),
+    wakeChannel,
+    visible: () => visible,
+  });
+  function advance(until) {
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      if (timers[0].at > until) return;
+      const timer = timers.shift();
+      now = timer.at;
+      timer.run();
+    }
+  }
+  advance(1508);
+  assert.deepEqual(updates, [1508]);
+  assert.equal(polls, 0, '后台由常规计时器推进');
+  visible = true;
+  advance(2008);
+  assert.deepEqual(updates, [1508, 2000]);
+  assert.equal(frames.length, 1);
 });
 
 test('连续八步的在途投喂按提交顺序入海，每步只计算一次', async () => {
