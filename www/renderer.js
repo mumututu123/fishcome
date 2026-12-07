@@ -118,6 +118,7 @@ export class Renderer {
       return;
     }
     if (!patch.workerChanges && patch.tables?.chars) this.fishRuns = this.characters = undefined;
+    if (patch.tables?.chars || patch.tables?.scenes || patch.tables?.rocks || patch.values?.population) this.legendSceneryTick = undefined;
     if (Object.hasOwn(patch.values || {}, 'tick')) this.presentSwims(world, patch.swims, startedAt);
     else if (this.swims && patch.tables?.fishes) {
       const paths = this.swimIndex();
@@ -140,6 +141,7 @@ export class Renderer {
     if (!index || !changes?.chars || this.viewport !== index || world.data !== index.data) return;
     index.reconcileMerge(changes);
     if (changes.chars.size) this.fishRuns = this.characters = undefined;
+    if (changes.chars.size || changes.scenes.size) this.legendSceneryTick = undefined;
     this.indexInvalid = false;
     this.indexedTick = world.data.tick;
     world.dirty = false;
@@ -319,7 +321,7 @@ export class Renderer {
   drawLegend(world, legend, now, size, visible, beam) {
     const paint = this.scene3d || this;
     const colors = { cthulhu: { 克: '#a1b998', 苏: '#8db2a0', 鲁: '#6e988e' }, godzilla: { 哥: '#a3bb9d', 斯: '#719d92', 拉: '#a5c8bc' }, ship: { 幽: '#899f9c', 灵: '#c2d3ce', 船: '#a6bcb1' } };
-    const scenery = this.legendSceneryTick === world.data.tick && this.legendSceneryWorld === world ? this.legendScenery : world.sceneryMap(); this.legendScenery = scenery; this.legendSceneryTick = world.data.tick; this.legendSceneryWorld = world;
+    const scenery = legend.kind === 'ship' ? undefined : this.legendOccupants(world);
     const age = now - legend.started, fade = Math.max(0, Math.min(1, (legend.ends - now) / (legend.kind === 'ship' ? 8000 : 30000)));
     if (!beam && legend.kind !== 'ship' && age < 10000) for (let dx = -1; dx <= 1; dx++) { const p = { x: legend.x + dx, y: legend.floor - 1 }; if (visible(p)) { const pixel = this.screen(p.x, p.y); this.glyph(this.ctx, Array.from(legend.kind === 'cthulhu' ? '克苏鲁' : '哥斯拉')[dx + 1], '#a2beb4', pixel.x, pixel.y, size, .35 + .25 * Math.sin(age / 500), true); } }
     for (const cell of legendGeometry(world.data, legend, now, scenery)) {
@@ -327,6 +329,14 @@ export class Renderer {
       const pixel = this.screen(cell.x, cell.y), glow = cell.role === 'beam' || cell.role === 'charge';
       paint.glyph(this.ctx, cell.ch, cell.role === 'beam' ? '#a8e5ff' : cell.role === 'charge' ? '#d0f0ff' : colors[legend.kind][cell.ch], pixel.x, pixel.y, size, fade * (legend.kind === 'ship' ? .82 : 1), glow, cell.role === 'beam' ? 'breath' : 'legend');
     }
+  }
+  legendOccupants(world) {
+    if (this.legendSceneryTick !== world.data.tick || this.legendSceneryWorld !== world) {
+      this.legendScenery = world.sceneryMap(true, this.currentIndex(world)?.sceneCells());
+      this.legendSceneryTick = world.data.tick;
+      this.legendSceneryWorld = world;
+    }
+    return this.legendScenery;
   }
   drawEvent(world, event, now, size, visible) {
     const bodies = (event.fishes || []).flatMap(id => this.viewport.fishCells(id));
@@ -341,7 +351,7 @@ export class Renderer {
     if (eruption && (Object.values(eruption.particles).some(c => c.x === point.x && c.y === point.y) || Date.now() < eruption.at + POPULATION.warning && Math.abs(deltaX(point.x, eruption.x)) <= 2 && point.y >= this.world.floorAt(eruption.x) - 3)) return { kind: 'ecosystem', id: 'volcano' };
     if ((this.rockCells || []).some(c => c.x === point.x && c.y === point.y)) return { kind: 'ecosystem', id: 'rock' };
     const legend = activeLegend(this.world.data, Date.now());
-    if (legend) for (const c of legendGeometry(this.world.data, legend, Date.now(), this.world.sceneryMap())) { const p = this.screen(c.x, c.y), size = this.cell * this.scale; if (x >= p.x && x <= p.x + size && y >= p.y && y <= p.y + size) return { kind: 'legend', id: legend.id }; }
+    if (legend) for (const c of legendGeometry(this.world.data, legend, Date.now(), legend.kind === 'ship' ? undefined : this.legendOccupants(this.world))) { const p = this.screen(c.x, c.y), size = this.cell * this.scale; if (x >= p.x && x <= p.x + size && y >= p.y && y <= p.y + size) return { kind: 'legend', id: legend.id }; }
     const event = activeEvent(this.world.data, Date.now()); if (event?.kind !== 'bottle') return null;
     const p = this.screen(eventPosition(event, Date.now()).x, eventPosition(event, Date.now()).y), size = this.cell * this.scale;
     return x >= p.x - size && x <= p.x + 2 * size && y >= p.y - size && y <= p.y + 1.5 * size ? { kind: 'event', id: event.id } : null;

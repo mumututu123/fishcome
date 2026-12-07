@@ -401,9 +401,9 @@ export class World {
     for (const id in chars) if (occupies(chars[id])) return true;
     return false;
   }
-  sceneryMap(natural = true) {
+  sceneryMap(natural = true, sceneCells = this.charValues('scene')) {
     const map = new Map();
-    for (const c of this.charValues('scene')) indexSceneCell(map, this.data.scenes, c);
+    for (const c of sceneCells) indexSceneCell(map, this.data.scenes, c);
     return natural ? populationScenery(this.data, map) : map;
   }
   fishMap(groups = this.fishGroups()) { const map = new Map(); for (const [id, cells] of groups) { const f = this.data.fishes[id]; if (f) for (const c of cells) { const p = cellPosition(f, c); map.set(key(p.x, p.y), id); } } return map; }

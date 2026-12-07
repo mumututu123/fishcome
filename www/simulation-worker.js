@@ -802,6 +802,7 @@ export class WorkerSimulation {
       this.world.writeActiveBonds = this.tracker.writeActiveBonds;
       this.world.ecologyCharacters = this.tracker.ecologyCharacters;
       this.world.fishGroups = () => this.world.ecologyCharacters().groups;
+      this.world.fishCells = id => this.world.fishGroups().get(id)?.slice() ?? [];
       this.world.poseRevision = this.tracker.poseRevision;
       this.world.originRevision = this.tracker.originRevision;
       this.world.stableFishRoster = this.tracker.fishValues;

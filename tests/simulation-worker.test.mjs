@@ -1226,3 +1226,17 @@ test('同一性别的鱼群进食后，按已确认鱼身提前建立下一轮�
   assert.deepEqual(sea.data.fishes, world.data.fishes);
   assert.deepEqual(sea.data.chars, world.data.chars);
 });
+
+test('后台捕获鱼时可按现有分组读取完整鱼身和原有顺序', t => {
+  const world = makeFishWorld(World, 3, CONFIG.width, { now: start });
+  const fish = Object.keys(world.data.fishes)[1];
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world;
+  t.mock.method(sea, 'charValues', () => assert.fail('读取一条鱼的鱼身不应遍历其他鱼的鱼元'));
+  const caught = sea.fishCells(fish);
+  assert.deepEqual(caught, world.fishCells(fish));
+  caught.pop();
+  assert.deepEqual(sea.fishCells(fish), world.fishCells(fish));
+});

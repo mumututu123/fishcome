@@ -268,6 +268,31 @@ test('工作线程换海后的点击仍可命中点击时所见画面里的鱼',
   assert.deepEqual(renderer.hit(2, 2, filled), { kind: 'fish', id: 'f' });
 });
 
+test('海底异象按已有造景索引查遮挡，同一步移动造景也会生效', async t => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const { LEGENDS, legendSchedule } = await import('../www/legends.js');
+  const at = Date.UTC(2026, 11, 7, 3, 40, 21), seed = '00000000-0000-4000-8000-000000000001';
+  const world = new World(at - 60000, seed, { populate: false });
+  const legend = legendSchedule(world.data.roots, seed, Math.floor(at / LEGENDS.period));
+  assert.equal(legend.kind, 'cthulhu');
+  world.data.scenes.wall = { id: 'wall', x: 10, y: 20 };
+  world.data.chars.wall = { id: 'wall', kind: 'scene', entity: 'wall', x: 0, y: 0 };
+  world.data.rocks.rock = { id: 'rock', x: 30, y: 40, at };
+  const renderer = Object.create(Renderer.prototype);
+  renderer.cellIndex(world).advance(Infinity);
+  t.mock.method(world, 'charValues', () => assert.fail('画面查遮挡不应扫描全海鱼元'));
+
+  renderer.drawLegend(world, legend, at, 10, () => false, false);
+  assert(renderer.legendScenery.has('10,20'));
+  assert(renderer.legendScenery.has('30,40'));
+  const moved = world.data.scenes.wall = { ...world.data.scenes.wall, x: 12 };
+  renderer.worldChanged(world, { tables: { scenes: { set: [['wall', moved]], remove: [] } } });
+  renderer.drawLegend(world, legend, at, 10, () => false, false);
+  assert(renderer.legendScenery.has('12,20'));
+  assert(!renderer.legendScenery.has('10,20'));
+});
+
 test('海景只提交与视窗相交的水色和海底，保留边缘部分可见的色带', async () => {
   const { Renderer } = await import('../www/renderer.js');
   const bands = [], bottom = [];

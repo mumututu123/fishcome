@@ -239,6 +239,9 @@ export class ViewportCells {
   }
 
   fishCells(id) { return Array.from(this.owners.fish.get(id) || [], entry => entry.cell); }
+  *sceneCells() {
+    for (const group of this.owners.scene.values()) for (const entry of group) yield entry.cell;
+  }
 
   query(left, right, top, bottom) {
     const first = Math.floor(wrapX(left) / side), last = Math.floor(wrapX(right) / side);
