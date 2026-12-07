@@ -17,7 +17,8 @@ const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   backup: { type: 'string' }, trace: { type: 'string' }, report: { type: 'string' }, 'refresh-budget': { type: 'boolean' }, 'commit-budget': { type: 'boolean' },
   'archive-rounds': { type: 'string', default: '0' }, 'plain-live': { type: 'string' },
   'forget-live-base': { type: 'boolean' }, 'switch-leader': { type: 'boolean' }, 'rebuild-viewport': { type: 'boolean' },
-  'step-boundaries-only': { type: 'boolean' }, 'world-start': { type: 'string' }, 'headless-shell': { type: 'boolean' },
+  'step-boundaries-only': { type: 'boolean' }, 'world-start': { type: 'string' },
+  'headless-shell': { type: 'boolean' }, headed: { type: 'boolean' }, browsers: { type: 'string' },
   'trace-cpu': { type: 'boolean' }, 'fps-a': { type: 'string' }, 'fps-b': { type: 'string' }, mesh: { type: 'boolean' }
 } });
 if (values.help) {
@@ -34,14 +35,16 @@ if (values.help) {
   console.log('--rebuild-viewport 用接收端旧的整表画面索引方式对照。');
   console.log('--step-boundaries-only 关闭各阶段的细分计时，保留请求、提交和呈现时间，用于对照观测开销。');
   console.log('--trace-cpu 配合 --trace 在两端记录生态线程的实际调用栈和每步的起止，用于定位慢步。');
-  console.log('--world-start=含时区的日期 用同一存档复现指定的游戏时刻，浏览器动画、网络和性能计时照常运行。');
+  console.log('--world-start=含时区的日期 用同一鱼群复现指定的游戏时刻，浏览器动画、网络和性能计时照常运行。');
   console.log('默认使用完整版 Chromium 的无界面模式；--headless-shell 用精简无界面浏览器复现软件合成对照。');
+  console.log('--headed 在同一块宽度至少为 2560 像素的屏幕并排打开两个窗口，记录实际画面呈现。');
+  console.log('--headed --browsers=chrome,msedge 可用各自的独立临时资料打开本机浏览器。');
   process.exit(0);
 }
 const backup = values.backup && JSON.parse(readFileSync(values.backup, 'utf8'));
 const worldStart = values['world-start'] && Date.parse(values['world-start']);
-assert(worldStart === undefined || backup && Number.isFinite(worldStart) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(values['world-start']),
-  '复现游戏时刻需要真实存档和含时区的日期');
+assert(worldStart === undefined || Number.isFinite(worldStart) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(values['world-start']),
+  '复现游戏时刻需要含时区的日期');
 let clockShift = 0;
 const observationNow = () => Date.now() + clockShift;
 function shiftGameClock(offset) {
@@ -54,6 +57,10 @@ function shiftGameClock(offset) {
 const count = backup ? Object.keys(backup.world.fishes).length : Number(positionals[0] || 120);
 const seconds = Number(values.seconds);
 assert(!values.mesh || (!backup && !values.drop && !values.trace && !values['switch-leader']), '--mesh 验证使用可重复生成的重叠鱼群');
+assert(!values.headed || !values['headless-shell'] && !values.mesh, '--headed 用于两个独立的完整版 Chromium 窗口');
+const channels = values.browsers?.split(',');
+assert(!channels || values.headed && channels.length === 2 && channels.every(channel => ['chromium', 'chrome', 'msedge'].includes(channel)),
+  '--browsers 需配合 --headed，并按两端顺序指定 chromium、chrome 或 msedge');
 const checkRates = ['fps-a', 'fps-b'].some(key => values[key] !== undefined);
 const rates = ['fps-a', 'fps-b'].map(key => {
   if (values[key] === undefined || values[key] === 'default') return null;
@@ -372,7 +379,7 @@ window.denseCommitted = (target, patch, at) => {
     performance.clearMarks(name);
   }
   if (takePositionWitness) {
-    currentPoseWitness = takePositionWitness(target, patch);
+    currentPoseWitness = takePositionWitness(target, patch, DenseSimulationRows);
     testData.poseWitnesses.push([patch.values.tick, currentPoseWitness]);
   }
   const request = testData.stepRequests.at(-1);
@@ -579,7 +586,7 @@ async function openPage(browser, origin, options, assets) {
   for (const name of ['cross-origin-opener-policy', 'cross-origin-embedder-policy']) {
     if (policy.has(name)) headers[name] = policy.get(name);
   }
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ viewport: values.headed ? null : { width: 1280, height: 800 } });
   if (clockShift) await context.addInitScript(shiftGameClock, clockShift);
   await context.addInitScript(({ label, stepBoundariesOnly }) => {
     window.densePage = label;
@@ -643,7 +650,7 @@ if (data.canvas) {
     postMessage({ denseFlushed: true });
   }, { capture: true });
   let poseWitness;
-  ${strictBudget ? 'const takeWitness = (' + fishPositionWitness.toString() + '); globalThis.denseCommitted = (target, patch) => { if (patch.values.tick !== undefined) poseWitness = takeWitness(target, patch); };' : ''}
+  ${strictBudget ? 'const takeWitness = (' + fishPositionWitness.toString() + '); globalThis.denseCommitted = (target, patch) => { if (patch.values.tick !== undefined) poseWitness = takeWitness(target, patch, DenseSimulationRows); };' : ''}
   (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)}, ${strictBudget ? "() => poseWitness" : "undefined"}, DenseSimulationRows);
 }`) });
       }
@@ -740,9 +747,13 @@ function assertProgress(result, elapsed, label) {
 }
 
 async function main([urlA, urlB], assets) {
-  for (const _ of [urlA, urlB]) browsers.push(await chromium.launch({
-    headless: true, ...(values['headless-shell'] ? {} : { channel: 'chromium' })
-  }));
+  const bundled = values['headless-shell'] ? undefined : 'chromium';
+  for (const [i, channel] of (channels ?? [bundled, bundled]).entries()) {
+    browsers.push(await chromium.launch({
+      headless: !values.headed, channel,
+      ...(values.headed && { args: [`--window-position=${i * 1280},0`, '--window-size=1280,920'] })
+    }));
+  }
   const graphics = await Promise.all(browsers.map(async browser => {
     const session = await browser.newBrowserCDPSession();
     try {
@@ -788,8 +799,18 @@ async function main([urlA, urlB], assets) {
   const offscreen = await Promise.all([a,b].map(page => page.evaluate(() => denseSurvey().offscreen)));
   const stopTrace = values.trace && await Promise.all(browsers.map((browser, i) => startTrace(browser, values['step-boundaries-only'], values['trace-cpu'], offscreen[i])));
   if (stopTrace) await pause(Math.max(1000, ...rates.map(rate => rate && 2000 / rate)));
+  const windows = values.headed && await Promise.all([a, b].map(page => page.evaluate(() => ({
+    left: screenX, right: screenX + outerWidth, top: screenY, bottom: screenY + outerHeight,
+    screenWidth: screen.availWidth, screenHeight: screen.availHeight, width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+    visible: document.visibilityState === 'visible'
+  }))));
+  if (windows) {
+    assert(windows[0].right <= windows[1].left && windows.every(window => window.visible &&
+      window.left >= 0 && window.right <= window.screenWidth && window.top >= 0 && window.bottom <= window.screenHeight),
+    '两个验收窗口需完整显示，且互不遮挡 ' + JSON.stringify(windows));
+  }
   const recent = observationNow();
-  await survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, browserVersion: browsers[0].version(), graphics });
+  await survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, graphics, windows });
 }
 
 async function surveyMesh(pages, urlA, urlB, assets, fixture) {
@@ -970,7 +991,7 @@ async function seedSynthetic(a, b) {
   return { joinedFish: fixture.joinedFish, archiveIds: [fixture.archiveId], seededOverlaps: fixture.seededOverlaps };
 }
 
-async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, browserVersion, graphics }) {
+async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, graphics, windows }) {
   const { firstLeads, tick: clockPhase, step } = await a.evaluate(() => {
     const { node, leader, tick, step } = denseSurvey();
     return { firstLeads: node === leader, tick, step };
@@ -1153,8 +1174,9 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
   const switched = values['switch-leader'] && await switchLeader([a, b], coordinator.node, follower.node);
   const replicaRows = Object.fromEntries(['fishes', 'chars', 'breeding', 'contacts', 'travel', 'ops', 'scenes']
     .map(field => [field, stats(received.flatMap(row => row.rows ? [row.rows[field]] : []))]));
-  const report = JSON.stringify({ count, realBackup: Boolean(backup), browserVersion, cold, joinedMs: joined - joining, settledMs: recent - joining, steadyMs: ended - recent,
-    saved, liveWire, browserProcesses: browsers.length, graphics, traceClockSkewMs, traceClockCalibration, worldStart,
+  const report = JSON.stringify({ count, realBackup: Boolean(backup), browserVersion: browsers[0].version(),
+    ...(channels && { channels, browserVersions: browsers.map(browser => browser.version()) }), cold, joinedMs: joined - joining, settledMs: recent - joining, steadyMs: ended - recent,
+    saved, liveWire, browserProcesses: browsers.length, graphics, ...(windows && { windows }), traceClockSkewMs, traceClockCalibration, worldStart,
     agreedSteps: agreed.length, matchedProofs, commonCheckpoint, checkpointError,
     bundledArchives: new Set(follower.receives.filter(sampled).flatMap(row => row.bundled || [])).size,
     separateArchiveMessages: follower.receives.filter(row => sampled(row) && row.kind === 'archiveChunk').length,

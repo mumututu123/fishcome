@@ -6,7 +6,10 @@ import { RenderInbox } from './render-inbox.js';
 import { SeaFrames } from './frame-rate.js';
 
 let world, painter, generation, dimensions, roster = [];
-const frames = new SeaFrames(paint, { readTick: () => world?.data.tick, step: CONFIG.step, canDraw: canPaint });
+const frames = new SeaFrames(paint, {
+  readTick: () => world?.data.tick, step: CONFIG.step, canDraw: canPaint,
+  stepIn: () => world?.data.tick + CONFIG.step - Date.now()
+});
 const paintedKeys = ['paintedCells', 'paintedFish', 'paintedFishOwners', 'paintedCoordinates'];
 const preparedFrames = Array.from({ length: 4 }, () => ({}));
 let slot = 0;

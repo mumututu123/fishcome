@@ -53,13 +53,16 @@ function traceInstant(ts, clock) {
   return { at: ts + clock.offsetUs, low: ts + clock.bounds[0] - 1, high: ts + clock.bounds[1] + 1 };
 }
 
-function fishPositionWitness(world, patch) {
+function fishPositionWitness(world, patch, simulationRows) {
   const frame = patch.tables.fishes?.frame, sample = [];
   if (!frame?.length) return '[]';
+  const { fishes } = world.data, rows = simulationRows.current(fishes), coordinates = {};
   const stride = Math.ceil(frame.length / 24);
   const start = Math.floor(patch.values.tick / 500) % stride;
   for (let i = start; i < frame.length; i += stride) {
-    const id = frame.idAt(i), fish = world.data.fishes[id];
+    const id = frame.idAt(i), slot = rows?.at(id);
+    const fish = slot?.frame && Object.getOwnPropertyDescriptor(fishes, id)?.get === slot.read
+      ? slot.frame.readPose(slot.index, coordinates) : fishes[id];
     sample.push(id, fish?.x, fish?.y, fish?.facing);
   }
   return JSON.stringify(sample);

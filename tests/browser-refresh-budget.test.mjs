@@ -3,6 +3,21 @@ import test from 'node:test';
 import { readPresentations, frameSummary, bothDisplays, scheduledSteps, matchStepStarts, calibrateTraceClock, traceClockSkew } from './browser-refresh-budget.cjs';
 import { decodeGraphicsTrace, readGraphicsEvents } from './offscreen-presentation.cjs';
 import budget from './browser-refresh-budget.cjs';
+import { applyResult } from '../www/simulation-client.js';
+import { SimulationRows } from '../www/simulation-rows.js';
+
+test('鱼位采样只读已提交的坐标，不展开后台鱼记录', () => {
+  const world = { data: { fishes: { a: { x: 1, y: 2, facing: 1 } } }, foodRevision: 0 };
+  const patch = applyResult(world, { foodRevision: 0, patch: { values: { tick: 500 }, tables: {
+    fishes: { set: [0], remove: [], motion: Float64Array.of(3, 4, -1, 0, 0) }
+  } } }, ['a']);
+  const frame = patch.tables.fishes.frame;
+  assert.deepEqual(JSON.parse(budget.fishPositionWitness(world, patch, SimulationRows)), ['a', 3, 4, -1]);
+  assert.equal(frame.records, undefined);
+
+  Object.defineProperty(world.data.fishes, 'a', { value: { x: 5, y: 6, facing: 1 } });
+  assert.deepEqual(JSON.parse(budget.fishPositionWitness(world, patch, SimulationRows)), ['a', 5, 6, 1]);
+});
 
 test('确认采样结束时只读取两条绘制路径的末帧，避免重读正在计时的帧', () => {
   const pageFrames = new Array(1800), ownerFrames = new Array(1800);

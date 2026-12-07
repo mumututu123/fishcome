@@ -1,14 +1,16 @@
 const frameAt60Hz = 1000 / 60;
 const presentationBudget = 20;
+const upcomingStepWindow = 5;
 
 // The browser supplies display opportunities. A committed step wakes the default
 // view; an explicit rate keeps its own phase even when it does not divide the display rate.
 export class SeaFrames {
-  constructor(draw, { readTick, step, canDraw, request = callback => requestAnimationFrame(callback) } = {}) {
+  constructor(draw, { readTick, step, stepIn, canDraw, request = callback => requestAnimationFrame(callback) } = {}) {
     this.draw = draw;
     this.request = request;
     this.readTick = readTick;
     this.step = step;
+    this.stepIn = stepIn;
     this.canDraw = canDraw;
     this.rate = null;
     this.active = true;
@@ -21,6 +23,7 @@ export class SeaFrames {
     if (this.pending !== null) cancelAnimationFrame(this.pending);
     this.pending = null;
     this.clearCommit();
+    this.reservedAfterTick = undefined;
     this.hidden = hidden;
     if (!hidden) {
       // A second switch can interrupt the first catch-up. Keep its time
@@ -55,6 +58,7 @@ export class SeaFrames {
     this.lead = 0;
     this.freshStep = false;
     this.clearCommit();
+    this.reservedAfterTick = undefined;
     this.refresh();
   }
 
@@ -62,7 +66,10 @@ export class SeaFrames {
     if (!(this.rate * this.step > 1000) || 1000 / this.rate <= presentationBudget) return;
     // Let the new positions use the due frame. Keep the previous positions
     // drawable if the result is still pending after the short wait.
-    this.pendingCommit = { id, until: now + frameAt60Hz };
+    if (this.pendingCommit?.expected) this.pendingCommit.id = id;
+    else if (this.reservedAfterTick === undefined || this.reservedAfterTick !== this.readTick?.()) {
+      this.pendingCommit = { id, until: now + frameAt60Hz };
+    }
   }
 
   clearCommit(id) {
@@ -149,16 +156,27 @@ export class SeaFrames {
     const early = interval && this.freshStep && this.deadline - now < interval;
     const refreshed = this.dirty && (!interval || this.immediate || this.snap);
     if ((refreshed || due || early) && (!this.canDraw || this.canDraw())) {
-      if (this.pendingCommit && !this.resume && !this.freshStep && !refreshed) {
-        // Leave two observed display intervals for submission and presentation.
-        const cutoff = Math.min(this.pendingCommit.until, this.lastDraw + interval + presentationBudget - 2 * displayInterval);
-        const remaining = cutoff - performance.now();
-        if (remaining > 0 && displayInterval > 0) {
-          this.commitTimer ??= setTimeout(this.releaseCommitFrame, remaining);
-          return;
+      if (!this.resume && !this.freshStep && !refreshed && displayInterval > 0) {
+        if (!this.pendingCommit && due && interval > presentationBudget && this.rate * this.step > 1000 &&
+            displayInterval * 2 < presentationBudget && this.reservedAfterTick !== this.readTick?.()) {
+          const startsIn = this.stepIn?.();
+          // Avoid submitting old positions just before the worker starts the new step.
+          if (startsIn >= 0 && startsIn <= upcomingStepWindow) {
+            this.pendingCommit = { expected: true, until: performance.now() + startsIn + frameAt60Hz };
+          }
+        }
+        if (this.pendingCommit) {
+          const intervals = this.pendingCommit.expected ? 1 : 2;
+          const cutoff = Math.min(this.pendingCommit.until, this.lastDraw + interval + presentationBudget - intervals * displayInterval);
+          const remaining = cutoff - performance.now();
+          if (remaining > 0) {
+            if (this.pendingCommit.expected) this.reservedAfterTick = this.readTick?.();
+            this.commitTimer ??= setTimeout(this.releaseCommitFrame, remaining);
+            return;
+          }
         }
       }
-      if (this.commitTimer !== undefined) this.clearCommit();
+      if (this.commitTimer !== undefined || this.pendingCommit?.expected) this.clearCommit();
       this.dirty = false;
       if (due || early) {
         // Ease back to the scheduled phase. Leave room for a missed display
