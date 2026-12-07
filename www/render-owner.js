@@ -25,6 +25,8 @@ const inbox = new RenderInbox(({ changes, swims, roster: nextRoster, startedAt }
 
 function paint(now, snap) {
   if (!world) return;
+  // Keep the current image until the replacement viewport can draw all of its visible fish.
+  if (painter.imageGeneration !== undefined && painter.imageGeneration !== generation && painter.viewport?.remaining) return;
   if (snap) painter.presentSwims(world);
   const follow = painter.follow;
   if (follow) {
@@ -48,6 +50,13 @@ function paint(now, snap) {
   if (painter.viewport?.remaining) frames.refresh(false);
 }
 
+function prepareViewport(index) {
+  if (painter.viewport !== index) return;
+  index.advance();
+  if (index.remaining) requestAnimationFrame(() => prepareViewport(index));
+  else frames.refresh(false);
+}
+
 function updateView({ dimensions, ...view }) {
   if (painter.width !== dimensions.width || painter.height !== dimensions.height || painter.dpr !== dimensions.dpr) painter.resize(dimensions);
   Object.assign(painter, view);
@@ -66,7 +75,8 @@ onmessage = ({ data }) => {
     world = new World(data.base.tick, 'draw-owner', { populate: false });
     world.data = { ...world.data, ...data.base };
     roster = [];
-    painter.cellIndex(world);
+    const index = painter.cellIndex(world);
+    if (painter.imageGeneration !== undefined && index.remaining) prepareViewport(index);
     frames.refresh(false);
   }
   if (data.active !== undefined) frames.setActive(data.active);

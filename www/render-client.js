@@ -56,9 +56,9 @@ export class RenderClient {
   }
 
   display() {
-    const ready = this.ready === this.generation && !this.renderer.scene3d;
-    this.surface.hidden = !ready;
-    this.renderer.canvas.style.opacity = ready ? '0' : '';
+    const shown = !this.renderer.scene3d && (this.ready === this.generation || !this.surface.hidden);
+    this.surface.hidden = !shown;
+    this.renderer.canvas.style.opacity = shown ? '0' : '';
   }
 
   reset(world, swims, startedAt) {
