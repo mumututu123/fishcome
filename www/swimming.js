@@ -279,9 +279,17 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   function flush() {
     if (!count) return;
     const first = batch.poses.length;
-    const finished = { rank, lastRank: rank + count, end: start + count, allWander };
-    list.push(finished);
-    byOrder[start] = finished;
+    const end = start + count, lastRank = rank + count, preceding = list.at(-1);
+    // An edit can split this step's native calls. Rejoin the installed rows
+    // for the next step when their order and intention rules agree again.
+    if (preceding?.end === start && preceding.lastRank === rank && preceding.allWander === allWander) {
+      preceding.end = end;
+      preceding.lastRank = lastRank;
+    } else {
+      const finished = { rank, lastRank, end, allWander };
+      list.push(finished);
+      byOrder[start] = finished;
+    }
     allWander = true;
     packed.advance(count, dt, rank, avoidanceOrder);
     const poses = packed.doubles, trails = packed.words, base = packed.poseOffset / 8 + rank * 5;

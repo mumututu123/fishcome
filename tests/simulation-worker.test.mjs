@@ -123,6 +123,13 @@ test('名册和鱼身不变时，只在已改鱼旁边切开原有批次', () =>
   assert.deepEqual(cut.patch.swims?.map(ids => ids.map(ref => roster[ref] ?? ref)) || [], paths);
   assert.deepEqual(Object.values(sea.data.fishes), Object.values(reference.data.fishes));
   assert.equal(checks, 0, '固定游动次序无需用编辑名单逐条查鱼');
+  assert.equal(sea.currentSwimColumns().grid.runs.list.length, 1, '重新写好的连续鱼行不必在之后的每一步重复分批');
+  sea.beginSwimBatch = begin;
+  const nextPaths = [];
+  reference.step(reference.data.tick + CONFIG.step, nextPaths);
+  const joined = worker.receive({ kind: 'step', base: sea.data.tick, names: [], foods: [] });
+  assert.deepEqual(joined.patch.swims?.map(ids => ids.map(ref => roster[ref] ?? ref)) || [], nextPaths);
+  assert.deepEqual(Object.values(sea.data.fishes), Object.values(reference.data.fishes));
 });
 
 test('顺序完整的鱼位直接使用固定行宽，稀疏编辑仍按各自的泳姿读取', () => {
