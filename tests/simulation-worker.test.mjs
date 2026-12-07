@@ -116,7 +116,7 @@ test('预订显示回调的计时器晚一帧时，仍能赶上到期的显示�
   assert.deepEqual(updates, [1500]);
 });
 
-test('普通计时器连一毫秒也会迟到时，前台通过任务队列按期唤醒', t => {
+test('到期前十四毫秒已是最后一次显示回调时，前台通过任务队列按期唤醒', t => {
   let now = 1000, frame;
   const timers = [], updates = [];
   t.mock.method(Date, 'now', () => now);
@@ -137,7 +137,7 @@ test('普通计时器连一毫秒也会迟到时，前台通过任务队列按�
     requestFrame: run => { frame = run; },
     postTask: run => timers.push({ run, at: now + 1 })
   });
-  advance(1494);
+  advance(1486);
   frame();
   advance(1499);
   assert.deepEqual(updates, [], '显示在到期前经过时不能提前结算');

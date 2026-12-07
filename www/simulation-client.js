@@ -9,7 +9,6 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 // half-second interval can fire just before a step is due, then skip a whole turn.
 export function startSimulationClock(readTick, update, { requestFrame, postTask } = {}) {
   const displayInterval = Math.ceil(1000 / 60);
-  const nearDeadline = 8;
   let frameWake;
   function observeFrame(wake) {
     const pending = frameWake;
@@ -43,13 +42,13 @@ export function startSimulationClock(readTick, update, { requestFrame, postTask 
         if (triggered) return;
         const remaining = due - Date.now();
         if (remaining <= 0) wake();
-        else if (remaining <= nearDeadline) postTask(checkDeadline);
+        else if (remaining <= displayInterval) postTask(checkDeadline);
       }
       function onFrame() {
         if (triggered) return;
         const remaining = due - Date.now();
         if (remaining <= 0 || !postTask && remaining <= 2) wake();
-        else if (postTask && !checking && remaining <= nearDeadline) {
+        else if (postTask && !checking && remaining <= displayInterval) {
           // Chromium can delay even a short timer to the next display pulse.
           // Yield to separate tasks until this deadline instead.
           checking = true;
