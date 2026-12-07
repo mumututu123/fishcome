@@ -297,7 +297,7 @@ test('到期前十四毫秒已是最后一次显示回调时，前台通过同�
   assert.deepEqual(updates, [1500], '原定时器和下一帧晚到时不能重复结算');
 });
 
-test('可异步等候时主线程只在到期前最后一毫秒轮询', async t => {
+test('可异步等候时先让出主线程，再检查最后一次显示机会', async t => {
   let now = 1000, check, release;
   const timers = [], waits = [], updates = [], port1 = {};
   t.mock.method(Date, 'now', () => now);
@@ -312,14 +312,14 @@ test('可异步等候时主线程只在到期前最后一毫秒轮询', async t 
   });
   now = 1483;
   timers.find(timer => timer.at === now).run();
-  assert.deepEqual(waits, [16]);
+  assert.deepEqual(waits, [9]);
   assert.equal(check, undefined, '异步等候期间不往页面队列发轮询消息');
 
-  now = 1499;
+  now = 1498;
   release();
   await Promise.resolve();
   assert.deepEqual(updates, []);
-  assert.equal(typeof check, 'function', '最后一毫秒仍有消息唤醒，不依赖原定时器准时');
+  now = 1499;
   check();
   assert.deepEqual(updates, []);
   now = 1500;
