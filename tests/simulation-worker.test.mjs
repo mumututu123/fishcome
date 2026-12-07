@@ -59,6 +59,20 @@ test('同一步从权威鱼行核对位置、字段顺序、旧档扩展和跨�
   }
 });
 
+test('鱼位校验从每条权威记录只读一次位置列，结果与普通记录完全相同', async () => {
+  const fish = { id: 'fish', x: 12, y: 21, facing: -1, cx: .25, cy: -0, posAt: start };
+  const observed = { ...fish }, reads = {};
+  for (const field of ['x', 'y', 'facing', 'cx', 'cy', 'posAt']) {
+    reads[field] = 0;
+    Object.defineProperty(observed, field, { get() { reads[field]++; return fish[field]; } });
+  }
+  const digest = row => new FishStepProof().records([0], () => fish.id, () => row);
+  const expected = await digest(fish);
+  assert.equal(expected.positions, '9597eb64d6a3841d7fdfc07f1deb9c4907d1972d38a85f49eb47d2ebab8e396c');
+  assert.deepEqual(await digest(observed), expected);
+  assert(Object.values(reads).every(count => count === 1), JSON.stringify(reads));
+});
+
 test('半秒时钟对齐存档步，提前醒来只等剩余时间，迟醒也不累积偏移', t => {
   let now = 1320, base = 1000, wake;
   const requested = [], updates = [];
