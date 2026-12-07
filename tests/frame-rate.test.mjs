@@ -269,3 +269,23 @@ test('切回时绘制线程先接上页面已有的鱼位，已同步的低帧�
   next(1100);
   assert.deepEqual(draws, [3000, 3000], '后台保持同步时，切回一帧后应继续遵守每秒一帧');
 });
+
+test('切回页面等待伙伴补算时，接受的新鱼位仍按个人帧率显示', () => {
+  let next, tick = 1000;
+  const drawn = [];
+  const frames = new SeaFrames(now => drawn.push({ tick, now }), {
+    readTick: () => tick,
+    step: 500,
+    request: callback => { next = callback; return 1; }
+  });
+  frames.setTab(false, { available: tick, target: tick + 60000, at: performance.timeOrigin, step: 500 });
+  frames.setRate(1);
+  next(0);
+  tick = 1500;
+  frames.committed();
+  next(100);
+  next(600);
+  assert.deepEqual(drawn, [{ tick: 1000, now: 0 }]);
+  next(1000);
+  assert.deepEqual(drawn.at(-1), { tick: 1500, now: 1000 });
+});
