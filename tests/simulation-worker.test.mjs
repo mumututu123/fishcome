@@ -96,6 +96,32 @@ test('后台输出游动轨迹时沿用移动行的序号，不再逐鱼查名�
   assert.equal(lookups, 0);
 });
 
+test('名册和鱼身不变时，只在已改鱼旁边切开原有批次', () => {
+  const reference = makeFishWorld(World, 180, CONFIG.width, { now: start, spacingX: 4 });
+  const worker = new WorkerSimulation(), roster = Object.keys(reference.data.fishes);
+  worker.receive({ kind: 'open', values: reference.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, begin = sea.beginSwimBatch;
+  worker.receive({ kind: 'step', base: start, names: [], foods: [] });
+  reference.step(start + CONFIG.step);
+  sea.data.fishes[roster[60]].cx += .875;
+  reference.data.fishes[roster[60]].cx += .875;
+  let checks = 0;
+  sea.beginSwimBatch = () => {
+    const frame = begin(), inputs = frame.inputs;
+    assert(inputs.has(roster[60]));
+    for (const index of [0, 61, 179]) inputs.add(roster[index]);
+    inputs.has = id => { checks++; return Set.prototype.has.call(inputs, id); };
+    return frame;
+  };
+  const base = reference.data.tick, paths = [];
+  reference.step(base + CONFIG.step, paths);
+  const cut = worker.receive({ kind: 'step', base, names: [], foods: [] });
+  assert.deepEqual(cut.patch.swims?.map(ids => ids.map(ref => roster[ref] ?? ref)) || [], paths);
+  assert.deepEqual(Object.values(sea.data.fishes), Object.values(reference.data.fishes));
+  assert.equal(checks, 0, '固定游动次序无需用编辑名单逐条查鱼');
+});
+
 test('顺序完整的鱼位直接使用固定行宽，稀疏编辑仍按各自的泳姿读取', () => {
   const first = { id: 'first', x: 20, y: 21, facing: 1, cx: 0, cy: 0, posAt: start };
   const second = { ...first, id: 'second', x: 30 };

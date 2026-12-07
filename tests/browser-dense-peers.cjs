@@ -1015,7 +1015,10 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
       return { commonCheckpoint };
     } catch (error) { return { checkpointError: error.message }; }
   }
-  const [traces, { commonCheckpoint, checkpointError }] = await Promise.all([closingTraces, captureCheckpoint()]);
+  // A full checkpoint can occupy the same browser and host event loops used
+  // to bracket the presentation clocks. Capture it after closing the traces.
+  const traces = await closingTraces;
+  const { commonCheckpoint, checkpointError } = await captureCheckpoint();
   const { rounds = [], error: archiveError } = await archiveResult;
   let profileSummary;
   if (profiler) {

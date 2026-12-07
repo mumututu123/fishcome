@@ -130,9 +130,22 @@ function swimWhenIdle(world, id, fish, center, now, ambient, midpoint, direction
 }
 // Pair membership changes collision order. Intersect the new order with the
 // native rows that really ran last time. Each surviving range can run in place.
-function unchangedRuns(old, packed, ordered, order, groups, inputs, waiting, captured) {
+function unchangedRuns(old, packed, ordered, order, groups, inputs, waiting, captured, previous, ordinalOf) {
   if (!old || old.shapes !== packed.shapes || !inputs) return;
-  if (old.order === order && old.groups === groups && !inputs.size && !waiting.size && !captured.size) return old.byOrder;
+  if (old.order === order && old.groups === groups) {
+    const edits = inputs.size + waiting.size + captured.size;
+    if (!edits) return old.byOrder;
+    // A few exceptions can cut the installed ranges directly. Large edit
+    // batches use the linear merge below instead of sorting every exception.
+    if (ordinalOf && edits <= Math.ceil(ordered.length / 32)) {
+      const ranks = new Set();
+      for (const ids of [inputs, waiting, captured]) for (const id of ids) {
+        const rank = previous[ordinalOf(id)] - 1;
+        if (rank >= 0) ranks.add(rank);
+      }
+      return ranks.size ? cutRuns(old.list, [...ranks].sort((a, b) => a - b)) : old.byOrder;
+    }
+  }
   const matched = [];
   let cursor = 0, current, source;
   for (let i = 0; i < ordered.length; i++) {
@@ -150,6 +163,29 @@ function unchangedRuns(old, packed, ordered, order, groups, inputs, waiting, cap
       current = matched[i] = { rank, lastRank: rank + 1, end: i + 1, allWander: before.allWander };
       source = before;
     }
+  }
+  return matched;
+}
+
+function cutRuns(runs, excluded) {
+  const matched = [];
+  let cursor = 0;
+  for (const run of runs) {
+    const offset = run.end - run.lastRank;
+    while (excluded[cursor] < run.rank) cursor++;
+    if (!(excluded[cursor] < run.lastRank)) {
+      matched[offset + run.rank] = run;
+      continue;
+    }
+    let first = run.rank;
+    function keep(end) {
+      if (first < end) matched[offset + first] = { rank: first, lastRank: end, end: offset + end, allWander: run.allWander };
+    }
+    while (excluded[cursor] < run.lastRank) {
+      keep(excluded[cursor]);
+      first = excluded[cursor++] + 1;
+    }
+    keep(run.lastRank);
   }
   return matched;
 }
@@ -171,7 +207,8 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   const avoidanceOrder = avoidance[0] | (avoidance[1] << 2) | (avoidance[2] << 4) | (avoidance[3] << 6);
   const schedule = grid.intentPlan, order = ordered === singles ? singles : layout.pairOrder?.entries;
   const oldRuns = packed && previous && packed.runs;
-  const runs = oldRuns && now > oldRuns.tick && unchangedRuns(oldRuns, packed, ordered, order, layout.groups, batch.inputs, waitingToEat, captured);
+  const runs = oldRuns && now > oldRuns.tick && unchangedRuns(oldRuns, packed, ordered, order, layout.groups,
+    batch.inputs, waitingToEat, captured, previous, world.swimOrdinal);
   const sameDirections = runs && oldRuns.schedule === schedule && oldRuns.next === schedule.next;
   const list = packed && [], byOrder = packed && [];
   const midpoint = { x: 0, y: 0 }, idleDirection = { dx: 0, dy: 0 };
