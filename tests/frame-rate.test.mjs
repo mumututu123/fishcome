@@ -136,6 +136,26 @@ test('较慢的个人帧率继续按自己的时点读取最新结算', () => {
   assert.deepEqual(drawn, [{ tick: 0, now: 0 }, { tick: 1000, now: 1010 }]);
 });
 
+test('画布已经到个人帧率时点时，等新画面备齐即可画出该帧', () => {
+  let next, ready = true;
+  const drawn = [];
+  const frames = new SeaFrames(now => drawn.push(now), {
+    canDraw: () => ready,
+    request: callback => { next = callback; return 1; }
+  });
+  frames.setRate(1);
+  next(0);
+  ready = false;
+  frames.refresh(false);
+  next(1000);
+  assert.deepEqual(drawn, [0], '保留完整的上一帧');
+  ready = true;
+  next(1005);
+  assert.deepEqual(drawn, [0, 1005], '就绪后继续使用已到期的绘制机会');
+  next(2000);
+  assert.deepEqual(drawn, [0, 1005, 2000], '余下帧率仍按原定时点');
+});
+
 test('被动刷新有新画面的海景仍按每秒一帧，操作镜头可立即呈现', () => {
   let next, tick = 0;
   const drawn = [];

@@ -229,6 +229,21 @@ test('画面依次播放已结算的横移、下潜，海域接缝上点击跟�
   assert.equal(renderer.fishPose(world, 'f', start + 125), fish);
 });
 
+test('工作线程换海后的点击仍可命中点击时所见画面里的鱼', async () => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const old = new World(0, 'draw-before', { populate: false, ambient: false });
+  old.data.fishes.f = { id: 'f' };
+  const cell = old.data.chars.c = { id: 'c', kind: 'fish', entity: 'f' };
+  const filled = { world: old, paintedLeft: 100, paintedTop: 10, paintedSize: 10,
+    paintedFish: [cell], paintedFishOwners: ['f'], paintedCoordinates: [0, 0] };
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    world: new World(500, 'draw-after', { populate: false, ambient: false }),
+    eventHit: () => null
+  });
+  assert.deepEqual(renderer.hit(2, 2, filled), { kind: 'fish', id: 'f' });
+});
+
 test('镜头跨海域接缝保留完整鱼体、点击顺序和移动后的占格', () => {
   const fish = { x: 999, y: 16, facing: 1 };
   const data = { fishes: { f: fish }, scenes: { s: { x: 0, y: 16 } }, chars: {
