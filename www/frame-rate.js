@@ -196,8 +196,8 @@ export class SeaFrames {
             // positions do not keep taking the slot just before each step.
             const offset = presentationBudget / 2 - elapsed;
             this.deadline = now + interval + offset;
-            // Leave time for the next callback and its presentation after an early draw.
-            this.lead = Math.max(0, offset + 2 * this.displayInterval - presentationBudget);
+            // Allow one refresh for the next callback and two for its presentation.
+            this.lead = Math.max(0, offset + 3 * this.displayInterval - presentationBudget);
           }
         }
       }

@@ -284,7 +284,7 @@ test('每次结算能容纳整帧数时，自选帧率的时点与已确认结�
   assert.deepEqual(drawn, [0, 42, 82]);
 });
 
-test('新鱼位提前画出后，下一个人帧为实际呈现保留一个刷新机会', t => {
+test('新鱼位提前画出后，下一个人帧吸收额外一次屏幕呈现等待', t => {
   let clock = 0, tick = 0;
   t.mock.method(performance, 'now', () => clock);
   const drawn = [], frames = new SeaFrames(now => drawn.push(now), {
@@ -297,12 +297,14 @@ test('新鱼位提前画出后，下一个人帧为实际呈现保留一个刷�
   clock = 502.84;
   assert(frames.committed());
   frames.presentCommitted(clock);
-  for (const now of [510, 518, 526, 534]) frame(now);
+  for (const now of [505.5, 513.5, 521.5, 529.5]) frame(now);
   assert.equal(drawn.at(-1), 502.84);
-  frame(542);
-  assert.equal(drawn.at(-1), 542, '跳过这个回调会让下一次实际上屏超出个人帧率预算');
-  for (const now of [550, 558, 566, 574, 582]) frame(now);
-  assert.deepEqual(drawn.slice(-3), [502.84, 542, 582]);
+  for (const now of [537.5, 545.5]) frame(now);
+  const [first, next] = drawn.slice(-2);
+  const firstPresented = first + 5, nextPresented = next + 15.9;
+  assert(nextPresented - firstPresented <= 1000 / 30 + 20, '屏幕晚呈现一次时仍应守住个人帧率预算');
+  for (const now of [553.5, 561.5, 569.5, 577.5]) frame(now);
+  assert.deepEqual(drawn.slice(-3), [502.84, 537.5, 577.5]);
 });
 
 test('屏幕刷新较慢时，结算直接使用原来的后续帧时点', t => {
