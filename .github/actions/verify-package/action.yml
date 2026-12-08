@@ -13,6 +13,15 @@ inputs:
   legacy-windows:
     description: Whether to use the historical Windows build.
     default: 'false'
+  signing-key:
+    description: Ed25519 signing key for the release build.
+    default: ''
+  public-key:
+    description: Ed25519 public key for release verification.
+    default: ''
+  require-signing:
+    description: Require paired signing keys for official releases.
+    default: 'false'
 
 runs:
   using: composite
@@ -68,7 +77,17 @@ runs:
       if: inputs.legacy-windows != 'true'
       shell: pwsh
       working-directory: source
-      run: go test ./...
+      env:
+        RELEASE_TARGET: ${{ inputs.target }}
+      run: |
+        if ($env:RELEASE_TARGET -eq 'linux') {
+          $env:CGO_ENABLED = '1'
+          go test -race ./...
+        } else {
+          go test ./...
+        }
+        if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
+        go -C ../tools/scripts/packaging test ./...
 
     - name: Build ZIP
       if: inputs.legacy-windows != 'true'
@@ -76,7 +95,14 @@ runs:
       env:
         RELEASE_VERSION: ${{ inputs.version }}
         RELEASE_TARGET: ${{ inputs.target }}
-      run: ./tools/build.ps1 -Version $env:RELEASE_VERSION -OutputDirectory ./dist/release -SourceDirectory ./source -TargetOS $env:RELEASE_TARGET
+        RELEASE_SIGNING_KEY: ${{ inputs.signing-key }}
+        RELEASE_PUBLIC_KEY: ${{ inputs.public-key }}
+        REQUIRE_SIGNING: ${{ inputs.require-signing }}
+      run: |
+        if ($env:REQUIRE_SIGNING -eq 'true' -and ([string]::IsNullOrWhiteSpace($env:RELEASE_SIGNING_KEY) -or [string]::IsNullOrWhiteSpace($env:RELEASE_PUBLIC_KEY))) {
+          throw '正式发行构建必须同时配置 RELEASE_SIGNING_KEY 和 RELEASE_PUBLIC_KEY'
+        }
+        ./tools/build.ps1 -Version $env:RELEASE_VERSION -OutputDirectory ./dist/release -SourceDirectory ./source -TargetOS $env:RELEASE_TARGET
 
     - name: Rebuild historical Windows ZIP
       if: inputs.legacy-windows == 'true'
@@ -91,6 +117,7 @@ runs:
       env:
         LEGACY_WINDOWS: ${{ inputs.legacy-windows }}
         TIDE_TEST_MODULES: ${{ github.workspace }}/source/node_modules
+        RELEASE_PUBLIC_KEY: ${{ inputs.legacy-windows != 'true' && inputs.public-key || '' }}
       run: ./tools/scripts/test-release.ps1 -ArchivePath $env:RELEASE_ARCHIVE -SourceDirectory ./source -BrowserTestPath ./tools/tests/browser-release.cjs -LegacyWindows:($env:LEGACY_WINDOWS -eq 'true')
 
     - name: Check packaging cleanup
@@ -103,16 +130,25 @@ runs:
       if: inputs.legacy-windows != 'true'
       shell: pwsh
       working-directory: source
+      env:
+        RELEASE_SIGNING_KEY: ''
+        RELEASE_PUBLIC_KEY: ''
       run: node tests/hot-update-launcher.cjs
 
     - name: Verify browser hot update
       if: inputs.legacy-windows != 'true'
       shell: pwsh
       working-directory: source
+      env:
+        RELEASE_SIGNING_KEY: ''
+        RELEASE_PUBLIC_KEY: ''
       run: node tests/hot-update.cjs
 
     - name: Verify hot update from the C# launcher
       if: inputs.target == 'windows' && inputs.legacy-windows != 'true'
       shell: pwsh
       working-directory: source
+      env:
+        RELEASE_SIGNING_KEY: ''
+        RELEASE_PUBLIC_KEY: ''
       run: node tests/hot-update-legacy-windows.cjs

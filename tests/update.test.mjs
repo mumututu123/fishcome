@@ -41,26 +41,27 @@ test('联机规则版本单一真相源双向兼容判断覆盖全部场景', ()
   assert.equal(classifyPeerCompatibility('0.2.0', { version: '0.1.1' }).action, 'connect');
 });
 
-test('GitHub Release 链接解析限定官方 HTTPS 域名并校验完整路径与版本一致性', () => {
-  const fromTag = parseGithubReleaseInput('https://github.com/acme/fishcome/releases/tag/v0.2.0-beta.1/');
+test('GitHub Release 链接解析限定官方 HTTPS 域名、官方仓库并校验完整路径与版本一致性', () => {
+  const fromTag = parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/tag/v0.2.0-beta.1/');
   assert.equal(fromTag.version, '0.2.0-beta.1');
-  assert.equal(fromTag.downloadUrl, 'https://github.com/acme/fishcome/releases/download/v0.2.0-beta.1/fishcome-0.2.0-beta.1-windows.zip');
-  assert.equal(fromTag.sourceLabel, 'https://github.com/acme/fishcome/releases/tag/v0.2.0-beta.1');
+  assert.equal(fromTag.downloadUrl, 'https://github.com/mumututu123/fishcome/releases/download/v0.2.0-beta.1/fishcome-0.2.0-beta.1-windows.zip');
+  assert.equal(fromTag.sourceLabel, 'https://github.com/mumututu123/fishcome/releases/tag/v0.2.0-beta.1');
 
-  const fromAsset = parseGithubReleaseInput('https://github.com/acme/fishcome/releases/download/v0.2.0/fishcome-0.2.0-windows.zip');
+  const fromAsset = parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/download/v0.2.0/fishcome-0.2.0-windows.zip');
   assert.equal(fromAsset.version, '0.2.0');
-  assert.equal(fromAsset.sourceLabel, 'https://github.com/acme/fishcome/releases/download/v0.2.0/fishcome-0.2.0-windows.zip');
+  assert.equal(fromAsset.sourceLabel, 'https://github.com/mumututu123/fishcome/releases/download/v0.2.0/fishcome-0.2.0-windows.zip');
 
-  assert.throws(() => parseGithubReleaseInput('http://github.com/acme/fishcome/releases/tag/v0.2.0'));
-  assert.throws(() => parseGithubReleaseInput('https://evil.example/acme/fishcome/releases/tag/v0.2.0'));
-  assert.throws(() => parseGithubReleaseInput('https://user:pass@github.com/acme/fishcome/releases/tag/v0.2.0'));
-  assert.throws(() => parseGithubReleaseInput('https://github.com:8443/acme/fishcome/releases/tag/v0.2.0'));
-  assert.throws(() => parseGithubReleaseInput('https://github.com/acme/fishcome/releases/download/v0.2.0/fishcome-0.3.0-windows.zip'));
-  assert.throws(() => parseGithubReleaseInput('https://github.com/acme/fishcome/releases/latest'));
+  assert.throws(() => parseGithubReleaseInput('https://github.com/evil/fishcome/releases/tag/v0.2.0'), /官方仓库/);
+  assert.throws(() => parseGithubReleaseInput('http://github.com/mumututu123/fishcome/releases/tag/v0.2.0'));
+  assert.throws(() => parseGithubReleaseInput('https://evil.example/mumututu123/fishcome/releases/tag/v0.2.0'));
+  assert.throws(() => parseGithubReleaseInput('https://user:pass@github.com/mumututu123/fishcome/releases/tag/v0.2.0'));
+  assert.throws(() => parseGithubReleaseInput('https://github.com:8443/mumututu123/fishcome/releases/tag/v0.2.0'));
+  assert.throws(() => parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/download/v0.2.0/fishcome-0.3.0-windows.zip'));
+  assert.throws(() => parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/latest'));
 });
 
 test('更新来源自动识别、字节进度格式化与更高版本同事筛选准确', () => {
-  const gh = detectUpdateSource('  https://github.com/acme/fishcome/releases/tag/v0.2.0  ');
+  const gh = detectUpdateSource('  https://github.com/mumututu123/fishcome/releases/tag/v0.2.0  ');
   assert.equal(gh.kind, 'github');
   assert.equal(gh.parsed.version, '0.2.0');
 
@@ -87,6 +88,18 @@ test('更新来源自动识别、字节进度格式化与更高版本同事筛�
     ['YL1.new1', '0.2.1', false],
     ['YL1.new2', '0.2.0', false]
   ]);
+});
+
+test('更新来源识别使用启动器配置的发行仓库，未配置时仍使用默认仓库', () => {
+  const customRepo = 'acme/aquarium';
+  const tag = 'https://github.com/acme/aquarium/releases/tag/v0.2.0';
+  const asset = 'https://github.com/acme/aquarium/releases/download/v0.2.0/fishcome-0.2.0-linux-amd64.zip';
+  const official = 'https://github.com/mumututu123/fishcome/releases/tag/v0.2.0';
+  assert.equal(detectUpdateSource(tag, 'linux-amd64', customRepo).parsed.downloadUrl, asset);
+  assert.equal(detectUpdateSource(asset, 'linux-amd64', customRepo).parsed.kind, 'asset');
+  assert.throws(() => detectUpdateSource(official, 'linux-amd64', customRepo), /官方仓库/);
+  assert.throws(() => detectUpdateSource(tag, 'linux-amd64'), /官方仓库/);
+  assert.equal(detectUpdateSource(official, 'linux-amd64').kind, 'github');
 });
 
 test('跨平台 assetSuffix 兼容旧启动器、按同平台挑选更新候选且不阻止异平台联机', () => {
@@ -142,16 +155,16 @@ test('跨平台 assetSuffix 兼容旧启动器、按同平台挑选更新候选�
 });
 
 test('GitHub Release 链接解析按平台生成资产名、支持本机测试地址并对异平台直链给出明确提示', () => {
-  const linuxTag = parseGithubReleaseInput('https://github.com/acme/fishcome/releases/tag/v0.2.0-beta.1/', 'linux-amd64');
+  const linuxTag = parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/tag/v0.2.0-beta.1/', 'linux-amd64');
   assert.equal(linuxTag.version, '0.2.0-beta.1');
   assert.equal(linuxTag.assetSuffix, 'linux-amd64');
-  assert.equal(linuxTag.downloadUrl, 'https://github.com/acme/fishcome/releases/download/v0.2.0-beta.1/fishcome-0.2.0-beta.1-linux-amd64.zip');
-  assert.equal(linuxTag.sourceLabel, 'https://github.com/acme/fishcome/releases/tag/v0.2.0-beta.1');
+  assert.equal(linuxTag.downloadUrl, 'https://github.com/mumututu123/fishcome/releases/download/v0.2.0-beta.1/fishcome-0.2.0-beta.1-linux-amd64.zip');
+  assert.equal(linuxTag.sourceLabel, 'https://github.com/mumututu123/fishcome/releases/tag/v0.2.0-beta.1');
 
-  const linuxAsset = parseGithubReleaseInput('https://github.com/acme/fishcome/releases/download/v0.2.0-beta.1/fishcome-0.2.0-beta.1-linux-amd64.zip', 'linux-amd64');
+  const linuxAsset = parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/download/v0.2.0-beta.1/fishcome-0.2.0-beta.1-linux-amd64.zip', 'linux-amd64');
   assert.equal(linuxAsset.version, '0.2.0-beta.1');
   assert.equal(linuxAsset.assetSuffix, 'linux-amd64');
-  assert.equal(linuxAsset.downloadUrl, 'https://github.com/acme/fishcome/releases/download/v0.2.0-beta.1/fishcome-0.2.0-beta.1-linux-amd64.zip');
+  assert.equal(linuxAsset.downloadUrl, 'https://github.com/mumututu123/fishcome/releases/download/v0.2.0-beta.1/fishcome-0.2.0-beta.1-linux-amd64.zip');
 
   const localLinuxTag = parseGithubReleaseInput('http://127.0.0.1:39999/acme/fishcome/releases/tag/v0.2.1-beta.1', 'linux-amd64');
   assert.equal(localLinuxTag.downloadUrl, 'http://127.0.0.1:39999/acme/fishcome/releases/download/v0.2.1-beta.1/fishcome-0.2.1-beta.1-linux-amd64.zip');
@@ -161,11 +174,11 @@ test('GitHub Release 链接解析按平台生成资产名、支持本机测试�
   assert.equal(localLinuxAsset.parsed.assetSuffix, 'linux-amd64');
 
   assert.throws(
-    () => parseGithubReleaseInput('https://github.com/acme/fishcome/releases/download/v0.2.0/fishcome-0.2.0-linux-amd64.zip', 'windows'),
+    () => parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/download/v0.2.0/fishcome-0.2.0-linux-amd64.zip', 'windows'),
     /Linux x64.*Windows/
   );
   assert.throws(
-    () => parseGithubReleaseInput('https://github.com/acme/fishcome/releases/download/v0.2.0/fishcome-0.2.0-windows.zip', 'linux-amd64'),
+    () => parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/download/v0.2.0/fishcome-0.2.0-windows.zip', 'linux-amd64'),
     /Windows.*Linux x64/
   );
   assert.throws(
@@ -173,7 +186,16 @@ test('GitHub Release 链接解析按平台生成资产名、支持本机测试�
     /Windows.*Linux x64/
   );
   assert.throws(
-    () => parseGithubReleaseInput('https://github.com/acme/fishcome/releases/download/v0.2.0/fishcome-0.3.0-linux-amd64.zip', 'linux-amd64'),
+    () => parseGithubReleaseInput('https://github.com/mumututu123/fishcome/releases/download/v0.2.0/fishcome-0.3.0-linux-amd64.zip', 'linux-amd64'),
     /版本不一致/
   );
+});
+
+test('native transport rules isolate legacy WebRTC peers and retain update guidance', () => {
+  const { transport, ...legacy } = WORLD_RULES;
+  assert.equal(transport, 2);
+  assert.equal(rulesCompatible(legacy), false);
+  assert.equal(classifyPeerCompatibility('0.2.0', { version: '0.1.1', rules: legacy }).action, 'block_update_peer');
+  // A newer peer with the old rule set must not connect either.
+  assert.equal(classifyPeerCompatibility('0.1.1', { version: '0.2.0', rules: legacy }).action, 'block_update_self');
 });

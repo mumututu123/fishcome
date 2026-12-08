@@ -16,14 +16,14 @@ function assertUpdateRules(installed, source, { allowRuleUpgrade = false } = {})
   }
 }
 
-async function verifyBrowserPeerUpdate(startLauncher, v1, v2, { legacyCheckpoint = false, allowRuleUpgrade = false } = {}) {
+async function verifyBrowserPeerUpdate(startLauncher, v1, v2, { legacyCheckpoint = false, allowRuleUpgrade = false, readLegacyChat } = {}) {
   // 写入 node-a 自己的 join.json，验证热更新后不被覆盖
   const preservedInvite = 'http://127.0.0.1:39999';
   const nodeAJoinPath = path.join(v1.dir, 'join.json');
   fs.writeFileSync(nodeAJoinPath, JSON.stringify({ url: preservedInvite }), 'utf8');
 
   const portA = await availablePort();
-  await startLauncher(v1.exe, portA);
+  await startLauncher(v1.exe, portA, {}, { legacy: legacyCheckpoint });
   const portB = await availablePort();
   await startLauncher(v2.exe, portB);
 
@@ -106,10 +106,17 @@ async function verifyBrowserPeerUpdate(startLauncher, v1, v2, { legacyCheckpoint
     const savedText = '打开第二页前已存档的聊天';
     await chat(page, savedText);
     async function hasSavedChat(text) {
-      const { get } = await import('./storage.js');
-      return Object.values((await get('checkpoint')).world.chats).some(record => record.body.text === text);
+      const { token } = await (await fetch('/local/meta')).json();
+      const res = await fetch('/local/world/snapshot', { headers: { 'X-Fishcome-Token': token } });
+      return res.ok && Object.values((await res.json()).chats).some(record => record.body.text === text);
     }
-    await page.waitForFunction(hasSavedChat, savedText);
+    await page.waitForFunction(legacyCheckpoint ? readLegacyChat : hasSavedChat, savedText);
+    const preservedWorld = () => {
+      const d = tide.world.data, fish = Object.values(d.fishes).find(f => f.name === '升鱼' && f.actor === tide.identity.actor);
+      return { actor: tide.identity.actor, roots: Object.keys(d.roots).sort(), fish: { id: fish.id, name: fish.name, actor: fish.actor,
+        cells: Object.values(d.chars).filter(c => c.kind === 'fish' && c.entity === fish.id).map(c => [c.id, c.ch, c.color, c.x, c.y]).sort() } };
+    };
+    const beforeUpdate = await page.evaluate(preservedWorld);
     const page2 = await context.newPage();
     page2.on('pageerror', err => errors.push(err.stack));
     await page2.goto(`http://127.0.0.1:${portA}/`);
@@ -119,10 +126,9 @@ async function verifyBrowserPeerUpdate(startLauncher, v1, v2, { legacyCheckpoint
       const firstChat = '第一页的更新前记录', secondChat = '第二页的更新前记录';
       await chat(page2, secondChat);
       await page2.waitForFunction(hasSavedChat, secondChat);
-      await page.waitForFunction(text => {
-        const prior = Object.values(tide.world.data.chats).find(record => record.body.text === text);
-        return prior && Date.now() - prior.body.t >= 1500;
-      }, savedText);
+      // The daemon timestamps a command on its simulation clock; the form
+      // throttles sends on the browser clock. Wait the actual form interval.
+      await page.waitForTimeout(1500);
       await chat(page, firstChat);
       expectedChats.push(firstChat, secondChat);
     }
@@ -151,6 +157,7 @@ async function verifyBrowserPeerUpdate(startLauncher, v1, v2, { legacyCheckpoint
     await navPromise;
     await page.waitForFunction(() => window.tide && document.getElementById('currentVersion')?.textContent?.includes('0.2.0'), undefined, { timeout: 15000 });
     assert.equal(await page.evaluate(() => tide.balance()), 18, '更新重启后余额必须保持 18');
+    assert.deepEqual(await page.evaluate(preservedWorld), beforeUpdate);
     const texts = await page.evaluate(() => Object.values(tide.world.data.chats).map(record => record.body.text));
     for (const text of expectedChats) assert(texts.includes(text), `热更新后遗失聊天：${text}`);
     await page2.waitForFunction(() => window.tide && document.getElementById('currentVersion')?.textContent?.includes('0.2.0'));
@@ -222,7 +229,7 @@ async function verifyInstallRollback(port, sourcePort, installedExe) {
     await page.locator('#checkUpdateBtn').click();
     await page.locator('#updateConfirmCard').waitFor({ state: 'visible', timeout: 15000 });
 
-    const lock = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+    const lock = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
       $ErrorActionPreference = 'Stop'
       $file = [IO.File]::Open($env:TIDE_LOCKED_EXE, 'Open', 'Read', 'Read')
       try {

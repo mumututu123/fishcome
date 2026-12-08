@@ -137,6 +137,18 @@ async function main({ root, archivesDir, buildVersion, startLauncher }) {
 
   try {
     const metaA2 = await (await fetch(`http://127.0.0.1:${portA}/local/meta`)).json();
+    assert.equal(metaA2.runningFromRoot, true, '热更新完成后应从安装根目录正式程序运行，而不是停留在临时目录');
+    const waitNoUpdateDirs = async dir => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        const left = fs.readdirSync(dir).filter(name => name.startsWith('.update-') || name.startsWith('.rollback-') || name.startsWith('.stage-'));
+        if (left.length === 0) return;
+        await new Promise(r => setTimeout(r, 150));
+      }
+      const left = fs.readdirSync(dir).filter(name => name.startsWith('.update-') || name.startsWith('.rollback-') || name.startsWith('.stage-'));
+      assert.deepEqual(left, [], '正式程序接管后应清理全部临时更新目录');
+    };
+    await waitNoUpdateDirs(v1.dir);
 
     // 拒绝非 GitHub 外部 HTTPS 域名
     const badDomain = await postLocal(portA, metaA2.token, nodeId, 'update/prepare', {
@@ -220,6 +232,9 @@ async function main({ root, archivesDir, buildVersion, startLauncher }) {
     assert.equal(applyGh.status, 200);
     const healthV3 = await waitForHealth(portA, '0.2.1-beta.1');
     assert.equal(healthV3.version, '0.2.1-beta.1');
+    const metaA3 = await (await fetch(`http://127.0.0.1:${portA}/local/meta`)).json();
+    assert.equal(metaA3.runningFromRoot, true, '二次热更新完成后仍应从安装根目录正式程序运行');
+    await waitNoUpdateDirs(v1.dir);
   } finally {
     mockServer.closeAllConnections();
     await new Promise(resolve => mockServer.close(resolve));

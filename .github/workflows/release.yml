@@ -75,10 +75,13 @@ jobs:
 
       - uses: ./tools/.github/actions/verify-package
         with:
+          signing-key: ${{ secrets.RELEASE_SIGNING_KEY }}
+          public-key: ${{ vars.RELEASE_PUBLIC_KEY }}
           source-ref: ${{ needs.resolve.outputs.commit }}
           version: ${{ needs.resolve.outputs.version }}
           target: ${{ matrix.target }}
           legacy-windows: ${{ needs.resolve.outputs.legacy }}
+          require-signing: ${{ needs.resolve.outputs.legacy != 'true' && 'true' || 'false' }}
 
       - uses: actions/upload-artifact@v6
         with:

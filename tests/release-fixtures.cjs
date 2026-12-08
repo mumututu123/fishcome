@@ -14,7 +14,7 @@ const launcherPath = process.env.TIDE_TEST_LAUNCHER || path.join(project, 'dist'
 const assetName = version => `fishcome-${version}-${windows ? 'windows' : 'linux-amd64'}.zip`;
 
 function powershell(args, options) {
-  const result = execFileSync('pwsh', ['-NoProfile', '-NonInteractive', ...args], {
+  const result = execFileSync(windows ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', ...args], {
     cwd: project, encoding: 'utf8', windowsHide: true, ...options
   });
   return result.trim();
@@ -61,6 +61,8 @@ function printVersion(exePath) {
 function makeZip(zipPath, entries) {
   powershell(['-Command', `
     $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     $entries = ConvertFrom-Json -InputObject $env:TIDE_FIXTURE_ZIP_ENTRIES
     $archive = [IO.Compression.ZipFile]::Open($env:TIDE_FIXTURE_ZIP, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -85,6 +87,8 @@ function makeZip(zipPath, entries) {
 function unpackZip(file, directory) {
   powershell(['-Command', `
     $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($env:TIDE_FIXTURE_ZIP, $env:TIDE_FIXTURE_DESTINATION)
   `], { env: { ...process.env, TIDE_FIXTURE_ZIP: file, TIDE_FIXTURE_DESTINATION: directory } });
 }
@@ -116,10 +120,14 @@ async function withReleaseFixtures(test) {
     return { dir, zip, exe };
   }
 
-  async function startLauncher(exePath, port, env = {}) {
-    const child = spawn(exePath, ['--headless', '--loopback', '--port', String(port)], {
+  async function startLauncher(exePath, port, env = {}, { legacy = false } = {}) {
+    const args = ['--headless', '--loopback', '--port', String(port)];
+    if (!legacy) args.push('--data-dir', path.join(root, `data-${port}`));
+    const child = spawn(exePath, args, {
+      // The C# launcher does not support --data-dir.
+      // Go handoffs forward this path to the replacement process.
       cwd: path.dirname(exePath), windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'],
-      env: { ...process.env, ...env }
+      env: { ...process.env, ...(legacy ? { LOCALAPPDATA: path.join(root, `legacy-${port}`) } : {}), ...env }
     });
     children.push(child);
     launches.set(port, path.dirname(exePath));

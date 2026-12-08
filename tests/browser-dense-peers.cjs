@@ -423,7 +423,7 @@ window.denseSurvey = (includeFrames = true) => ({ ...testData, frames: includeFr
   phases: window.densePhases, longTasks: window.denseLongTasks, replicaFailures: window.denseReplicaFailures,
   liveTransfers: window.denseLiveTransfers,
   orderedHistory: diagnostics.list().filter(log => log.source === 'ordered-steps').slice(-24), stoppedSessions, workerLoads,
-  proofs: window.denseProofs || [], surface: renderer.ctx.getContextAttributes?.(),
+  proofs: window.denseProofs || [], surface: (renderer.webgl?.gl ?? renderer.cpu?.ctx)?.getContextAttributes?.(),
   logs: diagnostics.list().filter(log => log.level === 'warn' || log.level === 'error').slice(-10) });
 window.denseCheckpointAt = tick => new Promise((resolve, reject) => {
   const release = subscribeSimulationChanges((target, patch) => {

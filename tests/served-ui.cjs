@@ -14,11 +14,11 @@ async function main() {
   assert(app.includes('${identity.nick} · ${shortFishId') && app.includes('renderFishGender(entry.gender, fish)'), '实际入口缺少完整昵称或性别展示');
   const stats = await fetch(base + '/fish-status.js', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
   assert(stats.ok, '实际入口缺少鱼况统计模块');
-  const plants = await fetch(base + '/seaweed.js', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-  assert(plants.ok && (await plants.text()).includes('updateSeaweed'), '实际入口缺少海草生态模块');
+  const binary = await fetch(base + '/render/binary-feed.js', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+  assert(binary.ok && (await binary.text()).includes('decodePoseFrame'), 'Native pose feed missing');
   assert(html.includes('海底会长海草'), '实际入口缺少海草玩法说明');
-  const reproduction = await fetch(base + '/breeding.js', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-  assert(reproduction.ok && (await reproduction.text()).includes('finishBreeding'), '实际入口缺少繁殖模块');
+  const panels = await fetch(base + '/ui/panels.js', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+  assert(panels.ok && (await panels.text()).includes('renderBreeding'), 'Breeding view missing');
   assert(html.includes('id="fishBreeding"') && html.includes('结伴繁殖'), '实际入口缺少繁殖状态和玩法说明');
   assert(html.includes('id="fishNameInput"') && html.includes('id="pedigreeTab"'), '实际入口缺少鱼名输入或鱼谱页签');
   const pedigree = await fetch(base + '/pedigree.js', { cache: 'no-store', signal: AbortSignal.timeout(5000) }); assert(pedigree.ok, '实际入口缺少鱼谱渲染模块');

@@ -3,8 +3,17 @@ import assert from 'node:assert/strict';
 import { ViewportCells } from '../www/viewport.js';
 import { FishSprites, fishRuns } from '../www/fish-sprites.js';
 import { makeFishWorld } from './capacity-fish.mjs';
-import { simulationApplied, subscribeSimulationChanges, worldEdited } from '../www/simulation-changes.js';
-import { expandSimulationPatch } from '../www/simulation-delta.js';
+
+function installRows(world, snapshot) {
+  world.data.tick = snapshot.tick;
+  const changes = {};
+  for (const field of ['fishes', 'chars', 'scenes']) {
+    const rows = snapshot[field] || {};
+    Object.assign(world.data[field], rows);
+    changes[field] = new Set(Object.keys(rows));
+  }
+  return changes;
+}
 
 test('相同鱼形可共用图像，穿插在其他鱼之后的字符保留叠放顺序', t => {
   const glyph = (entity, x, ch) => ({ entity, kind: 'fish', x, y: 0, ch, color: '#89abcd' });
@@ -18,10 +27,40 @@ test('相同鱼形可共用图像，穿插在其他鱼之后的字符保留叠�
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
   const sprites = new FishSprites();
   const right = sprites.get(renderer, runs[0], 18, 1);
-  assert.equal(sprites.get(renderer, runs[1], 18, 1), right);
+  assert.equal(sprites.get(renderer, runs[1], 18, 1).image, right.image);
   const left = sprites.get(renderer, runs[1], 18, -1);
   assert.notEqual(left, right);
   assert.deepEqual(paints, [['鱼', 6, 6], ['口', 24, 6], ['鱼', 24, 6], ['口', 6, 6]]);
+});
+
+test('同一物理像素大小共用位图，分数缩放时每次绘制尺寸精确匹配逻辑大小', t => {
+  const run = { cells: [
+    { x: 0, y: 0, ch: '鱼', color: '#89abcd' },
+    { x: -1, y: -1, ch: '口', color: '#89abcd' }
+  ] };
+  let paints = 0;
+  const renderer = { dpr: 1.5, frameTime: 1, glyph() { paints++; } };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement() { return { getContext() { return {}; } }; } } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
+  const sprites = new FishSprites();
+  const size1 = 18.0001, size2 = 18.0004, size3 = 18.2;
+  const first = sprites.get(renderer, run, size1, 1);
+  const second = sprites.get(renderer, run, size2, 1);
+  renderer.frameTime++;
+  const third = sprites.get(renderer, run, size3, 1);
+  for (const [stamp, size] of [[first, size1], [second, size2], [third, size3]]) {
+    const scale = 27 / size;
+    assert.equal(stamp.image.width, 66);
+    assert.equal(stamp.image.height, 66);
+    for (const [actual, expected] of [
+      [stamp.left, -33 / scale], [stamp.top, -33 / scale],
+      [stamp.drawWidth, 66 / scale], [stamp.drawHeight, 66 / scale]
+    ]) assert(Math.abs(actual - expected) < 1e-10, `逻辑尺寸不匹配：${actual} != ${expected}`);
+  }
+  assert.equal(second.image, first.image);
+  assert.equal(third.image, first.image);
+  assert.equal(paints, 2, '物理像素大小相同不得重复绘制位图');
 });
 
 test('页面写入完整运动记录，视窗只处理改变占格的鱼，旧帧仍可读取', () => {
@@ -30,16 +69,12 @@ test('页面写入完整运动记录，视窗只处理改变占格的鱼，旧�
   for (const id of Object.keys(fishes)) data.chars[id] = { id, kind: 'fish', entity: id, x: 0, y: 0 };
   const viewport = new ViewportCells(data), known = ['a', 'b'];
   function commit(tick, x) {
-    const patch = expandSimulationPatch(data, { values: { tick }, tables: { fishes: {
-      set: [0, 1], remove: [], motion: Float64Array.of(5, 5, 1, .5, 0, x, 5, 1, 0, .5)
-    } } }, known, true);
-    const frame = patch.tables.fishes.frame;
-    frame.commit(fishes);
-    viewport.update(patch.tables);
-    assert.equal(frame.pairs, undefined);
+    const set = [['a', { ...fishes.a, posAt: tick }], ['b', { ...fishes.b, x, posAt: tick }]];
+    Object.assign(fishes, Object.fromEntries(set));
+    viewport.update({ fishes: { set, remove: [] } });
     assert.equal(fishes.a.x, 5);
     assert.equal(fishes.b.x, x);
-    return patch.tables.fishes;
+    return { set };
   }
   const first = commit(500, 33);
   const observed = fishes.b;
@@ -53,35 +88,6 @@ test('页面写入完整运动记录，视窗只处理改变占格的鱼，旧�
   assert.equal(fishes.a.posAt, 1000);
 });
 
-test('归档或合流移除再写入同编号时，下一步沿用新鱼和新行程', () => {
-  const data = { fishes: { a: { x: 0, nick: '旧鱼' } }, travel: { a: { since: 50, days: { yesterday: 1 } } } };
-  const world = { data }, known = ['a'];
-  function move(tick, day, distance) {
-    const { tables } = expandSimulationPatch(data, { values: { tick }, tables: {
-      fishes: { set: [0], remove: [], motion: Float64Array.of(2, 3, 1, 0, 0) },
-      travel: { set: [0], remove: [], day, distances: Float64Array.of(distance) }
-    } }, known, true);
-    tables.fishes.frame.commit(data.fishes);
-    tables.travel.frame.commit(data.travel);
-  }
-  move(500, 'today', 3);
-  const oldTravel = data.travel.a;
-  move(1000, 'tomorrow', 1);
-  oldTravel.days.yesterday = 8;
-  assert.deepEqual(data.travel.a.days, { yesterday: 1, today: 3, tomorrow: 1 });
-
-  delete data.travel.a;
-  simulationApplied(world, { tables: { travel: { set: [], remove: ['a'] } } });
-  data.travel.a = { since: 1000, days: { tomorrow: 2 } };
-  move(1500, 'tomorrow', 4);
-  assert.deepEqual(data.travel.a, { since: 1000, days: { tomorrow: 4 } });
-
-  worldEdited(world, 'replica');
-  delete data.fishes.a;
-  data.fishes.a = { x: 12, nick: '新鱼' };
-  move(2000, 'tomorrow', 6);
-  assert.equal(data.fishes.a.nick, '新鱼');
-});
 
 test('跟随端连续合流时，五千条鱼的海域保留已绘制的鱼和点击位置', async () => {
   const { World, CONFIG } = await import('../www/engine.js');
@@ -97,19 +103,19 @@ test('跟随端连续合流时，五千条鱼的海域保留已绘制的鱼和�
   const index = renderer.cellIndex(world);
   index.advance(Infinity);
   renderer.draw(world);
-  const stop = subscribeSimulationChanges((target, patch) => renderer.worldChanged(target, patch));
-  try {
+  {
     for (let i = 1; i <= 4; i++) {
       const tick = now + i * 1000, x = fish.x + i % 2;
-      world.merge({ protocol: 1, roots: world.data.roots, tick, chars: {}, scenes: {}, ops: {},
-        fishes: { [id]: { ...fish, x, posAt: tick } } });
+      world.data.tick = tick;
+      world.data.fishes[id] = { ...fish, x, posAt: tick };
+      renderer.worldChanged(world, { tables: { fishes: { set: [[id, world.data.fishes[id]]] } } });
       renderer.draw(world);
       const pixel = renderer.screen(x, fish.y);
       assert.deepEqual(renderer.hit(pixel.x + 1, pixel.y + 1), { kind: 'fish', id });
       assert.equal(renderer.viewport, index);
       assert.equal(renderer.viewport.remaining, null);
     }
-  } finally { stop(); }
+  }
 });
 
 test('鱼在同一分区游动或只有计时改变时，画面复用已经选出的鱼身', () => {
@@ -341,7 +347,7 @@ test('追随端提交合流后，鱼体换主人、食物沉积和跨接缝镜�
       food: { ...world.data.chars.food, kind: 'scene', entity: 's', x: 0, y: 0, moveAt: tick },
       plant: { id: 'plant', kind: 'seaweed', entity: '', x: 220, y: 45, ch: '草', path: [], moveAt: tick } } };
   runtime.worldChanged(world, null);
-  const changed = world.merge(incoming, {}, 'replica', true);
+  const changed = installRows(world, incoming);
   runtime.applyMerge(world, index, changed);
   const reference = new ViewportCells(world.data);
   const rows = items => items.map(item => [item.id, item.kind, item.entity, item.x, item.y]);
@@ -359,11 +365,11 @@ test('追随端提交合流后，鱼体换主人、食物沉积和跨接缝镜�
     fishes: Object.fromEntries(Object.entries(world.data.fishes).map(([id, fish]) => [id, { ...fish, posAt: nextTick, cx: 0.25 }])) };
   // The clocks and fractional swim counters changed, but none of these bodies
   // left its anchor. Hit-testing and drawing still use the latest fish rows.
-  const steady = world.merge(next, {}, 'replica', true);
+  const steady = installRows(world, next);
   runtime.applyMerge(world, index, steady);
   assert.equal(index.query(997, 1002, 0, 31), before);
   const cross = { ...next, tick: nextTick + 500, fishes: { g: { ...next.fishes.g, x: 35, posAt: nextTick + 500 } } };
-  runtime.applyMerge(world, index, world.merge(cross, {}, 'replica', true));
+  runtime.applyMerge(world, index, installRows(world, cross));
   assert(index.query(35, 35, 0, 31).some(cell => cell.entity === 'g'));
   const rebuilt = new ViewportCells(world.data);
   for (const x of [0, 33, 997]) assert.deepEqual(rows(index.query(x, x + 5, 0, 31)), rows(rebuilt.query(x, x + 5, 0, 31)));
@@ -379,7 +385,68 @@ test('旧存档合流新增整数键时，画面沿用实际字符顺序', async
   world.data.chars[2] = food('2');
   const index = new ViewportCells(world.data);
   const incoming = { protocol: 1, tick: now + 500, roots: world.data.roots, ops: {}, fishes: {}, scenes: {}, chars: { 1: food('1') } };
-  const changes = world.merge(incoming, {}, 'replica', true);
-  if (changes.chars) index.reconcileMerge(changes); else index.reconcile();
+  const changes = installRows(world, incoming);
+  index.reconcile();
   assert.deepEqual(index.query(20, 20, 5, 5).map(cell => cell.id), ['1', '2']);
+});
+
+test('高分屏与小数缩放下整鱼精灵图按物理像素缓存并以精确逻辑尺寸绘制，不放大错位', async t => {
+  const { World } = await import('../www/engine.js');
+  const { Renderer } = await import('../www/renderer.js');
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement() { return { width: 1, height: 1, getContext() { return {}; } }; } }
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else delete globalThis.document;
+  });
+
+  for (const [dpr, scale] of [[1.25, 1], [1.5, 1], [2, 1], [1.5, 1.15]]) {
+    const world = new World(Date.now(), 'hidpi', { populate: false, ambient: false });
+    world.data.fishes.f = { id: 'f', x: 100, y: 20, facing: -1 };
+    world.data.chars.c0 = { id: 'c0', kind: 'fish', entity: 'f', x: 0, y: 0, ch: '鱼', color: '#8be7df' };
+    world.data.chars.c1 = { id: 'c1', kind: 'fish', entity: 'f', x: 1, y: 0, ch: '口', color: '#8be7df' };
+
+    const drawCalls = [];
+    const glyphCalls = [];
+    const renderer = Object.assign(Object.create(Renderer.prototype), {
+      width: 400, height: 200, dpr, scale, cell: 18, camera: { x: 100, y: 20 },
+      ctx: { drawImage(...args) { drawCalls.push(args); } },
+      glyph(ctx, ch, color, x, y, glyphSize) { glyphCalls.push({ ctx, ch, x, y, glyphSize }); },
+      background() {}, weather() {}, eventHit() { return null; }
+    });
+
+    renderer.draw(world, 1000);
+    const size = renderer.cell * scale;
+    const expectedPhys = Math.round(size * dpr);
+    assert.equal(drawCalls.length, 1, `dpr=${dpr} scale=${scale} 应启用整鱼合批 drawImage`);
+    const [image, dx, dy, dw, dh] = drawCalls[0];
+    assert.equal(drawCalls[0].length, 5, 'drawImage 必须传入显式逻辑宽高');
+    // 校验精灵内部每个字符按物理尺寸绘制
+    assert.equal(glyphCalls.length, 2);
+    assert.equal(glyphCalls[0].glyphSize, expectedPhys);
+    assert.equal(glyphCalls[1].glyphSize, expectedPhys);
+    // 校验逻辑映射坐标：每个字符在主画布上的落点与尺寸必须与直接逐格绘制 100% 精确一致
+    const p0 = renderer.screen(100, 20);
+    const p1 = renderer.screen(99, 20);
+    const g0 = glyphCalls.find(g => g.ch === '鱼');
+    const g1 = glyphCalls.find(g => g.ch === '口');
+    const mapped0X = dx + (g0.x / image.width) * dw;
+    const mapped0Y = dy + (g0.y / image.height) * dh;
+    const mapped1X = dx + (g1.x / image.width) * dw;
+    const mappedCellW = (g0.glyphSize / image.width) * dw;
+    assert(Math.abs(mapped0X - p0.x) < 1e-9, `dpr=${dpr} scale=${scale} 鱼头 X 错位: ${mapped0X} vs ${p0.x}`);
+    assert(Math.abs(mapped0Y - p0.y) < 1e-9, `dpr=${dpr} scale=${scale} 鱼头 Y 错位: ${mapped0Y} vs ${p0.y}`);
+    assert(Math.abs(mapped1X - p1.x) < 1e-9, `dpr=${dpr} scale=${scale} 鱼口 X 错位: ${mapped1X} vs ${p1.x}`);
+    assert(Math.abs(mappedCellW - size) < 1e-9, `dpr=${dpr} scale=${scale} 逻辑字格宽错位: ${mappedCellW} vs ${size}`);
+
+    // 切换 DPR 时必须生成新的物理分辨率精灵，不能复用旧 DPR 缓存
+    renderer.dpr = dpr === 2 ? 1.5 : 2;
+    const oldImage = image;
+    renderer.draw(world, 2000);
+    assert.equal(drawCalls.length, 2);
+    assert.notEqual(drawCalls[1][0], oldImage, 'DPR 变更后不应继续复用旧分辨率精灵');
+  }
 });

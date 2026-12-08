@@ -8,7 +8,7 @@ const { setTimeout: pause } = require('node:timers/promises');
 const windows = process.platform === 'win32';
 
 function runPowerShell(command, env) {
-  return execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command], {
+  return execFileSync(windows ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-NonInteractive', '-Command', command], {
     encoding: 'utf8', windowsHide: true, stdio: 'pipe', env: { ...process.env, ...env }
   }).trim();
 }
@@ -39,17 +39,21 @@ function windowsUpdateOwners(launches) {
 
 function runningLaunchers(root, launches, launcherName) {
   if (windows) {
-    const output = runPowerShell(`
+    const output = runPowerShell(String.raw`
       $prefix = $env:TIDE_FIXTURE_ROOT + [IO.Path]::DirectorySeparatorChar
       foreach ($proc in (Get-Process -ErrorAction Stop | Where-Object ProcessName -EQ $env:TIDE_FIXTURE_PROCESS)) {
         if ($proc.Path -and $proc.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $proc.Id }
       }
-      $owners = ConvertFrom-Json -AsHashtable -InputObject $env:TIDE_FIXTURE_OWNERS
-      if ($owners.Count -gt 0) {
-        foreach ($listener in (Get-NetTCPConnection -ErrorAction Stop)) {
-          if ($listener.State -ne 'Listen' -or $listener.LocalAddress -ne '127.0.0.1') { continue }
-          $recorded = $owners[[string]$listener.LocalPort]
-          if ($recorded -contains $listener.OwningProcess) { $listener.OwningProcess }
+      $owners = ConvertFrom-Json -InputObject $env:TIDE_FIXTURE_OWNERS
+      if (@($owners.PSObject.Properties).Count -gt 0) {
+        # netstat exposes the listener's owning PID without requiring a CIM session.
+        $listeners = & netstat.exe -ano -p TCP
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot read TCP listeners' }
+        foreach ($listener in $listeners) {
+          if ($listener -notmatch '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+0\.0\.0\.0:0\s+\S+\s+(\d+)\s*$') { continue }
+          $recorded = $owners.PSObject.Properties[$Matches[1]].Value
+          $listenerPID = [int]$Matches[2]
+          if ($recorded -contains $listenerPID) { $listenerPID }
         }
       }
     `, {

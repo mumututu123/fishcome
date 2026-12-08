@@ -71,19 +71,24 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
     }
     const poses = [];
     let intermediateFishCells = 0;
-    const cells = renderer.paintedFish || [];
-    const coordinates = renderer.paintedCoordinates, visible = coordinates ? cells.length : cells.length / 3;
+    const grid = renderer.webgl?.hitGrid;
+    const webglFrame = grid?.frames[(grid.next + grid.maxFrames - 1) % grid.maxFrames];
+    const cpu = renderer.cpu || renderer;
+    const cells = webglFrame?.cells ?? cpu.paintedFish ?? [];
+    const coordinates = webglFrame?.coordinates ?? cpu.paintedCoordinates;
+    const visible = webglFrame?.count ?? (coordinates ? cells.length : cells.length / 3);
+    const stride = webglFrame ? 4 : 2;
     const step = Math.max(1, Math.floor(visible / 96));
     if (trace) for (let i = 0; i < visible; i += step) {
-      const x = coordinates ? coordinates[i * 2] : cells[i * 3];
-      const y = coordinates ? coordinates[i * 2 + 1] : cells[i * 3 + 1], size = renderer.paintedSize;
+      const x = coordinates ? coordinates[i * stride] : cells[i * 3];
+      const y = coordinates ? coordinates[i * stride + 1] : cells[i * 3 + 1], size = webglFrame?.paintedSize ?? cpu.paintedSize;
       if (x + size / 2 < 0 || y + size / 2 < 0 || x + size / 2 >= renderer.width || y + size / 2 >= renderer.height) continue;
       if (checkFishPositions) {
-        const cell = cells[i], fish = args[0].data.fishes[renderer.paintedFishOwners[i]];
+        const cell = webglFrame ? args[0].data.chars[cells[i]] : cells[i], fish = args[0].data.fishes[(webglFrame?.owners ?? cpu.paintedFishOwners)[i]];
         const end = renderer.screen(fish.x + fish.facing * cell.x, fish.y + cell.y);
         if (Math.abs(x - end.x) > .01 || Math.abs(y - end.y) > .01) intermediateFishCells++;
       }
-      const glyph = (coordinates ? cells[i] : cells[i * 3 + 2]).id;
+      const glyph = webglFrame ? cells[i] : (coordinates ? cells[i] : cells[i * 3 + 2]).id;
       let ordinal = glyphIds.get(glyph);
       if (ordinal === undefined) { ordinal = glyphIds.size; glyphIds.set(glyph, ordinal); }
       // Keep exact coordinates and stable identity in a packed numeric array.

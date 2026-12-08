@@ -80,6 +80,7 @@ async function main() {
     await page.locator('#seabed').click();
     const delta = await page.evaluate(id => { const c = tide.world.data.chars[id], camera = tide.view.camera, size = 18 * tide.view.scale; return { x: -(((c.x - camera.x + 1500) % 1000 - 500) * size), y: -(c.y - camera.y) * size }; }, fixture.memory);
     await page.mouse.move(600, 500); await page.mouse.down(); await page.mouse.move(600 + delta.x, 500 + delta.y, { steps: 3 }); await page.mouse.up();
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   }
   await frameMemory(); await clickMemory(); await page.locator('#chatMemory').waitFor({ state: 'visible' }); await page.locator('#memoryDetails summary').click();
   assert.equal(await page.locator('#memoryText').textContent(), fixture.text); assert.equal(await page.locator('#memoryText script').count(), 0); assert.equal(await page.evaluate(() => window.memoryExecuted), undefined);
@@ -89,10 +90,18 @@ async function main() {
   await page.close(); page = await open(context); assert.equal(await page.evaluate(() => tide.balance()), fixture.balance); assert(await page.evaluate(async id => !!(await import('./easter-eggs.js')).ancestralGlyph(tide.world.data, id), fixture.descendant));
   const peerContext = await browser.newContext(); const peerSetup = await peerContext.newPage(); await peerSetup.goto(origin + '/welcome.html');
   await peerSetup.evaluate(async () => { const { newIdentity, set } = await import('./storage.js'); const identity = await newIdentity('彩蛋同伴'); identity.registration.joined = true; await set('identity', identity); }); await peerSetup.close();
-  const peer = await open(peerContext); await peer.locator('#connect').click(); await peer.locator('#peerUrl').fill(origin); await peer.locator('#connectionForm .primary').click();
+  let peer = await open(peerContext); await peer.locator('#connect').click(); await peer.locator('#peerUrl').fill(origin); await peer.locator('#connectionForm .primary').click();
   await peer.waitForFunction(fixture => !!tide.world.data.life.haunts[fixture.observer] && !!tide.world.data.chars[fixture.memory] && !!tide.world.data.fishes[fixture.descendant], fixture);
   assert(await peer.evaluate(async id => !!(await import('./easter-eggs.js')).ancestralGlyph(tide.world.data, id), fixture.descendant));
-  await page.close(); await peer.waitForFunction(() => tide.network.leader === tide.network.node);
+  // Both clients must agree on leadership before the elected client leaves.
+  // Closing the whole browser context releases its WebRTC transport, unlike
+  // closing a single Edge tab while its context remains alive.
+  const originalNode = await page.evaluate(() => tide.network.node), peerNode = await peer.evaluate(() => tide.network.node);
+  const elected = [originalNode, peerNode].sort()[0];
+  await Promise.all([page, peer].map(client => client.waitForFunction(id => tide.network.leader === id, elected)));
+  if (elected === originalNode) await context.close();
+  else { await peerContext.close(); peer = page; }
+  await peer.waitForFunction(() => tide.network.leader === tide.network.node, null, { timeout: 45000 });
   assert(await peer.evaluate(() => Object.values(tide.world.data.life.stories).some(s => s.kind === 'revisit')));
   await peer.setViewportSize({ width: 1440, height: 900 });
   const rendered = await peer.evaluate(async () => {

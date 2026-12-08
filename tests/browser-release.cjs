@@ -53,10 +53,17 @@ async function main() {
     const context = await browser.newContext({ acceptDownloads: true }), page = await context.newPage();
     page.on('pageerror', error => errors.push(error.stack));
     await page.goto(base + '/');
-    const script = await (await context.request.get(base + '/app.js')).text();
-    const required = [...new Set([...script.matchAll(/\$\('([^']+)'\)/g)].map(match => match[1]))];
+    // Release tooling also verifies older source checkouts that predate www/ui.
+    const uiRoot = path.join(process.env.TIDE_TEST_WWW || path.join(__dirname, '../www'), 'ui');
+    const paths = ['app.js', ...(fs.existsSync(uiRoot) ? fs.readdirSync(uiRoot).filter(name => name.endsWith('.js')).map(name => `ui/${name}`) : [])];
+    const scripts = await Promise.all(paths.map(async file => {
+      const response = await context.request.get(`${base}/${file}`);
+      assert(response.ok(), `Published UI module missing: ${file}`);
+      return response.text();
+    }));
+    const required = [...new Set(scripts.flatMap(script => [...script.matchAll(/\$\(\s*['"]([^'"]+)['"]\s*\)/g)].map(match => match[1])))];
     const missing = await page.evaluate(ids => ids.filter(id => !document.getElementById(id)), required);
-    assert.deepEqual(missing, [], 'Published HTML is missing elements required by app.js');
+    assert.deepEqual(missing, [], 'Published HTML is missing elements required by app.js or ui modules');
     await page.locator('#nickInput').fill('发布包验证');
     await page.locator('#welcomeForm .primary').click();
     await page.waitForFunction(() => window.tide && document.getElementById('worldLabel').textContent && document.getElementById('networkStatus').textContent);
