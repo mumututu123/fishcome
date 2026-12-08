@@ -327,6 +327,32 @@ test('同一条唤醒消息内读到到期时刻，不再往页面排一条消�
   assert.deepEqual(updates, [1500]);
 });
 
+test('最后一毫秒之前，每条唤醒消息只读一次系统时钟', t => {
+  let now = 1000, elapsed = 0, wallReads = 0, messages = 0;
+  const timers = [], updates = [], port1 = {};
+  t.mock.method(Date, 'now', () => { wallReads++; return now; });
+  t.mock.method(performance, 'now', () => { elapsed += 0.02; return elapsed; });
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame() {}, wakeChannel: { port1, port2: { postMessage() { messages++; } } }
+  });
+
+  now = 1483;
+  timers.find(timer => timer.at === now).run();
+  assert.equal(messages, 1);
+  now = 1498;
+  wallReads = 0;
+  port1.onmessage();
+  assert.equal(wallReads, 1);
+  assert.equal(messages, 2);
+  assert.deepEqual(updates, []);
+
+  now = 1500;
+  port1.onmessage();
+  assert.deepEqual(updates, [1500]);
+  assert.equal(messages, 2);
+});
+
 test('检查任务排队期间隐藏页面或回拨时钟时，只由实际到期的任务结算', t => {
   let now = 1000, visible = true, messages = 0;
   const timers = [], updates = [], port1 = {};
