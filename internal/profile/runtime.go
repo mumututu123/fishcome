@@ -83,6 +83,7 @@ type Runtime struct {
 	replacementPending bool
 	pendingInvite      string
 	wasOnline          bool
+	lastLeader         string
 	reconnecting       atomic.Bool
 	reconnectWG        sync.WaitGroup
 }
@@ -422,6 +423,18 @@ func (r *Runtime) Advance(now time.Time, active bool, onlineSeconds float64) err
 		r.Node.SetOnline(active)
 		if becameOnline && r.Node.Degree() == 0 && len(r.known) > 0 {
 			r.startReconnectKnownLocked()
+		}
+		if active && r.Node.Degree() > 0 {
+			if leader := r.Node.Leader(); leader != "" && leader != r.lastLeader {
+				r.lastLeader = leader
+				if r.Node.IsLeader() {
+					_ = r.broadcastSnapshot("snapshot")
+				} else {
+					_ = r.broadcast("resync", "follower")
+				}
+			}
+		} else if r.Node.Degree() == 0 {
+			r.lastLeader = ""
 		}
 	}
 	if !active {
@@ -1014,6 +1027,7 @@ func (r *Runtime) reload() error {
 		r.meshCancel()
 		r.Node.Close()
 		r.Node = nil
+		r.lastLeader = ""
 		r.enableMeshLocked(r.meshAddr)
 	}
 	if err = r.checkpoint(); err != nil {
@@ -1791,6 +1805,7 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 				r.World = remote
 				r.order = sim.FishOrder(remote)
 				r.TopologyRev++
+				r.lastLeader = h.From
 				if err = r.checkpoint(); err != nil {
 					return err
 				}

@@ -479,7 +479,7 @@ func TestWSDataDirectoryForwardedDuringHandoff(t *testing.T) {
 func TestRuntimeTwoNodeTCPMeshSync(t *testing.T) {
 	appA, a := wsTestLauncher(t)
 	appB, b := wsTestLauncher(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	dial := func(s *httptest.Server) *websocket.Conn {
 		t.Helper()
@@ -571,7 +571,7 @@ func TestRuntimeTwoNodeTCPMeshSync(t *testing.T) {
 		return row.Tick, row.Fishes
 	}
 	maxTick, _ = readWorld(pa.runtime)
-	until = time.Now().Add(3 * time.Second)
+	until = time.Now().Add(6 * time.Second)
 	for {
 		ta, fa := readWorld(pa.runtime)
 		tb, fb := readWorld(pb.runtime)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -449,4 +450,40 @@ func TestGossipHavePullsFromOtherAdvertiserIfFirstDisconnects(t *testing.T) {
 	c.receiveHave(second, wire[:10+len(d.ID)])
 	a.Close()
 	eventually(t, 500*time.Millisecond, func() bool { return c.LastSequence() == 1 })
+}
+
+func TestGossipResetSequenceClearsStaleHistoryOnLowerLeaderSeq(t *testing.T) {
+	var delivered []string
+	var mu sync.Mutex
+	n := NewNode(Config{
+		ID:                "follower",
+		HeartbeatInterval: time.Hour,
+		OnDelta: func(d Delta) {
+			mu.Lock()
+			delivered = append(delivered, fmt.Sprintf("%d:%s", d.Seq, string(d.Payload)))
+			mu.Unlock()
+		},
+	})
+	defer n.Close()
+	if err := n.BroadcastDelta("old-1", 1, []byte("stale1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.BroadcastDelta("old-2", 2, []byte("stale2")); err != nil {
+		t.Fatal(err)
+	}
+	// New leader takes over from sequence 0; stale seq 1/2 must not replay or shadow it.
+	n.ResetSequence(0)
+	if n.LastSequence() != 0 {
+		t.Fatalf("LastSequence after backwards reset = %d, want 0", n.LastSequence())
+	}
+	if err := n.BroadcastDelta("new-1", 1, []byte("fresh1")); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := append([]string(nil), delivered...)
+	mu.Unlock()
+	want := []string{"1:stale1", "2:stale2", "1:fresh1"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("delivered = %v, want %v", got, want)
+	}
 }

@@ -151,7 +151,7 @@ func TestReviewMassStarvation(t *testing.T) {
 		}
 	}
 	t.Logf("%d simultaneous losses: %v", n, elapsed)
-	if elapsed >= 15*time.Millisecond {
+	if !raceEnabled && elapsed >= 15*time.Millisecond {
 		t.Fatalf("mass starvation took %v", elapsed)
 	}
 }

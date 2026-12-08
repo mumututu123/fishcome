@@ -25,7 +25,7 @@ jobs:
       matrix:
         target: [windows, linux]
     runs-on: ${{ matrix.target == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:

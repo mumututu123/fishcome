@@ -118,7 +118,7 @@ func TestPoseFrame(t *testing.T) {
 	}
 	slices.Sort(samples)
 	t.Logf("pose encode + decode median: %s", samples[len(samples)/2])
-	if samples[len(samples)/2] >= time.Millisecond {
+	if !raceEnabled && samples[len(samples)/2] >= time.Millisecond {
 		t.Fatal("pose latency exceeds 1ms")
 	}
 }

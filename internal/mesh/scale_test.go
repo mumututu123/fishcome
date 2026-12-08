@@ -22,10 +22,16 @@ func TestMeshScale50(t *testing.T) {
 }
 
 func TestMeshScale200(t *testing.T) {
+	if raceEnabled {
+		t.Skip("200-node goroutine stress runs without -race; TestMeshScale50 covers gossip/failover under -race")
+	}
 	runMeshScale(t, 200)
 }
 
 func TestMeshScale500(t *testing.T) {
+	if raceEnabled {
+		t.Skip("500-node goroutine stress runs without -race; TestMeshScale50 covers gossip/failover under -race")
+	}
 	runMeshScale(t, 500)
 }
 

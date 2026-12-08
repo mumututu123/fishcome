@@ -822,6 +822,14 @@ func (n *Node) ResetSequence(seq uint64) {
 	n.deliveryMu.Lock()
 	defer n.deliveryMu.Unlock()
 	n.seqMu.Lock()
+	if seq < n.lastSeq {
+		// A new leader may start from a lower sequence number than the prior
+		// leader; drop stale cached deltas so they cannot shadow or replay over
+		// the new leader's stream.
+		clear(n.history[:])
+		clear(n.haves[:])
+		n.highSeq = seq
+	}
 	n.lastSeq = seq
 	if seq > n.highSeq {
 		n.highSeq = seq
