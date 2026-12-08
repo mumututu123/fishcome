@@ -271,7 +271,9 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   lifeContext(w, at, dividerScenery, groups, layout).schoolFor(middle);
   prepareDenseNeighbors(w, next);
   const resetsBeforeStep = resets;
+  reads = 0;
   const unchanged = lifeContext(w, next, new Map(dividerScenery), groups, layout);
+  assert.equal(reads, 0, '未变的占位与障碍无需再次逐鱼检查视线范围');
   assert.equal(unchanged.schoolFor(middle), undefined);
   assert.equal(resets, resetsBeforeStep, '预备时已检查过同一处障碍，结算无需重新分组');
   const oldDistant = new Map(dividerScenery).set('35,20', { scene: { id: 'far', x: 35, y: 20 }, cell: cell(0, 0) });

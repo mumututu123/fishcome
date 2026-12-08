@@ -302,7 +302,7 @@ export function prepareDenseNeighbors(world, tick, initial = false) {
   let blocked, blockers;
   const neighbors = fishNeighbors(geometry, (p, q) => clearLine(p, q, blocked, blockers), halfGrid), packed = neighbors.packedCrowd();
   if (!packed) return;
-  let schools, schoolWalls, pairs, bonds;
+  let schools, schoolSight, pairs, bonds;
   const settled = world.data.tick;
   const schoolElapsed = tick % 60000;
   // The first step can pass without a request for the new formation.
@@ -333,13 +333,13 @@ export function prepareDenseNeighbors(world, tick, initial = false) {
       blocked = walls.blocked;
       obstacles = Uint8Array.from(ordered, point => nearWall(point, walls.sectors));
       if (obstacles.includes(1)) {
-        schoolWalls = scenery;
         blockers = new Map();
+        schoolSight = { scenery, blocked, obstacles, blockers };
       }
     }
     schools = chooseSchools(world, ordered, neighbors, obstacles, false);
   }
-  geometry.prepared = { poses, revision: world.poseRevision?.(), groups: layout.groups, halfGrid, packed, tick, schools, schoolWalls, blockers, pairs, bonds };
+  geometry.prepared = { poses, revision: world.poseRevision?.(), groups: layout.groups, halfGrid, packed, tick, schools, schoolSight, pairs, bonds };
 }
 
 export function familiarFishIds(keys) {
@@ -359,30 +359,32 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
   const geometry = sharedLayout ? indexSchoolBodies(world, layout) : schoolGeometry(world, layout, world.fishValues());
   const { points, ordered, maxRadius } = geometry;
   const sortedNeighbors = new Map(), scenes = new Map();
-  const sceneryPoints = [], { blocked: blockedRows, sectors } = sightWalls(scenery);
+  const sceneryPoints = [];
   for (const { scene, cell } of scenery.values()) {
     if (world.data.ops[scene.id]?.kind === 'scene') {
       sceneryPoints.push({ id: scene.id, x: wrapX(scene.x + cell.x), y: scene.y + cell.y });
     }
   }
   const nearScenery = sceneryPoints.length ? indexPoints(sceneryPoints) : null;
-  const nearObstacle = geometry.obstacles ??= new Uint8Array(ordered.length);
   const poses = world.currentSwimColumns?.(), ready = geometry.prepared;
   const prepared = ready && ready.poses === poses && ready.groups === groups &&
     ready.revision === world.poseRevision?.() ? ready : undefined;
   geometry.prepared = undefined;
   const schools = prepared?.tick === now && prepared.schools;
-  const schoolWalls = schools && prepared.schoolWalls;
+  const schoolSight = schools ? prepared.schoolSight : undefined;
   // The movement pass may add sediment to scenery after this sight snapshot.
-  const sameSchoolWalls = schoolWalls?.size === scenery.size && keepsWalls(scenery, schoolWalls);
+  const sameSchoolWalls = schoolSight?.scenery.size === scenery.size && keepsWalls(scenery, schoolSight.scenery);
+  const checkedSight = sameSchoolWalls && schoolSight;
+  const { blocked: blockedRows, sectors } = checkedSight || sightWalls(scenery);
+  const nearObstacle = checkedSight?.obstacles ?? (geometry.obstacles ??= new Uint8Array(ordered.length));
   let firstReopened = ordered.length;
-  if (schoolWalls && !sameSchoolWalls) for (const [key, leader] of prepared.blockers) {
+  if (schoolSight && !sameSchoolWalls) for (const [key, leader] of schoolSight.blockers) {
     if (!scenery.has(key)) firstReopened = Math.min(firstReopened, leader);
   }
   const halfGrid = prepared?.halfGrid ?? readSchoolCenters(geometry, poses);
   if (!scenery.size) nearObstacle.fill(0);
-  else for (const p of points.values()) {
-    nearObstacle[p.slot] = nearWall(p, sectors);
+  else if (!checkedSight || nearScenery) for (const p of points.values()) {
+    if (!checkedSight) nearObstacle[p.slot] = nearWall(p, sectors);
     if (!nearScenery || !nearObstacle[p.slot]) continue;
     const spots = nearScenery(p, 16);
     let closest, closestDistance = 16;
