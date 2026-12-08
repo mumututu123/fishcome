@@ -31,14 +31,16 @@ export function newLife(now) { return { at: now, bonds: {}, places: {}, haunts: 
 function state(world, now) { return world.data.life ||= newLife(now); }
 export function weatherAt(data, now = data.tick) {
   const seed = data.terrain?.seed || Object.keys(data.roots).sort()[0], slot = Math.floor(now / LIFE.weatherPeriod), started = slot * LIFE.weatherPeriod;
-  const type = ['calm', 'current', 'light', 'plankton'][hash(`weather:${seed}:${slot}`) % 4], active = now >= started && now < started + LIFE.weatherDuration && type !== 'calm' && !(type === 'plankton' && started < data.roots[seed]);
+  const type = ['calm', 'current', 'light', 'plankton'][hash(`weather:${seed}:${slot}`) % 4];
+  const rootStarted = type === 'plankton' ? data.roots[seed] : undefined;
+  const active = now >= started && now < started + LIFE.weatherDuration && type !== 'calm' &&
+    (type !== 'plankton' || slot >= 0 && Number.isFinite(rootStarted) && started >= rootStarted);
   return { seed, slot, started, type: active ? type : 'calm', active, direction: hash(`current:${seed}:${slot}`) % 2 ? 1 : -1, label: active ? { current: '一阵轻轻的水流', light: '光带正在海里漫游', plankton: '浮游食物路过这片海' }[type] : '海里风平浪静' };
 }
 export function planktonSource(data, seed, slot, index) {
-  const { roots } = data, born = slot * LIFE.weatherPeriod;
-  if (!Number.isInteger(slot) || slot < 0 || !Number.isInteger(index) || index < 0 || index >= 10 ||
-      roots[seed] === undefined || born < roots[seed] || weatherAt({ roots, terrain: { seed } }, born).type !== 'plankton') return null;
-  return planktonCell(seed, slot, index);
+  if (!Number.isInteger(slot) || slot < 0 || !Number.isInteger(index) || index < 0 || index >= 10) return null;
+  const weather = weatherAt({ roots: data.roots, terrain: { seed } }, slot * LIFE.weatherPeriod);
+  return weather.seed === seed && weather.type === 'plankton' ? planktonCell(seed, slot, index) : null;
 }
 function planktonCell(seed, slot, index) {
   const id = `plankton:${seed}:${slot}:${index}`, r = hash(id);

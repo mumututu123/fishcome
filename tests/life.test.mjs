@@ -830,7 +830,16 @@ test('已确认的浮游天气一次生成全部鱼食，位置与逐条验来�
   };
   assert.deepEqual([...openPlanktonCells(sea, weather, new Set(), new Map())], expected);
   assert.equal(planktonSource({ roots: {} }, weather.seed, weather.slot, 0), null);
+  assert.equal(planktonSource(w.data, undefined, weather.slot, 0), null);
   assert.equal(planktonSource(w.data, weather.seed, weather.slot, 10), null);
+});
+test('海底来源已不在存档根表时，不登记或生成无法同步的浮游食物', () => {
+  const w = world(), at = weatherTime(w, 'plankton');
+  const { seed } = weatherAt(w.data, at);
+  delete w.data.roots[seed];
+  spawnPlankton(w, at);
+  assert.deepEqual(Object.keys(w.data.chars), []);
+  assert.deepEqual(w.data.life.bloomThrough, {});
 });
 test('每种性格都优先吃可见食物，完整环境模拟不穿鱼和地形，消费不改变', () => {
   for (const trait of ['quiet', 'social', 'deep', 'curious']) {
