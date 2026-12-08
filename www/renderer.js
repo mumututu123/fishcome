@@ -152,9 +152,10 @@ export class Renderer {
         colors.set(color, sprite);
       }
     }
-    ctx.globalAlpha = alpha;
+    const changeAlpha = alpha !== 1 || ctx.globalAlpha !== 1;
+    if (changeAlpha) ctx.globalAlpha = alpha;
     ctx.drawImage(sprite, x - pad, y - pad);
-    ctx.globalAlpha = 1;
+    if (changeAlpha) ctx.globalAlpha = 1;
   }
   background(ctx, w, h, cam, size, world = this.world) {
     ctx.fillStyle = '#04121f'; ctx.fillRect(0, 0, w, h);

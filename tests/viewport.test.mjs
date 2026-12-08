@@ -80,8 +80,13 @@ test('重复绘制同字号的鱼元直接复用字形，位图淘汰后按原�
     createElement() { return { getContext() { return { fillText() {} }; }, close() { this.closed = true; } }; }
   } });
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
-  const renderer = Object.create(Renderer.prototype), images = [];
-  const ctx = { drawImage(image) { assert(!image.closed); images.push(image); } };
+  const renderer = Object.create(Renderer.prototype), images = [], alphaWrites = [];
+  let alpha = 1;
+  const ctx = {
+    get globalAlpha() { return alpha; },
+    set globalAlpha(value) { alpha = value; alphaWrites.push(value); },
+    drawImage(image) { assert(!image.closed); images.push(image); }
+  };
   const format = t.mock.method(Number.prototype, 'toFixed', Number.prototype.toFixed);
   function draw(x) {
     renderer.glyph(ctx, '鱼', '#abcdef', x, 0, 18);
@@ -89,6 +94,7 @@ test('重复绘制同字号的鱼元直接复用字形，位图淘汰后按原�
     renderer.glyph(ctx, '鱼', '#aabbcc', x, 0, 18);
   }
   draw(0);
+  assert.deepEqual(alphaWrites, [.75, 1], '已有全不透明画布时，实色鱼元无需改写透明度');
   const initialFormats = format.mock.callCount();
   for (let x = 1; x < 4; x++) draw(x);
   assert.equal(format.mock.callCount(), initialFormats, '同字号颜色和发光不变时无需再格式化字形键');
@@ -108,6 +114,9 @@ test('重复绘制同字号的鱼元直接复用字形，位图淘汰后按原�
   legacyColor[0] = '#445566';
   renderer.glyph(ctx, '鱼', legacyColor, 0, 0, 18);
   assert.notEqual(images.at(-1), legacyImage, '旧档的颜色值变化后使用新的位图');
+  alpha = .5;
+  renderer.glyph(ctx, '鱼', '#abcdef', 0, 0, 18);
+  assert.deepEqual(alphaWrites.slice(-2), [1, 1], '画布仍是半透明时，实色鱼元先恢复不透明');
 });
 
 test('浏览器的近似一倍像素比仍以一倍绘制，真实的非整数缩放保持原样', async () => {
