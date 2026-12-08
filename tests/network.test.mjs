@@ -120,6 +120,29 @@ test('压缩大合影不占用接收结算消息的页面线程，并保留旧�
   assert.deepEqual(decoded, message);
 });
 
+test('合影压缩线程创建或运行失败时仍按原协议发出合影', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'Worker', previous); else delete globalThis.Worker; });
+  const network = new Network({ actor: 'local' });
+  const message = { kind: 'picture', body: { image: 'data:image/webp;base64,' + 'YWJj'.repeat(1000) } };
+  let terminated = 0;
+  for (const Worker of [
+    class { constructor() { throw new Error('工作线程无法创建'); } },
+    class {
+      postMessage() { queueMicrotask(() => this.onerror({ message: '工作线程加载失败' })); }
+      terminate() { terminated++; }
+    }
+  ]) {
+    Object.defineProperty(globalThis, 'Worker', { configurable: true, value: Worker });
+    const wire = await network.encode(message);
+    assert.equal(wire[0], 1);
+    const decoded = await new Response(new Blob([wire.subarray(1)]).stream()
+      .pipeThrough(new DecompressionStream('gzip'))).json();
+    assert.deepEqual(decoded, message);
+  }
+  assert.equal(terminated, 1);
+});
+
 test('直达实时帧验签后才合流，缺少基准、超大或未协商的帧仍按原协议补齐', async t => {
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const pub = await crypto.subtle.exportKey('jwk', keys.publicKey);

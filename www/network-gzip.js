@@ -4,15 +4,18 @@ export async function gzip(blob) {
 
 export async function gzipPicture(blob) {
   if (typeof Worker !== 'function') return gzip(blob);
-  const worker = new Worker(new URL('./network-gzip.js', import.meta.url), { type: 'module' });
+  let worker;
   try {
+    worker = new Worker(new URL('./network-gzip.js', import.meta.url), { type: 'module' });
     return await new Promise((resolve, reject) => {
       worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.bytes);
       worker.onerror = worker.onmessageerror = event => reject(new Error(event.message || '无法压缩世界合影'));
       worker.postMessage(blob);
     });
+  } catch {
+    return gzip(blob);
   } finally {
-    worker.terminate();
+    worker?.terminate();
   }
 }
 
