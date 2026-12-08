@@ -23,6 +23,12 @@ test('相同鱼形可共用图像，穿插在其他鱼之后的字符保留叠�
   const left = sprites.get(renderer, runs[1], 18, -1);
   assert.notEqual(left, right);
   assert.deepEqual(paints, [['鱼', 6, 6], ['口', 24, 6], ['鱼', 24, 6], ['口', 6, 6]]);
+
+  const lookup = t.mock.method(sprites.images, 'get');
+  renderer.frameTime++;
+  assert.equal(sprites.get(renderer, runs[1], 18, 1), right);
+  assert.equal(sprites.get(renderer, runs[1], 18, -1), left);
+  assert.equal(lookup.mock.callCount(), 0, '转向时直接读取同一鱼身已使用过的两面位图');
 });
 
 test('高分屏鱼眼和相邻鱼元在设备像素上合成，再按同一相位贴回画布', t => {

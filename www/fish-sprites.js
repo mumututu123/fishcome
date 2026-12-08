@@ -61,20 +61,24 @@ export class FishSprites {
       phaseY = (quarterY & 3) / 4;
     }
     const phase = phaseX + 4 * phaseY;
-    const cached = run.sprite;
+    const side = facing === 1 ? 'rightSprite' : 'leftSprite';
+    const cached = run[side];
     const sameLocation = cached?.size === size && cached.facing === facing && cached.dpr === dpr && cached.phase === phase;
     if (sameLocation && cached.image && cached.usedAt === renderer.frameTime) return cached;
     const parts = run.cells, first = parts[0];
-    const shape = run.shape ??= JSON.stringify(parts.map(c => [c.x - first.x, c.y - first.y, c.ch, c.color]));
-    const key = sameLocation ? cached.key : `${size}/${facing}/${dpr}/${phase}/${shape}`;
-    let stamp = this.images.get(key);
+    let key = cached?.key;
+    if (!sameLocation) {
+      const shape = run.shape ??= JSON.stringify(parts.map(c => [c.x - first.x, c.y - first.y, c.ch, c.color]));
+      key = `${size}/${facing}/${dpr}/${phase}/${shape}`;
+    }
+    let stamp = sameLocation && cached.image ? cached : this.images.get(key);
     if (stamp) {
       if (stamp.usedAt !== renderer.frameTime) {
         stamp.usedAt = renderer.frameTime;
         this.images.delete(key);
         this.images.set(key, stamp);
       }
-      return run.sprite = stamp;
+      return run[side] = stamp;
     }
     let left = 0, right = 0, top = 0, bottom = 0;
     for (const cell of parts) {
@@ -107,6 +111,6 @@ export class FishSprites {
       top: top - pad - phaseY / dpr, usedAt: renderer.frameTime };
     this.images.set(key, stamp);
     this.pixels += width * height;
-    return run.sprite = stamp;
+    return run[side] = stamp;
   }
 }
