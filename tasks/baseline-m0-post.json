@@ -1,0 +1,91 @@
+{
+  "sha": "ccabcc652cb6912eab9159c4a495ef8365dee402",
+  "gitDirty": true,
+  "recordedAt": "2026-12-08T06:48:13.809Z",
+  "mode": "quick",
+  "source": "synthetic",
+  "fish": 2000,
+  "chars": 18000,
+  "glyphs": [
+    "é",
+    "o",
+    "来",
+    "潮",
+    "生",
+    "鬱",
+    "鱼",
+    "龘",
+    "🌊",
+    "🐠",
+    "👨‍👩‍👧‍👦",
+    "👩‍🚀",
+    "𠮷"
+  ],
+  "browserFish": 2000,
+  "browserChars": 18000,
+  "browserGlyphs": [
+    "é",
+    "o",
+    "来",
+    "潮",
+    "生",
+    "鬱",
+    "鱼",
+    "龘",
+    "🌊",
+    "🐠",
+    "👨‍👩‍👧‍👦",
+    "👩‍🚀",
+    "𠮷"
+  ],
+  "metricNotes": {
+    "encodeGzipOnly": "Broadcast payload generation, JSON encoding and gzip; excludes wire transfer and IndexedDB persistence.",
+    "rafFrameIntervalMs": "Frame-to-frame requestAnimationFrame intervals during 2D drawing; not compositor presentation confirmation."
+  },
+  "segments": {
+    "simDirectNode": {
+      "samples": 8,
+      "p50Ms": 34.53,
+      "p95Ms": 41.14,
+      "p99Ms": 41.14,
+      "maxMs": 41.14
+    },
+    "simHourCrossingMs": 76.23,
+    "simWorkerChromium": {
+      "samples": 8,
+      "p50Ms": 4.4,
+      "p95Ms": 9.4,
+      "p99Ms": 9.4,
+      "maxMs": 9.4
+    },
+    "encodeGzipOnly": {
+      "fullJsonBytes": 7500423,
+      "fullGzipBytes": 231909,
+      "fullEncodeMs": 89.61,
+      "deltaJsonBytes": 1663410,
+      "deltaGzipBytes": 64409,
+      "deltaEncodeMs": 37.38
+    },
+    "renderCpu2dDpr15": {
+      "samples": 6,
+      "p50Ms": 0.6,
+      "p95Ms": 4.9,
+      "p99Ms": 4.9,
+      "maxMs": 4.9
+    },
+    "renderCpu3dDpr15": {
+      "samples": 5,
+      "p50Ms": 54.4,
+      "p95Ms": 61,
+      "p99Ms": 61,
+      "maxMs": 61
+    },
+    "rafFrameIntervalMs": {
+      "samples": 6,
+      "p50Ms": 16.7,
+      "p95Ms": 16.7,
+      "p99Ms": 16.7,
+      "maxMs": 16.7
+    }
+  }
+}
