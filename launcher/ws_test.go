@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -579,7 +580,10 @@ func TestRuntimeTwoNodeTCPMeshSync(t *testing.T) {
 			break
 		}
 		if time.Now().After(until) {
-			t.Fatalf("steady leader delta not synchronized: A=%d B=%d", ta, tb)
+			t.Fatalf("steady leader delta not synchronized: A=%d B=%d max=%d equalFish=%v A(leader=%q isLeader=%v deg=%d seq=%d) B(leader=%q isLeader=%v deg=%d seq=%d)",
+				ta, tb, maxTick, reflect.DeepEqual(fa, fb),
+				pa.runtime.Node.Leader(), pa.runtime.Node.IsLeader(), pa.runtime.Node.Degree(), pa.runtime.Node.LastSequence(),
+				pb.runtime.Node.Leader(), pb.runtime.Node.IsLeader(), pb.runtime.Node.Degree(), pb.runtime.Node.LastSequence())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -1181,5 +1185,37 @@ func TestLauncherDefaultOfflineAutoReconnectStaysIsolatedFromSecondary(t *testin
 	// A/p-second (online on the same launcher) must remain strictly isolated.
 	if rA2, chatsA2 := getState(srvA.URL, "p-second"); rA2 != 1 || len(chatsA2) != 0 {
 		t.Fatalf("B/p-b2 auto-reconnect leaked into online A/p-second: roots=%d chats=%v", rA2, chatsA2)
+	}
+}
+
+func TestSuspendAndResumeNativeProfilesReleasesLock(t *testing.T) {
+	app, _ := wsTestLauncher(t)
+	p, err := app.openNativeProfile("p-handoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := p.profile.Dir
+	other := profile.NewManager(filepath.Dir(filepath.Dir(dir)))
+	if _, err := other.OpenProfile("p-handoff"); !errors.Is(err, profile.ErrProfileLocked) {
+		t.Fatalf("expected ErrProfileLocked while open, got %v", err)
+	}
+	app.suspendNativeProfiles()
+	if _, err := app.openNativeProfile("p-handoff"); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("expected os.ErrClosed while suspended, got %v", err)
+	}
+	child, err := other.OpenProfile("p-handoff")
+	if err != nil {
+		t.Fatalf("child launcher could not open profile after suspend: %v", err)
+	}
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app.resumeNativeProfiles()
+	reopened, err := app.openNativeProfile("p-handoff")
+	if err != nil {
+		t.Fatalf("could not reopen profile after resume: %v", err)
+	}
+	if reopened.profile.Dir != dir {
+		t.Fatalf("reopened dir = %q, want %q", reopened.profile.Dir, dir)
 	}
 }

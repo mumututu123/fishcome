@@ -49,6 +49,110 @@ func fullShadowSnap(w *AmbientWorld, archives *ArchiveState) fullShadowSnapshot 
 	}
 }
 
+func equalPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalPathEvent(a, b PathEvent) bool {
+	return a.ID == b.ID && a.T == b.T && a.Reason == b.Reason && a.Target == b.Target &&
+		a.Rank == b.Rank && a.Birth == b.Birth && a.From == b.From && a.Before == b.Before &&
+		a.After == b.After && a.Fish == b.Fish && a.Cause == b.Cause && a.Seed == b.Seed &&
+		a.LegendReason == b.LegendReason &&
+		equalPtr(a.Slot, b.Slot) && equalPtr(a.At, b.At) && equalPtr(a.Arm, b.Arm) &&
+		equalPtr(a.Attack, b.Attack) && equalPtr(a.X, b.X) && equalPtr(a.Y, b.Y)
+}
+
+func equalGhostOrigin(a, b *GhostOrigin) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Seed == b.Seed && a.Slot == b.Slot && a.Minute == b.Minute && a.Index == b.Index &&
+		(a.Prior == nil) == (b.Prior == nil) && slices.Equal(a.Prior, b.Prior)
+}
+
+func equalCharCell(a, b *CharCell) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.ID != b.ID || a.Payer != b.Payer || a.Ch != b.Ch || a.Color != b.Color ||
+		a.Kind != b.Kind || a.Entity != b.Entity || a.X != b.X || a.Y != b.Y ||
+		a.Created != b.Created || a.MoveAt != b.MoveAt || a.EditAt != b.EditAt || a.Chat != b.Chat {
+		return false
+	}
+	aBorn := a.HasBorn || a.Born != 0 || a.Kind == "food"
+	bBorn := b.HasBorn || b.Born != 0 || b.Kind == "food"
+	if aBorn != bBorn || (aBorn && a.Born != b.Born) {
+		return false
+	}
+	aFall := a.HasFall || a.Fall != 0 || a.Kind == "food"
+	bFall := b.HasFall || b.Fall != 0 || b.Kind == "food"
+	if aFall != bFall || (aFall && a.Fall != b.Fall) {
+		return false
+	}
+	if (a.Path == nil) != (b.Path == nil) || len(a.Path) != len(b.Path) {
+		return false
+	}
+	for i := range a.Path {
+		if !equalPathEvent(a.Path[i], b.Path[i]) {
+			return false
+		}
+	}
+	return equalPtr(a.Wild, b.Wild) && equalPtr(a.SwayFromX, b.SwayFromX) &&
+		equalPtr(a.SwayAt, b.SwayAt) && equalPtr(a.EcoGraceAt, b.EcoGraceAt) &&
+		equalPtr(a.Plankton, b.Plankton) && equalGhostOrigin(a.Ghost, b.Ghost) &&
+		equalPtr(a.ChatIndex, b.ChatIndex)
+}
+
+func equalCharCells(a, b []*CharCell) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !equalCharCell(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalFishState(a, b *FishState) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.ID != b.ID || a.Actor != b.Actor || a.Nick != b.Nick || a.Name != b.Name ||
+		a.Gender != b.Gender || a.Birth != b.Birth || a.X != b.X || a.Y != b.Y ||
+		a.Facing != b.Facing || a.Created != b.Created || a.LastFed != b.LastFed ||
+		a.HungerAt != b.HungerAt || a.CX != b.CX || a.CY != b.CY || a.PosAt != b.PosAt {
+		return false
+	}
+	if a.HasLastMealAt != b.HasLastMealAt || (a.HasLastMealAt && a.LastMealAt != b.LastMealAt) {
+		return false
+	}
+	return slices.Equal(a.Parents, b.Parents)
+}
+
+func equalFishes(a, b map[string]*FishState) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, fa := range a {
+		fb, ok := b[id]
+		if !ok || !equalFishState(fa, fb) {
+			return false
+		}
+	}
+	return true
+}
+
 func checkFullShadow(t *testing.T, got, want fullShadowSnapshot) {
 	t.Helper()
 	// Marshal the typed checkpoint, excluding transient caches. Compare every
@@ -63,12 +167,23 @@ func checkFullShadow(t *testing.T, got, want fullShadowSnapshot) {
 				compare(left, right)
 				continue
 			}
-			if left.Kind() != reflect.Slice && left.Kind() != reflect.Map && left.Kind() != reflect.Struct && left.Kind() != reflect.Pointer && reflect.DeepEqual(left.Interface(), right.Interface()) {
-				continue
+			// Fast zero-allocation exact checks for the 45k-cell / 5k-fish hot
+			// tables; any mismatch falls through to the JSON diff path below.
+			switch l := left.Interface().(type) {
+			case []*CharCell:
+				if r, ok := right.Interface().([]*CharCell); ok && equalCharCells(l, r) {
+					continue
+				}
+			case map[string]*FishState:
+				if r, ok := right.Interface().(map[string]*FishState); ok && equalFishes(l, r) {
+					continue
+				}
+			default:
+				if reflect.DeepEqual(l, right.Interface()) {
+					continue
+				}
 			}
 			// Internal order caches/optional-field markers are not serialized.
-			// Compare their persisted JSON representation directly; avoid walking
-			// 45k-cell slices twice with reflect.DeepEqual on every step.
 			a, err := json.Marshal(left.Interface())
 			if err != nil {
 				t.Fatal(err)

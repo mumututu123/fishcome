@@ -1647,6 +1647,9 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		if _, err = r.persist(topology, false); err != nil {
 			return err
 		}
+		if r.Node != nil && m.d.Seq > r.Node.LastSequence() {
+			r.Node.ResetSequence(m.d.Seq)
+		}
 		topology = r.TopologyRev != viewRev
 		trails := poseTrailsForOrder(r.World, oldOrder, prior, r.order, sim.PoseTrails(r.World, oldOrder, prior))
 		r.publish(topology, trails)
@@ -1782,6 +1785,7 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 			}
 			r.publish(true, nil)
 		}
+		needJoin := false
 		if h.Kind == "snapshot" && h.From == r.Node.Leader() && !r.Node.IsLeader() {
 			// Merge verifies signed records and retains local branches. Only
 			// adopt a leader baseline if it includes all merged roots/ops/chats.
@@ -1811,12 +1815,17 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 				}
 				r.Node.ResetSequence(b.Seq)
 				r.publish(true, nil)
+			} else {
+				needJoin = true
 			}
 		}
 		if h.Actor != "" {
 			if err = r.completeReferral(h.Actor); err != nil {
 				return err
 			}
+		}
+		if needJoin {
+			return r.broadcastSnapshot("join")
 		}
 		if r.Node.IsLeader() && h.Kind == "join" {
 			return r.broadcastSnapshot("snapshot")

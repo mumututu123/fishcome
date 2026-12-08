@@ -123,14 +123,18 @@ func (op *Operation) UnmarshalJSON(raw []byte) error {
 	if err != nil {
 		return err
 	}
-	canonical, err := canonicalOperationBody(row)
-	if err != nil {
-		return err
-	}
 	// A genuine genesis row is identical to the deterministic Go struct.
 	// Keep other decoded bodies for exact proof and presence checks.
-	if row.Genesis == "" || !bytes.Equal(body, canonical) || len(row.Proof) != 0 {
+	if row.Genesis == "" || len(row.Proof) != 0 {
 		row.rawBody = body
+	} else {
+		canonical, err := canonicalOperationBody(row)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(body, canonical) {
+			row.rawBody = body
+		}
 	}
 	*op = Operation(row)
 	return nil

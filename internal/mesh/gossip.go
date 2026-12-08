@@ -61,6 +61,16 @@ func (d *DedupCache) contains(id string) bool {
 	return d.containsLocked(id)
 }
 
+func (d *DedupCache) Forget(id string) {
+	if id == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.current, id)
+	delete(d.previous, id)
+}
+
 func (d *DedupCache) rotateLocked() {
 	if elapsed := d.now().Sub(d.start); elapsed >= d.ttl {
 		generations := elapsed / d.ttl
@@ -824,8 +834,20 @@ func (n *Node) ResetSequence(seq uint64) {
 	n.seqMu.Lock()
 	if seq < n.lastSeq {
 		// A new leader may start from a lower sequence number than the prior
-		// leader; drop stale cached deltas so they cannot shadow or replay over
-		// the new leader's stream.
+		// leader, or a snapshot from the current leader may be applied after
+		// its next delta already arrived. Evict cached deltas AND forget their
+		// IDs from the dedup cache so subsequent PullResp recovery is not
+		// dropped for DedupTTL.
+		for i := range n.history {
+			if id := n.history[i].delta.ID; id != "" {
+				n.seen.Forget(id)
+			}
+		}
+		for i := range n.haves {
+			if id := n.haves[i].id; id != "" {
+				n.seen.Forget(id)
+			}
+		}
 		clear(n.history[:])
 		clear(n.haves[:])
 		n.highSeq = seq

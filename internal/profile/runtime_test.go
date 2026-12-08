@@ -1304,3 +1304,97 @@ func TestRuntimeAutoReconnectsKnownPeersOnOnline(t *testing.T) {
 		return false
 	})
 }
+
+func TestRuntimeIncompleteLeaderSnapshotTriggersJoinAndConverges(t *testing.T) {
+	now := time.UnixMilli(1796000000000)
+	m := NewManager(t.TempDir())
+	a := openRegressionRuntime(t, m, "leader-a", now)
+	defer closeRegressionRuntime(t, a)
+	b := openRegressionRuntime(t, m, "follower-b", now)
+	defer closeRegressionRuntime(t, b)
+
+	// Force deterministic leader/follower roles.
+	a.mu.Lock()
+	b.mu.Lock()
+	if a.nodeID > b.nodeID {
+		a, b = b, a
+	}
+	b.mu.Unlock()
+	a.mu.Unlock()
+
+	urlA := serveRegressionMesh(t, a)
+	b.EnableMesh("127.0.0.1:0")
+	if err := a.Advance(now, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Advance(now, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	inviteA, err := sim.EncodeInvite(urlA, a.Identity.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ConnectPeer(inviteA); err != nil {
+		t.Fatal(err)
+	}
+	waitRegressionMesh(t, func() bool {
+		return a.Node.Degree() >= 1 && b.Node.Degree() >= 1 && a.Node.IsLeader() && b.Node.Leader() == a.nodeID
+	})
+
+	// Inject a follower-only signed chat directly (simulating a dropped command)
+	// and have the leader broadcast an incomplete snapshot without it.
+	b.mu.Lock()
+	roots := make([]string, 0, len(b.World.Roots))
+	for id := range b.World.Roots {
+		roots = append(roots, id)
+	}
+	slices.Sort(roots)
+	rawChat, err := b.signEnvelope("chat", newID(), sim.ChatBody{Text: "follower-only-msg", Nick: "节点B", T: b.now, Roots: roots})
+	if err != nil {
+		b.mu.Unlock()
+		t.Fatal(err)
+	}
+	var localOnly sim.ChatMessage
+	if err := json.Unmarshal(rawChat, &localOnly); err != nil {
+		b.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := b.World.AddChat(&localOnly); err != nil {
+		b.mu.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := b.persist(true, true); err != nil {
+		b.mu.Unlock()
+		t.Fatal(err)
+	}
+	b.mu.Unlock()
+
+	a.mu.Lock()
+	err = a.broadcastSnapshot("snapshot")
+	a.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Follower must respond with "join" so leader merges the missing chat and
+	// replies with a complete baseline, allowing steady-state step sync.
+	waitRegressionMesh(t, func() bool {
+		a.mu.Lock()
+		_, hasChat := a.World.Chats[localOnly.ID]
+		a.mu.Unlock()
+		return hasChat
+	})
+	stepAt := now.Add(time.Second)
+	if err := a.Advance(stepAt, true, 1); err != nil {
+		t.Fatal(err)
+	}
+	waitRegressionMesh(t, func() bool {
+		a.mu.Lock()
+		ta := a.World.Tick
+		a.mu.Unlock()
+		b.mu.Lock()
+		tb := b.World.Tick
+		b.mu.Unlock()
+		return ta == stepAt.UnixMilli() && tb == ta
+	})
+}

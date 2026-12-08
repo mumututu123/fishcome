@@ -106,26 +106,50 @@ func (p *nativeProfile) disconnect() {
 }
 
 func (app *launcher) openNativeProfile(id string) (*nativeProfile, error) {
-	app.nativeMu.Lock()
-	defer app.nativeMu.Unlock()
-	if app.nativeClosed {
-		return nil, os.ErrClosed
-	}
-	if p := app.nativeProfiles[id]; p != nil {
-		return p, nil
-	}
-	if app.nativeManager == nil {
-		root, err := profile.ResolveDataRoot(app.cfg.dataDir, app.cfg.port)
-		if err != nil {
-			return nil, err
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	var opened *profile.Profile
+	for {
+		app.nativeMu.Lock()
+		if app.nativeClosed || app.nativeSuspended {
+			app.nativeMu.Unlock()
+			return nil, os.ErrClosed
 		}
-		app.nativeManager = profile.NewManager(root)
-		app.nativeProfiles = make(map[string]*nativeProfile)
-	}
-	opened, err := app.nativeManager.OpenProfile(id)
-	if err != nil {
+		if p := app.nativeProfiles[id]; p != nil {
+			app.nativeMu.Unlock()
+			return p, nil
+		}
+		if app.nativeManager == nil {
+			root, err := profile.ResolveDataRoot(app.cfg.dataDir, app.cfg.port)
+			if err != nil {
+				app.nativeMu.Unlock()
+				return nil, err
+			}
+			app.nativeManager = profile.NewManager(root)
+		}
+		if app.nativeProfiles == nil {
+			app.nativeProfiles = make(map[string]*nativeProfile)
+		}
+		var err error
+		opened, err = app.nativeManager.OpenProfile(id)
+		if err == nil {
+			break
+		}
+		app.nativeMu.Unlock()
+		if errors.Is(err, profile.ErrProfileLocked) && time.Now().Before(deadline) {
+			ctx := app.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+				continue
+			}
+		}
 		return nil, err
 	}
+	defer app.nativeMu.Unlock()
 	ctx := app.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -213,11 +237,7 @@ func (app *launcher) beginUpdateLeaseGrace(grace time.Duration) {
 	}
 }
 
-func (app *launcher) Close() error {
-	app.closeListener()
-	app.nativeMu.Lock()
-	defer app.nativeMu.Unlock()
-	app.nativeClosed = true
+func (app *launcher) closeNativeProfilesLocked() error {
 	var err error
 	for _, p := range app.nativeProfiles {
 		p.cancel()
@@ -236,6 +256,32 @@ func (app *launcher) Close() error {
 	}
 	app.nativeProfiles = nil
 	return err
+}
+
+func (app *launcher) suspendNativeProfiles() {
+	app.nativeMu.Lock()
+	defer app.nativeMu.Unlock()
+	app.nativeSuspended = true
+	if err := app.closeNativeProfilesLocked(); err != nil {
+		log.Print(err)
+	}
+}
+
+func (app *launcher) resumeNativeProfiles() {
+	app.nativeMu.Lock()
+	defer app.nativeMu.Unlock()
+	if !app.nativeClosed {
+		app.nativeSuspended = false
+	}
+}
+
+func (app *launcher) Close() error {
+	app.closeListener()
+	app.nativeMu.Lock()
+	defer app.nativeMu.Unlock()
+	app.nativeClosed = true
+	app.nativeSuspended = true
+	return app.closeNativeProfilesLocked()
 }
 
 func (app *launcher) serveWS(w http.ResponseWriter, r *http.Request) {

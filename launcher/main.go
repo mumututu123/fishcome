@@ -49,6 +49,7 @@ type launcher struct {
 	nativeManager               *profile.Manager
 	nativeProfiles              map[string]*nativeProfile
 	nativeClosed                bool
+	nativeSuspended             bool
 	leaseClock                  profile.Clock
 	leaseTickInterval           time.Duration
 	onMeshConnect               func(*mesh.Conn)
@@ -169,6 +170,7 @@ func run(cfg config) (int, error) {
 	app.refreshURLs()
 	app.joinURL = loadJoin(root, true)
 	app.update = newUpdater(app)
+	app.update.loadRollbackError()
 	app.assets = newAssetManager(app)
 
 	retry := time.Duration(0)

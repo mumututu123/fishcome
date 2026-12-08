@@ -21,6 +21,18 @@ import (
 
 var stageID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
+func (u *updater) loadRollbackError() {
+	if u.app.cfg.handoffTarget != "" || u.app.cfg.handoffFinal {
+		return
+	}
+	if msg, err := os.ReadFile(filepath.Join(u.app.root, ".update-error")); err == nil {
+		u.mu.Lock()
+		u.failed = true
+		u.state.Phase, u.state.Error = "failed", string(msg)
+		u.mu.Unlock()
+	}
+}
+
 func (u *updater) initialize() {
 	root := u.app.root
 	if u.app.cfg.handoffTarget != "" {
@@ -120,6 +132,7 @@ func (u *updater) handoff(state updateRecord) {
 	nonce := updateID()
 	u.app.beginUpdateLeaseGrace(20 * time.Second)
 	u.app.closeListener()
+	u.app.suspendNativeProfiles()
 	cmd := u.childCommand(filepath.Join(state.stage, executableName()), "--handoff-target", u.app.root, "--handoff-parent", strconv.Itoa(os.Getpid()), "--handoff-nonce", nonce)
 	err := cmd.Start()
 	if err == nil {
@@ -137,6 +150,7 @@ func (u *updater) handoff(state updateRecord) {
 	u.mu.Lock()
 	u.state.Phase, u.state.stage, u.state.Error = "failed", "", "新版本启动失败，已恢复旧版本："+err.Error()
 	u.mu.Unlock()
+	u.app.resumeNativeProfiles()
 	if restoreErr := u.app.listen(5 * time.Second); restoreErr != nil {
 		u.mu.Lock()
 		u.state.Error = "新版本启动失败，旧版本无法重新监听：" + restoreErr.Error()
@@ -224,6 +238,7 @@ func (u *updater) completeHandoff() {
 	// The stage still has its own executable and web assets. Keep serving them
 	// rather than abandoning the user or claiming an incomplete rollback succeeded.
 	app.closeListener()
+	app.resumeNativeProfiles()
 	listenErr := app.listen(5 * time.Second)
 	if listenErr != nil {
 		err = errors.Join(err, fmt.Errorf("临时程序无法重新监听：%w", listenErr))
@@ -263,6 +278,7 @@ func (u *updater) restartRestoredLauncher(cause error) error {
 	}
 	app.beginUpdateLeaseGrace(20 * time.Second)
 	app.closeListener()
+	app.suspendNativeProfiles()
 	cmd := u.childCommand(original)
 	if err := cmd.Start(); err != nil {
 		return err
@@ -313,6 +329,7 @@ func (u *updater) relaunchCanonical() error {
 	finalNonce := updateID()
 	app.beginUpdateLeaseGrace(20 * time.Second)
 	app.closeListener()
+	app.suspendNativeProfiles()
 	cmd := u.childCommand(canonical, "--handoff-final", "--handoff-stage-pid", strconv.Itoa(os.Getpid()), "--handoff-nonce", finalNonce)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("无法启动正式路径程序：%w", err)

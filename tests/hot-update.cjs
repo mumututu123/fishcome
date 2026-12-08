@@ -220,6 +220,8 @@ async function verifyInstallRollback(port, sourcePort, installedExe) {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
+    const rollbackErrors = [];
+    page.on('pageerror', error => rollbackErrors.push(error.message));
     await page.goto(base);
     await page.locator('#nickInput').fill('替换失败验证');
     await page.locator('#welcomeForm .primary').click();
@@ -248,7 +250,21 @@ async function verifyInstallRollback(port, sourcePort, installedExe) {
       const reloaded = page.waitForNavigation({ timeout: 20000 });
       await page.locator('#applyUpdateBtn').click();
       await reloaded;
-      await page.waitForFunction(() => window.tide && document.querySelector('#currentVersion').textContent.includes('0.2.0'));
+      try {
+        await page.waitForFunction(() => window.tide && document.querySelector('#currentVersion').textContent.includes('0.2.0'));
+      } catch (err) {
+        const diag = await page.evaluate(() => ({
+          hasTide: Boolean(window.tide),
+          version: document.querySelector('#currentVersion')?.textContent || '',
+          network: document.querySelector('#networkStatus')?.textContent || '',
+          welcomeOpen: Boolean(document.querySelector('#welcomeDialog')?.open),
+          overlayOpen: Boolean(document.querySelector('#updateOverlay')?.open),
+          profileId: (() => { try { return localStorage.getItem('tide.profileId'); } catch { return null; } })()
+        })).catch(e => ({ evalErr: e.message }));
+        const healthNow = await fetch(base + '/health').then(r => r.text()).catch(e => e.message);
+        console.error('verifyInstallRollback timeout diag:', JSON.stringify({ diag, rollbackErrors, healthNow }));
+        throw err;
+      }
       const health = await waitForHealth(port, '0.2.0');
       assert.equal(health.handoffFailed, true);
       assert.equal(printVersion(installedExe).version, '0.2.0');

@@ -487,3 +487,46 @@ func TestGossipResetSequenceClearsStaleHistoryOnLowerLeaderSeq(t *testing.T) {
 		t.Fatalf("delivered = %v, want %v", got, want)
 	}
 }
+
+func TestGossipResetSequenceForgetsEvictedDeltaIDsForPull(t *testing.T) {
+	var delivered []uint64
+	var mu sync.Mutex
+	leader := NewNode(Config{ID: "a-leader", Online: true, HeartbeatInterval: time.Hour})
+	defer leader.Close()
+	follower := NewNode(Config{
+		ID:                "b-follower",
+		Online:            true,
+		HeartbeatInterval: time.Hour,
+		OnDelta: func(d Delta) {
+			mu.Lock()
+			delivered = append(delivered, d.Seq)
+			mu.Unlock()
+		},
+	})
+	defer follower.Close()
+	connectNodes(t, leader, follower)
+
+	// Leader broadcasts seq=1 and follower receives it before applying an earlier seq=0 snapshot.
+	if err := leader.BroadcastDelta("step-1", 1, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, time.Second, func() bool { return follower.LastSequence() == 1 })
+
+	// Applying a seq=0 snapshot resets sequence backward and evicts step-1.
+	follower.ResetSequence(0)
+	if follower.LastSequence() != 0 {
+		t.Fatalf("LastSequence = %d, want 0", follower.LastSequence())
+	}
+
+	// Leader now broadcasts seq=2; follower must pull step-1 (same ID) and advance through seq=2.
+	if err := leader.BroadcastDelta("step-2", 2, []byte("two")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, time.Second, func() bool { return follower.LastSequence() == 2 })
+	mu.Lock()
+	got := append([]uint64(nil), delivered...)
+	mu.Unlock()
+	if len(got) < 3 || got[len(got)-2] != 1 || got[len(got)-1] != 2 {
+		t.Fatalf("expected pull recovery of seq 1 then 2, got %v", got)
+	}
+}
