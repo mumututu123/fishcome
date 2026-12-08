@@ -170,54 +170,56 @@ export class SeaFrames {
     const due = interval && now + 0.1 >= this.deadline - this.lead;
     const early = interval && this.freshStep && this.deadline - now < interval;
     const refreshed = this.dirty && (!interval || this.immediate || this.snap);
-    if ((refreshed || due || early) && (!this.canDraw || this.canDraw())) {
-      if (!this.resume && !this.freshStep && !refreshed && reservationInterval > 0) {
-        if (!this.pendingCommit && due && interval > presentationBudget && this.rate * this.step > 1000 &&
-            reservationInterval * 2 < presentationBudget && this.reservedAfterTick !== this.readTick?.()) {
-          const startsIn = this.stepIn?.();
-          // Avoid submitting old positions just before the worker starts the new step.
-          if (startsIn >= 0 && startsIn <= upcomingStepWindow) {
-            this.pendingCommit = { expected: true, until: performance.now() + startsIn + frameAt60Hz };
-          }
-        }
-        if (this.pendingCommit) {
-          const intervals = this.pendingCommit.expected ? 1 : 2;
-          const cutoff = Math.min(this.pendingCommit.until, this.lastDraw + interval + presentationBudget - intervals * reservationInterval);
-          const remaining = cutoff - performance.now();
-          if (remaining > 0) {
-            if (this.pendingCommit.expected) this.reservedAfterTick = this.readTick?.();
-            this.commitTimer ??= setTimeout(this.releaseCommitFrame, remaining);
-            return;
-          }
+    if (!refreshed && !due && !early) return;
+    if (this.canDraw && !this.canDraw()) return;
+
+    if (!this.resume && !this.freshStep && !refreshed && reservationInterval > 0) {
+      if (!this.pendingCommit && due && interval > presentationBudget && this.rate * this.step > 1000 &&
+          reservationInterval * 2 < presentationBudget && this.reservedAfterTick !== this.readTick?.()) {
+        const startsIn = this.stepIn?.();
+        // Avoid submitting old positions just before the worker starts the new step.
+        if (startsIn >= 0 && startsIn <= upcomingStepWindow) {
+          this.pendingCommit = { expected: true, until: performance.now() + startsIn + frameAt60Hz };
         }
       }
-      if (this.commitTimer !== undefined || this.pendingCommit?.expected) this.clearCommit();
-      this.dirty = false;
-      if (due || early) {
-        // Ease back to the scheduled phase. Leave room for a missed display
-        // pulse so returning from an early frame does not leave a visible gap.
-        this.lead = Math.max(0, this.deadline - now - interval / 8);
-        const missed = Math.max(0, Math.floor((now + 0.1 - this.deadline) / interval));
-        this.deadline = this.deadline ? this.deadline + (missed + 1) * interval : now + interval;
-        if (this.freshStep && interval > presentationBudget && this.displayInterval * 2 < presentationBudget &&
-            this.rate * this.step > 1000 && this.rate * this.step % 1000 === 0) {
-          const elapsed = this.step - this.stepIn?.();
-          if (elapsed >= 0 && elapsed <= presentationBudget) {
-            // Align recurring frame slots with the settlement clock so old
-            // positions do not keep taking the slot just before each step.
-            const offset = presentationBudget / 2 - elapsed;
-            this.deadline = now + interval + offset;
-            // Allow one refresh for the next callback and two for its presentation.
-            this.lead = Math.max(0, offset + 3 * this.displayInterval - presentationBudget);
-          }
+      if (this.pendingCommit) {
+        const intervals = this.pendingCommit.expected ? 1 : 2;
+        const cutoff = Math.min(this.pendingCommit.until, this.lastDraw + interval + presentationBudget - intervals * reservationInterval);
+        const remaining = cutoff - performance.now();
+        if (remaining > 0) {
+          if (this.pendingCommit.expected) this.reservedAfterTick = this.readTick?.();
+          this.commitTimer ??= setTimeout(this.releaseCommitFrame, remaining);
+          return;
         }
       }
-      this.freshStep = false;
-      const snap = this.snap || Boolean(this.resume);
-      this.snap = this.immediate = false;
-      this.draw(now, snap);
-      this.lastDraw = Math.max(now, performance.now());
-      this.settledTick = this.readTick?.();
     }
+
+    if (this.commitTimer !== undefined || this.pendingCommit?.expected) this.clearCommit();
+    this.dirty = false;
+    if (due || early) {
+      // Ease back to the scheduled phase. Leave room for a missed display
+      // pulse so returning from an early frame does not leave a visible gap.
+      this.lead = Math.max(0, this.deadline - now - interval / 8);
+      const missed = Math.max(0, Math.floor((now + 0.1 - this.deadline) / interval));
+      this.deadline = this.deadline ? this.deadline + (missed + 1) * interval : now + interval;
+      if (this.freshStep && interval > presentationBudget && this.displayInterval * 2 < presentationBudget &&
+          this.rate * this.step > 1000 && this.rate * this.step % 1000 === 0) {
+        const elapsed = this.step - this.stepIn?.();
+        if (elapsed >= 0 && elapsed <= presentationBudget) {
+          // Align recurring frame slots with the settlement clock so old
+          // positions do not keep taking the slot just before each step.
+          const offset = presentationBudget / 2 - elapsed;
+          this.deadline = now + interval + offset;
+          // Allow one refresh for the next callback and two for its presentation.
+          this.lead = Math.max(0, offset + 3 * this.displayInterval - presentationBudget);
+        }
+      }
+    }
+    this.freshStep = false;
+    const snap = this.snap || Boolean(this.resume);
+    this.snap = this.immediate = false;
+    this.draw(now, snap);
+    this.lastDraw = Math.max(now, performance.now());
+    this.settledTick = this.readTick?.();
   }
 }
