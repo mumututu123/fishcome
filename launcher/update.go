@@ -41,8 +41,8 @@ func idleUpdate() updateRecord {
 }
 
 func newUpdater(app *launcher) *updater {
-	u := &updater{app: app, state: idleUpdate(), ready: app.cfg.handoffTarget == ""}
-	if !u.ready {
+	u := &updater{app: app, state: idleUpdate(), ready: app.cfg.handoffTarget == "" && !app.cfg.handoffFinal}
+	if app.cfg.handoffTarget != "" {
 		if err := u.claimHandoff(); err != nil {
 			u.failed = true
 			u.state.Phase, u.state.Error = "failed", err.Error()
@@ -57,13 +57,16 @@ func (u *updater) health() (string, bool, bool) {
 	if u.failed {
 		return "", u.ready, true
 	}
+	if u.app.cfg.handoffFinal && !u.ready {
+		return "", false, false
+	}
 	return u.app.cfg.handoffNonce, u.ready, u.failed
 }
 
 func (u *updater) available() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.ready && u.state.Phase != "applying"
+	return u.ready && u.app.cfg.handoffTarget == "" && u.state.Phase != "applying"
 }
 
 func (u *updater) canExit() bool {
@@ -147,7 +150,7 @@ func (u *updater) handle(w http.ResponseWriter, r *http.Request, body map[string
 
 func (u *updater) prepare(kind, input string) (updateRecord, error) {
 	u.mu.Lock()
-	if !u.ready || u.state.Phase == "checking" || u.state.Phase == "downloading" || u.state.Phase == "applying" {
+	if !u.ready || u.app.cfg.handoffTarget != "" || u.state.Phase == "checking" || u.state.Phase == "downloading" || u.state.Phase == "applying" {
 		u.mu.Unlock()
 		return updateRecord{}, errUpdateConflict
 	}
@@ -225,6 +228,9 @@ func (u *updater) prepareFiles(ctx context.Context, id, kind, input, stage strin
 		return "", err
 	}
 	if err = verifyUpdateExecutable(filepath.Join(stage, executableName()), src.version); err != nil {
+		return "", err
+	}
+	if err = verifyReleaseSignature(stage, releasePubKey); err != nil {
 		return "", err
 	}
 	_, rules, _ := readRules(filepath.Join(stage, "www"))

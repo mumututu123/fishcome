@@ -241,10 +241,11 @@ func localURLs(cfg config) []string {
 	if cfg.loopback {
 		return inviteEndpoints(cfg.port, nil)
 	}
-	ips := []net.IP{sourceIP("192.0.2.1:9")}
+	var ips []net.IP
+	preferred := sourceIP("192.0.2.1:9")
 	interfaces, _ := net.Interfaces()
 	for _, nic := range interfaces {
-		if nic.Flags&net.FlagUp == 0 || nic.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+		if nic.Flags&net.FlagUp == 0 || nic.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 || isVirtualInterface(nic.Name) {
 			continue
 		}
 		addresses, _ := nic.Addrs()
@@ -255,13 +256,20 @@ func localURLs(cfg config) []string {
 			}
 		}
 	}
+	// Prefer the default route only if it belongs to an eligible physical NIC.
+	for i, ip := range ips {
+		if ip.Equal(preferred) {
+			ips[0], ips[i] = ips[i], ips[0]
+			break
+		}
+	}
 	return inviteEndpoints(cfg.port, ips)
 }
 
 func inviteEndpoints(port int, ips []net.IP) []string {
 	var urls []string
 	for _, ip := range ips {
-		if ip.To4() == nil || ip.IsLoopback() || !localPeerIP(ip) {
+		if ip.To4() == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || !localPeerIP(ip) {
 			continue
 		}
 		candidate := "http://" + net.JoinHostPort(ip.String(), strconv.Itoa(port))
@@ -284,9 +292,56 @@ func sourceIP(remote string) net.IP {
 	return socket.LocalAddr().(*net.UDPAddr).IP
 }
 
-func (app *launcher) routeURL(peer peerEndpoint) string {
-	if ip := sourceIP(peer.URL.Host); localPeerIP(ip) {
-		return "http://" + net.JoinHostPort(ip.String(), strconv.Itoa(app.cfg.port))
+func isVirtualInterface(name string) bool {
+	name = strings.ToLower(name)
+	for _, marker := range []string{"wsl", "docker", "podman", "vethernet", "hyper-v", "default switch", "virbr", "vmnet", "vboxnet", "virtualbox", "cni", "flannel", "kube"} {
+		if strings.Contains(name, marker) {
+			return true
+		}
 	}
-	return app.published
+	return strings.HasPrefix(name, "br-")
+}
+
+func (app *launcher) refreshURLs() []string {
+	app.urlsMu.Lock()
+	defer app.urlsMu.Unlock()
+	return app.refreshURLsLocked()
+}
+
+func (app *launcher) refreshURLsLocked() []string {
+	discover := app.discoverURLs
+	if discover == nil {
+		if len(app.urls) > 0 {
+			return slices.Clone(app.urls)
+		}
+		discover = localURLs
+		app.discoverURLs = discover
+	}
+	urls := discover(app.cfg)
+	if len(urls) == 0 {
+		urls = inviteEndpoints(app.cfg.port, nil)
+	}
+	app.urls = slices.Clone(urls)
+	app.urlsAt = time.Now()
+	return slices.Clone(app.urls)
+}
+
+func (app *launcher) currentURLs() []string {
+	app.urlsMu.Lock()
+	defer app.urlsMu.Unlock()
+	if len(app.urls) == 0 || (app.discoverURLs != nil && time.Since(app.urlsAt) >= 2*time.Second) {
+		return app.refreshURLsLocked()
+	}
+	return slices.Clone(app.urls)
+}
+
+func (app *launcher) routeURL(peer peerEndpoint) string {
+	urls := app.currentURLs()
+	if ip := sourceIP(peer.URL.Host); localPeerIP(ip) {
+		address := "http://" + net.JoinHostPort(ip.String(), strconv.Itoa(app.cfg.port))
+		if slices.Contains(urls, address) || (ip.IsLoopback() && peer.IP.IsLoopback()) {
+			return address
+		}
+	}
+	return urls[0]
 }

@@ -1,13 +1,14 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$ArchivePath,
     [ValidateRange(1, 65534)][int]$Port = 39781,
-    [string]$SourceDirectory = (Join-Path $PSScriptRoot '..'),
+    [string]$SourceDirectory = '',
     [string]$BrowserTestPath = '',
     [switch]$LegacyWindows
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (-not $SourceDirectory) { $SourceDirectory = Join-Path $PSScriptRoot '..' }
 $projectRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SourceDirectory)
 if (-not $BrowserTestPath) { $BrowserTestPath = Join-Path $projectRoot 'tests/browser-release.cjs' }
 $archivePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ArchivePath)
@@ -27,7 +28,9 @@ $processes = @()
 $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
 try {
     $actual = @($archive.Entries | Where-Object { $_.Name } | ForEach-Object { $_.FullName.Replace('\', '/') } | Sort-Object)
-    $expected = @(@($launcherName) + @(Get-ChildItem -LiteralPath $wwwRoot -Recurse -File | ForEach-Object { 'www/' + $_.FullName.Substring($wwwRoot.Length + 1).Replace('\', '/') }) | Sort-Object)
+    $expected = @(@($launcherName) + @(Get-ChildItem -LiteralPath $wwwRoot -Recurse -File | ForEach-Object { 'www/' + $_.FullName.Substring($wwwRoot.Length + 1).Replace('\', '/') }))
+    if ($archive.GetEntry('www/release.sig')) { $expected += 'www/release.sig' }
+    $expected = @($expected | Sort-Object)
     if (@(Compare-Object $expected $actual -CaseSensitive).Count -ne 0) { throw "发布包必须仅包含根目录 $launcherName 和完整 www 资源" }
     if (-not $windows -and (($archive.GetEntry($launcherName).ExternalAttributes -shr 16) -band 511) -ne 493) {
         throw 'Linux 发布包未保存启动器的可执行权限'
@@ -41,6 +44,11 @@ try {
         $instanceRoot = Join-Path $testRoot "instance-$listenPort"
         [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $instanceRoot)
         $launcher = Join-Path $instanceRoot $launcherName
+        if ($env:RELEASE_PUBLIC_KEY) {
+            $packaging = Join-Path $PSScriptRoot 'packaging'
+            & go -C $packaging run -mod=readonly . -verify-pub $env:RELEASE_PUBLIC_KEY $launcher (Join-Path $instanceRoot 'www')
+            if ($LASTEXITCODE -ne 0) { throw 'Release signature verification failed' }
+        }
         $processOptions = @{}
         if ($windows) {
             $processOptions.WindowStyle = 'Hidden'
@@ -49,7 +57,9 @@ try {
                 if ($productVersion -cne $version) { throw "启动器的 Windows 产品版本为 $productVersion，发布包版本为 $version" }
             }
         }
-        $process = Start-Process -FilePath $launcher -ArgumentList @('--headless', '--loopback', '--port', $listenPort) -WorkingDirectory $instanceRoot -PassThru @processOptions
+        $launcherArgs = @('--headless', '--loopback', '--port', $listenPort)
+        if (-not $LegacyWindows) { $launcherArgs += @('--data-dir', ('"' + (Join-Path $instanceRoot 'data') + '"')) }
+        $process = Start-Process -FilePath $launcher -ArgumentList $launcherArgs -WorkingDirectory $instanceRoot -PassThru @processOptions
         $processes += $process
         $base = "http://127.0.0.1:$listenPort"
         $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -73,8 +83,12 @@ try {
         try { $servedHash = [BitConverter]::ToString($sha.ComputeHash($response.RawContentStream)).Replace('-', '') } finally { $sha.Dispose() }
         if ($servedHash -ne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) { throw "网页资源与源码不一致：$relative" }
     }
-    & node $BrowserTestPath @browserArgs
-    if ($LASTEXITCODE -ne 0) { throw '解压后的发布页面浏览器验证失败' }
+    $previousTestWww = $env:TIDE_TEST_WWW
+    try {
+        $env:TIDE_TEST_WWW = $wwwRoot
+        & node $BrowserTestPath @browserArgs
+        if ($LASTEXITCODE -ne 0) { throw '解压后的发布页面浏览器验证失败' }
+    } finally { $env:TIDE_TEST_WWW = $previousTestWww }
     Write-Output '发布包验证通过：解压后可直接启动，程序版本与包名一致，网页资源完整，浏览器验证通过。'
 } finally {
     foreach ($process in $processes) {

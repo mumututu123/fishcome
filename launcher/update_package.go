@@ -4,19 +4,25 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"debug/elf"
 	"debug/pe"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
 var releaseStamp = "fishcome-release::"
+var releasePubKey = ""
 
 func extractUpdate(ctx context.Context, data []byte, dir string) error {
 	const entryLimit = 1024
@@ -102,11 +108,89 @@ func extractUpdate(ctx context.Context, data []byte, dir string) error {
 		}
 		written += n
 	}
-	for _, req := range []string{executableName(), "www/index.html", "www/app.js", "www/rules.js", "www/update.js", "www/network.js", "www/storage.js", "www/style.css"} {
+	for _, req := range []string{executableName(), "www/index.html", "www/app.js", "www/rules.js", "www/update.js", "www/style.css"} {
 		info, err := openRoot.Stat(filepath.FromSlash(req))
 		if err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("更新包缺少必需文件：%s", req)
 		}
+	}
+	return nil
+}
+
+const releaseSigRelPath = "www/release.sig"
+
+func hashFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func computeReleaseDigest(dir string) ([32]byte, error) {
+	var zero [32]byte
+	exeHash, err := hashFileSHA256(filepath.Join(dir, executableName()))
+	if err != nil {
+		return zero, err
+	}
+	wwwRoot := filepath.Join(dir, "www")
+	var relPaths []string
+	err = fs.WalkDir(os.DirFS(wwwRoot), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if strings.EqualFold("www/"+name, releaseSigRelPath) {
+			return nil
+		}
+		relPaths = append(relPaths, name)
+		return nil
+	})
+	if err != nil {
+		return zero, err
+	}
+	slices.Sort(relPaths)
+	manifest := sha256.New()
+	manifest.Write([]byte("exe\x00" + exeHash + "\n"))
+	for _, rel := range relPaths {
+		fh, err := hashFileSHA256(filepath.Join(wwwRoot, filepath.FromSlash(rel)))
+		if err != nil {
+			return zero, err
+		}
+		manifest.Write([]byte("www/" + rel + "\x00" + fh + "\n"))
+	}
+	var out [32]byte
+	copy(out[:], manifest.Sum(nil))
+	return out, nil
+}
+
+func verifyReleaseSignature(dir, pubHex string) error {
+	pubHex = strings.TrimSpace(pubHex)
+	if pubHex == "" {
+		return nil
+	}
+	pub, err := hex.DecodeString(pubHex)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return errors.New("内置发行公钥格式无效")
+	}
+	rawSig, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(releaseSigRelPath)))
+	if err != nil {
+		return errors.New("更新包缺少发行签名文件")
+	}
+	sig, err := hex.DecodeString(strings.TrimSpace(string(rawSig)))
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return errors.New("更新包发行签名格式无效")
+	}
+	digest, err := computeReleaseDigest(dir)
+	if err != nil {
+		return fmt.Errorf("计算更新包校验摘要失败：%w", err)
+	}
+	if !ed25519.Verify(ed25519.PublicKey(pub), digest[:], sig) {
+		return errors.New("更新包发行签名校验失败")
 	}
 	return nil
 }
@@ -130,20 +214,31 @@ func extractFile(root *os.Root, name string, entry *zip.File, mode os.FileMode, 
 }
 
 func verifyUpdateExecutable(path, expected string) error {
+	actual, err := executableVersion(path)
+	if err != nil {
+		return fmt.Errorf("无法确认更新包内程序版本：%w", err)
+	}
+	if actual != expected {
+		return fmt.Errorf("更新包内程序版本（%s）与声明版本（%s）不一致", actual, expected)
+	}
+	return nil
+}
+
+func executableVersion(path string) (string, error) {
 	var actual string
 	var err error
 	switch runtime.GOOS {
 	case "windows":
 		f, e := pe.Open(path)
 		if e != nil {
-			return errors.New("更新包内程序缺少有效的 PE 头")
+			return "", errors.New("更新包内程序缺少有效的 PE 头")
 		}
 		defer f.Close()
 		if f.Characteristics&pe.IMAGE_FILE_EXECUTABLE_IMAGE == 0 || f.Characteristics&pe.IMAGE_FILE_DLL != 0 {
-			return errors.New("更新包内程序不是可执行程序")
+			return "", errors.New("更新包内程序不是可执行程序")
 		}
 		if f.Machine != pe.IMAGE_FILE_MACHINE_AMD64 && !managedAnyCPU(f) {
-			return errors.New("更新包内程序不适用于本机架构")
+			return "", errors.New("更新包内程序不适用于本机架构")
 		}
 		actual, err = windowsProductVersion(f)
 		if (err != nil || actual == "") && f.Section(".rdata") != nil {
@@ -152,22 +247,19 @@ func verifyUpdateExecutable(path, expected string) error {
 	case "linux":
 		f, e := elf.Open(path)
 		if e != nil {
-			return errors.New("更新包内程序缺少有效的 ELF 头")
+			return "", errors.New("更新包内程序缺少有效的 ELF 头")
 		}
 		defer f.Close()
 		if f.Class != elf.ELFCLASS64 || f.Machine != elf.EM_X86_64 || (f.OSABI != elf.ELFOSABI_NONE && f.OSABI != elf.ELFOSABI_LINUX) || (f.Type != elf.ET_EXEC && f.Type != elf.ET_DYN) || f.Entry == 0 {
-			return errors.New("更新包内程序不适用于本机架构")
+			return "", errors.New("更新包内程序不适用于本机架构")
 		}
 		if section := f.Section(".rodata"); section != nil {
 			actual, err = stampedVersion(section.Open())
 		}
 	default:
-		return errors.New("当前平台不支持热更新")
+		return "", errors.New("当前平台不支持热更新")
 	}
-	if err != nil || actual != expected {
-		return fmt.Errorf("更新包内程序版本（%s）与声明版本（%s）不一致", actual, expected)
-	}
-	return nil
+	return actual, err
 }
 
 func stampedVersion(r io.Reader) (string, error) {

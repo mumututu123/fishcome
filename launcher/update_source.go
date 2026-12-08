@@ -67,6 +67,8 @@ func compareVersions(a, b string) (int, error) {
 	return len(left) - len(right), nil
 }
 
+var releaseRepo = "mumututu123/fishcome"
+
 type updateSource struct {
 	kind, version, label string
 	url                  *url.URL
@@ -85,6 +87,9 @@ func githubSource(input string, loopback bool) (updateSource, error) {
 	parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/"), "/")
 	if len(parts) < 5 || parts[0] == "" || parts[1] == "" || parts[0] == "." || parts[0] == ".." || parts[1] == "." || parts[1] == ".." || parts[2] != "releases" {
 		return updateSource{}, errors.New("请粘贴具体的 GitHub Release 页面链接或本平台便携包直链")
+	}
+	if !local && releaseRepo != "" && !strings.EqualFold(parts[0]+"/"+parts[1], releaseRepo) {
+		return updateSource{}, errors.New("仅支持官方仓库的 GitHub Release 链接")
 	}
 	tag := parts[4]
 	if len(tag) < 2 || (tag[0] != 'v' && tag[0] != 'V') || !versionPattern.MatchString(tag[1:]) || strings.Contains(tag, "+") {
