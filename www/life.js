@@ -302,7 +302,7 @@ export function prepareDenseNeighbors(world, tick, initial = false) {
   let blocked, blockers;
   const neighbors = fishNeighbors(geometry, (p, q) => clearLine(p, q, blocked, blockers), halfGrid), packed = neighbors.packedCrowd();
   if (!packed) return;
-  let schools, schoolSight, pairs, bonds;
+  let schools, sight, pairs, bonds;
   const settled = world.data.tick;
   const schoolElapsed = tick % 60000;
   // The first step can pass without a request for the new formation.
@@ -325,21 +325,16 @@ export function prepareDenseNeighbors(world, tick, initial = false) {
       }
     }
   }
-  if (prepareSchools) {
-    const scenery = world.sceneryMap();
-    let obstacles;
-    if (scenery.size) {
-      const walls = sightWalls(scenery);
-      blocked = walls.blocked;
-      obstacles = Uint8Array.from(ordered, point => nearWall(point, walls.sectors));
-      if (obstacles.includes(1)) {
-        blockers = new Map();
-        schoolSight = { scenery, blocked, obstacles, blockers };
-      }
-    }
-    schools = chooseSchools(world, ordered, neighbors, obstacles, false);
+  const scenery = world.sceneryMap();
+  if (scenery.size) {
+    const walls = sightWalls(scenery);
+    blocked = walls.blocked;
+    const obstacles = Uint8Array.from(ordered, point => nearWall(point, walls.sectors));
+    if (prepareSchools && obstacles.includes(1)) blockers = new Map();
+    sight = { scenery, blocked, obstacles, blockers };
   }
-  geometry.prepared = { poses, revision: world.poseRevision?.(), groups: layout.groups, halfGrid, packed, tick, schools, schoolSight, pairs, bonds };
+  if (prepareSchools) schools = chooseSchools(world, ordered, neighbors, sight?.obstacles, false);
+  geometry.prepared = { poses, revision: world.poseRevision?.(), groups: layout.groups, halfGrid, packed, tick, schools, sight, pairs, bonds };
 }
 
 export function familiarFishIds(keys) {
@@ -371,14 +366,13 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     ready.revision === world.poseRevision?.() ? ready : undefined;
   geometry.prepared = undefined;
   const schools = prepared?.tick === now && prepared.schools;
-  const schoolSight = schools ? prepared.schoolSight : undefined;
+  const sight = prepared?.sight;
   // The movement pass may add sediment to scenery after this sight snapshot.
-  const sameSchoolWalls = schoolSight?.scenery.size === scenery.size && keepsWalls(scenery, schoolSight.scenery);
-  const checkedSight = sameSchoolWalls && schoolSight;
+  const checkedSight = sight?.scenery.size === scenery.size && keepsWalls(scenery, sight.scenery) && sight;
   const { blocked: blockedRows, sectors } = checkedSight || sightWalls(scenery);
   const nearObstacle = checkedSight?.obstacles ?? (geometry.obstacles ??= new Uint8Array(ordered.length));
   let firstReopened = ordered.length;
-  if (schoolSight && !sameSchoolWalls) for (const [key, leader] of schoolSight.blockers) {
+  if (schools && sight?.blockers && !checkedSight) for (const [key, leader] of sight.blockers) {
     if (!scenery.has(key)) firstReopened = Math.min(firstReopened, leader);
   }
   const halfGrid = prepared?.halfGrid ?? readSchoolCenters(geometry, poses);
@@ -434,7 +428,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     if (!onGroup) geometry.schoolsAt = now;
     const breeding = hasActiveBreeding(world.data);
     if (!onGroup && !breeding && schools) {
-      if (sameSchoolWalls) return schools;
+      if (checkedSight) return schools;
       // Earlier choices still have the same available fish and line of sight.
       let first = firstReopened;
       if (nearObstacle.includes(1)) for (let member = 0; member < schools.length; member++) {

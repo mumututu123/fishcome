@@ -235,7 +235,7 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   assert(bondsPrepared > 0 && bondRuns === bondsPrepared, '只在空闲时查询已有鱼位之间的近邻');
   assert.equal(bondKeyReads, 0, '已核过的候选无需在结算里重新查找伙伴键');
   prepareDenseNeighbors(w, at);
-  const distantWall = new Map([['800,90', { scene: { id: 'far', x: 800, y: 90 }, cell: cell(0, 0) }]]);
+  const distantWall = new Map([['800,20', { scene: { id: 'far', x: 800, y: 20 }, cell: cell(0, 0) }]]);
   const runsBeforeDistantWall = bondRuns, nextBonds = [];
   lifeContext(w, at, distantWall, groups, layout).visitBonds((_a, _b, key) => nextBonds.push(key));
   assert.deepEqual(nextBonds, bonds);
@@ -295,6 +295,18 @@ test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的�
   prepareDenseNeighbors(w, next);
   const newlyBlocked = new Map(besideOnly).set('21,20', dividerScenery.get('21,20'));
   assert.equal(lifeContext(w, next, newlyBlocked, groups, layout).schoolFor(middle), undefined, '新障碍挡住所选同伴时须重新分组');
+
+  const soloTick = at + 18000;
+  w.data.tick = soloTick - CONFIG.step;
+  w.sceneryMap = () => distantWall;
+  prepareDenseNeighbors(w, soloTick);
+  assert.equal(geometry.prepared?.schools, undefined);
+  reads = 0;
+  const solo = lifeContext(w, soloTick, new Map(distantWall), groups, layout);
+  assert.equal(reads, 0, '单独游动时也复用已核实的障碍范围');
+  assert.equal(solo.packedAvoidance()('middle', w.data.fishes.middle), swimHeading({ dx: 1, dy: 0 }));
+
+  w.data.tick = at;
   w.sceneryMap = () => scenery;
 
   prepareDenseNeighbors(w, next);
