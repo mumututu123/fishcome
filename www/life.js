@@ -13,6 +13,13 @@ export const LIFE = Object.freeze({ wanderPeriod: 12000, weatherPeriod: 180000, 
 const followsFamiliar = now => now % 180000 < 45000;
 const TYPES = ['quiet', 'social', 'deep', 'curious'];
 const HABITS = { quiet: '喜欢独自慢慢游', social: '喜欢往热闹的地方凑', deep: '喜欢在海底附近闲逛', curious: '喜欢绕着造景探索' };
+const WEATHER_TYPES = ['calm', 'current', 'light', 'plankton'];
+const WEATHER_LABELS = {
+  calm: '海里风平浪静',
+  current: '一阵轻轻的水流',
+  light: '光带正在海里漫游',
+  plankton: '浮游食物路过这片海'
+};
 const KINDS = new Set(['arrive', 'meal', 'grass', 'friend', 'reunion', 'haunt', 'birth', 'depart', 'revisit', 'rediscover', 'ambient', 'captured', 'cthulhuDepart', 'atomicSurvivor', 'shipMeal', 'depressed', 'recovered']);
 function choose(a, b) {
   if (!a || a === b) return b;
@@ -30,12 +37,17 @@ export const pairKey = (a, b) => [a, b].sort().join('|');
 export function newLife(now) { return { at: now, bonds: {}, places: {}, haunts: {}, stories: {}, bloomThrough: {}, events: {}, eventThrough: {} }; }
 function state(world, now) { return world.data.life ||= newLife(now); }
 export function weatherAt(data, now = data.tick) {
-  const seed = data.terrain?.seed || Object.keys(data.roots).sort()[0], slot = Math.floor(now / LIFE.weatherPeriod), started = slot * LIFE.weatherPeriod;
-  const type = ['calm', 'current', 'light', 'plankton'][hash(`weather:${seed}:${slot}`) % 4];
-  const rootStarted = type === 'plankton' ? data.roots[seed] : undefined;
-  const active = now >= started && now < started + LIFE.weatherDuration && type !== 'calm' &&
-    (type !== 'plankton' || slot >= 0 && Number.isFinite(rootStarted) && started >= rootStarted);
-  return { seed, slot, started, type: active ? type : 'calm', active, direction: hash(`current:${seed}:${slot}`) % 2 ? 1 : -1, label: active ? { current: '一阵轻轻的水流', light: '光带正在海里漫游', plankton: '浮游食物路过这片海' }[type] : '海里风平浪静' };
+  const seed = data.terrain?.seed || Object.keys(data.roots).sort()[0];
+  const slot = Math.floor(now / LIFE.weatherPeriod);
+  const started = slot * LIFE.weatherPeriod;
+  const scheduledType = WEATHER_TYPES[hash(`weather:${seed}:${slot}`) % WEATHER_TYPES.length];
+  const rootStarted = scheduledType === 'plankton' ? data.roots[seed] : undefined;
+  const inSeason = now >= started && now < started + LIFE.weatherDuration;
+  const active = inSeason && scheduledType !== 'calm' &&
+    (scheduledType !== 'plankton' || slot >= 0 && Number.isFinite(rootStarted) && started >= rootStarted);
+  const type = active ? scheduledType : 'calm';
+  const direction = hash(`current:${seed}:${slot}`) % 2 ? 1 : -1;
+  return { seed, slot, started, type, active, direction, label: WEATHER_LABELS[type] };
 }
 export function planktonSource(data, seed, slot, index) {
   if (!Number.isInteger(slot) || slot < 0 || !Number.isInteger(index) || index < 0 || index >= 10) return null;
