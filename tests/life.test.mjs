@@ -606,6 +606,28 @@ test('成批游动直接读取已选的避让方向，饥饿和正在配对的�
   w.data.breeding = { pair: { id: 'pair', status: 'active', male: 'left', female: 'right' } };
   assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(), undefined);
 });
+test('批量避让按已对齐的鱼序分辨远处的障碍和挡住视线的障碍', () => {
+  const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 80000;
+  for (const [id, x] of [['open-left', 18], ['open-right', 20], ['walled-left', 600], ['walled-right', 602]]) {
+    w.data.fishes[id] = { id, x, y: 20, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  indexSchoolBodies(w, layout).denseCrowd = true;
+  const scene = { id: 'wall', x: 601, y: 20 }, scenery = new Map([['601,20', { scene, cell: cell(0, 0) }]]);
+  const context = lifeContext(w, at, scenery, groups, layout), avoid = context.packedAvoidance(true);
+
+  const open = w.data.fishes['open-right'], point = context.points.get(open.id), rank = point.slot;
+  let slotReads = 0;
+  Object.defineProperty(point, 'slot', { get() { slotReads++; return rank; } });
+  assert.equal(avoid(open.id, open, rank), swimHeading({ dx: 1, dy: 0 }));
+  assert.equal(slotReads, 0, '远处的障碍不应引入逐鱼位置查询');
+
+  const walled = w.data.fishes['walled-left'];
+  assert.equal(avoid(walled.id, walled, context.points.get(walled.id).slot), undefined, '中间的墙仍应阻断避让候选');
+});
 test('同一步新开的临时会议优先于成批避让', () => {
   const w = world(), groups = new Map();
   const fishes = ['first', 'second', 'third'];

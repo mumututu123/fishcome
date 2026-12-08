@@ -534,21 +534,17 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     const packed = neighborhood().packedCrowd();
     if (!packed) return;
     const { result, escapeDirections } = packed;
-    // Every member of the native movement order has the same slot here when
-    // no body was dropped and no swimmer needs line-of-sight checks.
-    if (usesLayoutOrder && ordered.length === layout.ordered.length && !nearObstacle.includes(1)) {
-      return (id, fish, rank) => {
-        if (fish.id !== id || now - fish.lastFed >= CONFIG.hunger) return;
-        return escapeHeadings[escapeDirections[rank]];
-      };
-    }
+    // No body was dropped, so the native order supplies the same slots.
+    const aligned = usesLayoutOrder && ordered.length === layout.ordered.length;
     return (id, fish, rank) => {
       if (fish.id !== id || now - fish.lastFed >= CONFIG.hunger) return;
-      const ranked = ordered[rank];
-      const point = ranked?.id === id ? ranked : points.get(id);
-      if (!point) return;
-      const heading = escapeHeadings[escapeDirections[point.slot]];
-      if (heading !== undefined && (!nearObstacle[point.slot] || clearLine(point, ordered[result[point.slot]], blockedRows))) return heading;
+      let slot = rank;
+      if (!aligned) {
+        const ranked = ordered[rank];
+        slot = (ranked?.id === id ? ranked : points.get(id))?.slot;
+      }
+      const heading = escapeHeadings[escapeDirections[slot]];
+      if (heading !== undefined && (!nearObstacle[slot] || clearLine(ordered[slot], ordered[result[slot]], blockedRows))) return heading;
     };
   }
   const context = { points, neighbors, visitBonds, preparedBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
