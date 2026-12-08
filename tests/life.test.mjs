@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { World, CONFIG, clone, hash } from '../www/engine.js';
 import { restoreCheckpoint } from '../www/lifecycle.js';
-import { LIFE, personality, personalityText, weatherAt, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
+import { LIFE, personality, personalityText, weatherAt, indexSchoolBodies, prepareDenseNeighbors, lifeContext, updateLife, idleMotion, fishLifeText, recordStory, withStoryBatch, mergeLife, newLife, validateLife, spawnPlankton, openPlanktonCells, planktonSource, validPlankton, freshPlankton, pairKey, storiesFor, storyText, returnStory } from '../www/life.js';
 import { fishCatalog } from '../www/fish-profile.js';
+import { swimHeading } from '../www/swim-kernel.js';
 const t = Math.floor((Date.now() - 3600000) / 180000) * 180000 + 80000;
 
 test('一批故事中再次遇到已裁掉或保留的同一条，与逐条裁剪顺序一致', () => {
@@ -19,6 +20,22 @@ test('一批故事中再次遇到已裁掉或保留的同一条，与逐条裁�
     write('new', t);
   });
   assert.deepEqual(Object.entries(b.data.life.stories), Object.entries(a.data.life.stories));
+});
+
+test('许多鱼同时结识伙伴时，新增故事只在一批结束后排序', t => {
+  const w = { data: { life: newLife(1000) } }, compare = String.prototype.localeCompare;
+  const ids = Array.from({ length: 2400 }, (_, i) => `fish-${String(2400 - i).padStart(4, '0')}`);
+  let comparisons = 0;
+  t.mock.method(String.prototype, 'localeCompare', function (...args) {
+    comparisons++;
+    return compare.apply(this, args);
+  });
+  withStoryBatch(w, record => {
+    for (const id of ids) record(w, 'friend', id, 1000, { other: 'neighbor' });
+    assert.equal(comparisons, 0, '处理本批不同故事时无需反复排序');
+  });
+  const expected = ids.reverse().slice(0, LIFE.storyLimit).map(id => `friend:${id}:neighbor`);
+  assert.deepEqual(Object.keys(w.data.life.stories), expected);
 });
 
 test('密集鱼群只保留规定数量的关系，已熟悉的鱼即使最终被裁掉也能留下故事', () => {
@@ -43,6 +60,45 @@ test('密集鱼群只保留规定数量的关系，已熟悉的鱼即使最终�
   assert(!w.data.life.bonds[lastPair]);
   assert(w.data.life.stories['friend:fish-158:fish-159']);
 });
+
+test('有序关系写入自己的鱼对记录，并保留普通存档字典', () => {
+  const w = new World(t, 'bond-order', { populate: false }), key = 'bond-first|bond-second';
+  const context = { orderedPairs: true, scenes: new Map(), visitBonds(visit) { visit('bond-first', 'bond-second', key); } };
+  Object.defineProperty(Object.prototype, key, { configurable: true, set() { assert.fail('不能将鱼对写入继承的属性'); } });
+  try {
+    updateLife(w, t + 1000, context);
+    const bonds = w.data.life.bonds;
+    assert.equal(Object.getPrototypeOf(bonds), Object.prototype);
+    assert.deepEqual(Object.keys(bonds), [key]);
+    assert.deepEqual(bonds[key], { a: 'bond-first', b: 'bond-second', seconds: 1, at: t + 1000, lastNear: t + 1000, run: 0 });
+  } finally { delete Object.prototype[key]; }
+});
+
+test('关系表已满时只检查还会产出故事或保留记录的旧鱼对', () => {
+  const at = 1796627880000, now = at + 1000;
+  const w = new World(at, 'bond-order', { populate: false });
+  w.data.life.eventThrough[w.id] = Infinity;
+  for (const [a, seconds, lastAt] of [
+    ['stranger', LIFE.familiar - 1.25, at],
+    ['new-friend', LIFE.familiar - 0.75, at],
+    ['future', 1, now + 1000]
+  ]) {
+    w.data.life.bonds[pairKey(a, 'partner')] = { a, b: 'partner', at: lastAt, seconds, lastNear: lastAt, run: 0 };
+  }
+  const checks = [];
+  updateLife(w, now, {
+    orderedPairs: true, scenes: new Map(),
+    visitBonds(visit) {
+      for (let i = 0; i < LIFE.bondLimit; i++) visit('new', 'fish-' + i, 'new|fish-' + i);
+    },
+    visiblePair(a) { checks.push(a); return a !== 'future'; },
+    orderEncounters: encounters => Array.from(encounters, story => ({ story }))
+  });
+  assert.deepEqual(checks, ['new-friend', 'future']);
+  assert(w.data.life.stories['friend:new-friend:partner']);
+  assert.equal(w.data.life.bonds[pairKey('future', 'partner')].at, now + 1000);
+  assert.equal(Object.keys(w.data.life.bonds).length, LIFE.bondLimit);
+});
 const cell = (x, y, ch = 'o') => ({ x, y, ch, color: '#88aacc' });
 function world() { return new World(t, crypto.randomUUID(), { populate: false }); }
 function fish(w, x = 20, y = 20, actor = 'alice', id = crypto.randomUUID(), ch = 'o') {
@@ -63,6 +119,362 @@ test('繁殖合体的虚拟鱼无需查找整海普通队形，实际游动方�
   const groups = w.fishGroups(), working = lifeContext(w, at, w.sceneryMap(), groups, w.bodyLayout(groups));
   Object.defineProperty(working, 'school', { get() { throw new Error('虚拟鱼没有普通队形'); } });
   assert.deepEqual(idleMotion(w, pair, at, working, center), expected);
+});
+
+test('海中没有活动配对时，计算队形无需逐条查询配对', () => {
+  const w = world(), at = Math.ceil(t / 60000) * 60000;
+  const ids = [10, 18, 26].map(x => fish(w, x, 20));
+  w.breedingState = () => assert.fail('空配对表不需要逐条查询');
+  const school = context(w, at).school;
+  assert.equal(school.size, 3);
+  assert.equal(school.get(ids[0]), school.get(ids[1]));
+  assert.equal(school.get(ids[0]), school.get(ids[2]));
+});
+
+test('密集队形只为实际查询到的领队计算游向', () => {
+  const at = Date.UTC(2025, 5, 15, 12, 17);
+  const w = new World(at, 'formation', { populate: false }), groups = new Map();
+  for (let i = 0; i < 1200; i++) {
+    const id = 'fish-' + String(i).padStart(4, '0');
+    w.data.fishes[id] = { id, x: i % 250 * 4, y: 20 + Math.floor(i / 250) * 3, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const layout = w.bodyLayout(groups), scenery = new Map();
+  const roster = Object.values(w.data.fishes);
+  w.stableFishRoster = () => roster;
+  const expected = lifeContext(w, at, scenery, groups).school;
+  indexSchoolBodies(w, layout).denseCrowd = true;
+  const working = lifeContext(w, at, scenery, groups, layout);
+  const id = 'fish-1199';
+  let slotReads = 0;
+  for (const point of working.points.values()) {
+    const slot = point.slot;
+    Object.defineProperty(point, 'slot', { get() { slotReads++; return slot; } });
+  }
+  assert(expected.has(id));
+  assert.deepEqual(working.schoolFor(working.points.get(id)), expected.get(id));
+  assert(slotReads < 10, `密集开阔水域按批次计算队形，读取序号 ${slotReads} 次`);
+  assert.equal(layout.school.leaders.filter(Boolean).length, 1);
+  for (const point of working.points.values()) assert.deepEqual(working.schoolFor(point), expected.get(point.id));
+  assert.deepEqual([...working.school], [...expected]);
+});
+
+test('开启同游的第一步未查询队形时仍提前准备第二步', () => {
+  const w = world(), groups = new Map(), first = Math.ceil(t / 60000) * 60000 + 300;
+  const second = first + CONFIG.step;
+  w.data.tick = first;
+  for (const [i, id] of ['a', 'b', 'c'].entries()) {
+    w.data.fishes[id] = { id, x: 20 + 3 * i, y: 20, facing: 1, lastFed: first, created: first };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const layout = w.bodyLayout(groups), roster = Object.values(w.data.fishes), scenery = new Map();
+  const doubles = Float64Array.from(roster.flatMap(fish => [fish.x, fish.y, fish.facing, 0, 0]));
+  const columns = { grid: { doubles, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3) };
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => groups;
+  const geometry = indexSchoolBodies(w, layout);
+  geometry.denseCrowd = true;
+  lifeContext(w, first, scenery, groups, layout).packedAvoidance();
+  prepareDenseNeighbors(w, second);
+  assert.ok(geometry.prepared?.schools, '最近一步未用队形也能为空闲时之后的首次查询备好结果');
+  const next = lifeContext(w, second, scenery, groups, layout);
+  assert.equal(next.schoolFor(next.points.get('b'))?.leader, 'a');
+});
+
+test('空闲时建立的近邻和队形只复用在仍持有同一轮鱼位的结算', () => {
+  const w = world(), groups = new Map(), at = Math.ceil(t / 60000) * 60000;
+  w.data.tick = at - CONFIG.step;
+  for (const [i, id] of ['left', 'middle', 'right'].entries()) {
+    w.data.fishes[id] = { id, x: 20 + 2 * i, y: 20, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups), scenery = new Map();
+  w.stableFishRoster = () => roster;
+  const ordinals = new Map(roster.map((fish, i) => [fish.id, i]));
+  w.swimOrdinal = id => ordinals.get(id);
+  const poses = Float64Array.from(roster.flatMap(fish => [fish.x, fish.y, fish.facing, 0, 0]));
+  let columns = { grid: { doubles: poses, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3) };
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => w.movingPopulation.groups;
+  const geometry = indexSchoolBodies(w, layout);
+  geometry.denseCrowd = true;
+  lifeContext(w, at - CONFIG.step, scenery, groups, layout).packedAvoidance();
+  const program = geometry.crowdIndex.program;
+  let schoolRuns = 0, bondRuns = 0;
+  geometry.crowdIndex.program = { ...program,
+    school_leaders(...args) { schoolRuns++; return program.school_leaders(...args); },
+    bond_neighbors(...args) { bondRuns++; return program.bond_neighbors(...args); } };
+  w.data.tick = at + CONFIG.step;
+  prepareDenseNeighbors(w, at + 2 * CONFIG.step);
+  assert.equal(Boolean(geometry.prepared?.schools), false, '同游期间上一轮未用队形时只准备近邻');
+  w.data.tick = at - CONFIG.step;
+  w.data.life.at = at - 1000;
+  prepareDenseNeighbors(w, at);
+  const bondsPrepared = bondRuns;
+  let bondKeyReads = 0;
+  const bondKeys = geometry.pairNames;
+  const readBondKey = bondKeys.get.bind(bondKeys);
+  bondKeys.get = key => { bondKeyReads++; return readBondKey(key); };
+  assert.ok(geometry.prepared?.schools, '进入新的同游时段前即准备第一轮队形');
+  let reads = 0;
+  const middle = geometry.points.get('middle');
+  let x = middle.x;
+  Object.defineProperty(middle, 'x', { get() { reads++; return x; }, set(value) { x = value; } });
+  const current = lifeContext(w, at, scenery, groups, layout);
+  assert.equal(current.schoolFor(middle).leader, 'left');
+  assert.equal(schoolRuns, 1, '首步直接使用空闲时准备的队形');
+  assert.equal(current.packedAvoidance()('middle', w.data.fishes.middle), swimHeading({ dx: 1, dy: 0 }));
+  assert.equal(reads, 0, '相同鱼位的近邻读取直接复用空闲时的索引');
+  const bonds = [];
+  current.visitBonds((_a, _b, key) => bonds.push(key));
+  assert.deepEqual(bonds, ['left|middle', 'left|right', 'middle|right']);
+  assert(bondsPrepared > 0 && bondRuns === bondsPrepared, '只在空闲时查询已有鱼位之间的近邻');
+  assert.equal(bondKeyReads, 0, '已核过的候选无需在结算里重新查找伙伴键');
+  prepareDenseNeighbors(w, at);
+  const distantWall = new Map([['800,20', { scene: { id: 'far', x: 800, y: 20 }, cell: cell(0, 0) }]]);
+  const runsBeforeDistantWall = bondRuns, nextBonds = [];
+  lifeContext(w, at, distantWall, groups, layout).visitBonds((_a, _b, key) => nextBonds.push(key));
+  assert.deepEqual(nextBonds, bonds);
+  assert.equal(bondRuns, runsBeforeDistantWall, '远处出现造景仍复用未被挡住的有序候选');
+  prepareDenseNeighbors(w, at);
+  const wall = new Map([['21,20', { scene: { id: 'wall', x: 21, y: 20 }, cell: cell(0, 0) }]]);
+  const blockedBonds = [];
+  lifeContext(w, at, wall, groups, layout).visitBonds((_a, _b, key) => blockedBonds.push(key));
+  assert.deepEqual(blockedBonds, ['middle|right'], '实际出现的新墙仍会阻断相处观察');
+  w.data.life.at = at;
+
+  w.data.tick = at;
+  const next = at + CONFIG.step;
+  const available = geometry.crowdIndex.available, fill = available.fill.bind(available);
+  let resets = 0;
+  available.fill = (...args) => { resets++; return fill(...args); };
+  prepareDenseNeighbors(w, next);
+  assert.ok(geometry.prepared?.schools, '上一轮确实查过队形时提前准备下一轮');
+  const nearbyWall = { id: 'beside', x: 21, y: 21 }, resetsAfterPrepare = resets;
+  const beside = lifeContext(w, next, new Map([['21,21', { scene: nearbyWall, cell: cell(0, 0) }]]), groups, layout);
+  assert.equal(beside.schoolFor(middle).leader, 'left');
+  assert.equal(resets, resetsAfterPrepare, '近处有造景但没有挡住所选同伴时不用重算队形');
+
+  prepareDenseNeighbors(w, next);
+  const divider = { id: 'divider', x: 21, y: 20 };
+  const dividerScenery = new Map([['21,20', { scene: divider, cell: cell(0, 0) }]]);
+  const blocked = lifeContext(w, next, dividerScenery, groups, layout);
+  assert.equal(blocked.schoolFor(middle), undefined);
+  assert.equal(blocked.packedAvoidance()('middle', w.data.fishes.middle), undefined);
+  assert.equal(blocked.crowdedNeighbor(middle).id, 'right');
+
+  w.sceneryMap = () => dividerScenery;
+  lifeContext(w, at, dividerScenery, groups, layout).schoolFor(middle);
+  prepareDenseNeighbors(w, next);
+  const resetsBeforeStep = resets;
+  reads = 0;
+  const unchanged = lifeContext(w, next, new Map(dividerScenery), groups, layout);
+  assert.equal(reads, 0, '未变的占位与障碍无需再次逐鱼检查视线范围');
+  assert.equal(unchanged.schoolFor(middle), undefined);
+  assert.equal(resets, resetsBeforeStep, '预备时已检查过同一处障碍，结算无需重新分组');
+  const oldDistant = new Map(dividerScenery).set('35,20', { scene: { id: 'far', x: 35, y: 20 }, cell: cell(0, 0) });
+  const newDistant = new Map(dividerScenery).set('34,20', { scene: { id: 'far', x: 34, y: 20 }, cell: cell(0, 0) });
+  w.sceneryMap = () => oldDistant;
+  lifeContext(w, at, oldDistant, groups, layout).schoolFor(middle);
+  prepareDenseNeighbors(w, next);
+  const beforeDistantMove = resets;
+  assert.equal(lifeContext(w, next, newDistant, groups, layout).schoolFor(middle), undefined);
+  assert.equal(resets, beforeDistantMove, '移动未挡过候选鱼的障碍不必让全海重新分组');
+  w.sceneryMap = () => dividerScenery;
+  lifeContext(w, at, dividerScenery, groups, layout).schoolFor(middle);
+  prepareDenseNeighbors(w, next);
+  const cleared = lifeContext(w, next, new Map([['21,21', { scene: nearbyWall, cell: cell(0, 0) }]]), groups, layout);
+  assert.equal(cleared.schoolFor(middle).leader, 'left', '障碍在结算前移开时须恢复完整选择');
+  const besideOnly = new Map([['21,21', { scene: nearbyWall, cell: cell(0, 0) }]]);
+  w.sceneryMap = () => besideOnly;
+  assert.equal(lifeContext(w, at, besideOnly, groups, layout).schoolFor(middle).leader, 'left');
+  prepareDenseNeighbors(w, next);
+  const newlyBlocked = new Map(besideOnly).set('21,20', dividerScenery.get('21,20'));
+  assert.equal(lifeContext(w, next, newlyBlocked, groups, layout).schoolFor(middle), undefined, '新障碍挡住所选同伴时须重新分组');
+
+  const soloTick = at + 18000;
+  w.data.tick = soloTick - CONFIG.step;
+  w.sceneryMap = () => distantWall;
+  prepareDenseNeighbors(w, soloTick);
+  assert.equal(geometry.prepared?.schools, undefined);
+  reads = 0;
+  const solo = lifeContext(w, soloTick, new Map(distantWall), groups, layout);
+  assert.equal(reads, 0, '单独游动时也复用已核实的障碍范围');
+  assert.equal(solo.packedAvoidance()('middle', w.data.fishes.middle), swimHeading({ dx: 1, dy: 0 }));
+
+  w.data.tick = at;
+  w.sceneryMap = () => scenery;
+
+  prepareDenseNeighbors(w, next);
+  reads = 0;
+  w.data.fishes.middle.x = poses[5] = 100;
+  columns = { ...columns };
+  const edited = lifeContext(w, next, scenery, groups, layout);
+  assert.equal(edited.schoolFor(middle), undefined);
+  assert.equal(edited.packedAvoidance()('middle', w.data.fishes.middle), undefined);
+  assert(reads > 0, '权威鱼位改变后重新读取鱼体中心');
+
+  const fed = new Map(groups);
+  fed.set('middle', [cell(0, 0), cell(1, 0)]);
+  const afterMeal = layout.updated(fed, new Set(['middle']), true);
+  w.movingPopulation = { grid: { layout: afterMeal }, groups: fed };
+  w.data.tick = next;
+  const after = next + CONFIG.step;
+  prepareDenseNeighbors(w, after);
+  assert.equal(geometry.prepared?.groups, fed, '已确认的进食改变鱼身后仍可在空闲时准备近邻');
+  assert.equal(middle.halfWidth, 0.5);
+  assert.equal(lifeContext(w, after, scenery, fed, afterMeal).packedAvoidance()('middle', w.data.fishes.middle), undefined);
+
+  w.data.tick = after;
+  lifeContext(w, after, scenery, fed, afterMeal).schoolFor(middle);
+  const later = after + CONFIG.step;
+  prepareDenseNeighbors(w, later);
+  assert.ok(geometry.prepared?.schools);
+  const beforeEdit = schoolRuns;
+  const editedBodies = new Map(fed);
+  editedBodies.set('middle', [cell(0, 0), cell(2, 0)]);
+  const afterEdit = afterMeal.updated(editedBodies, new Set(['middle']), true);
+  assert.equal(lifeContext(w, later, scenery, editedBodies, afterEdit).schoolFor(middle), undefined);
+  assert.equal(schoolRuns, beforeEdit + 1, '队形预先算好后再改变鱼身，旧队形不得覆盖新鱼身');
+});
+
+test('移开挡住靠前候选的墙后，即使原入选路径全通，也要换下替补鱼', () => {
+  const w = world(), groups = new Map(), at = Math.ceil(t / 60000) * 60000;
+  w.data.tick = at - CONFIG.step;
+  const positions = [['a', 100, 20], ['b', 102, 20], ['c', 99, 20], ['d', 100, 18], ['e', 100, 22], ['f', 104, 22]];
+  for (const [id, x, y] of positions) {
+    w.data.fishes[id] = { id, x, y, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const layout = w.bodyLayout(groups), roster = Object.values(w.data.fishes);
+  const doubles = Float64Array.from(roster.flatMap(({ x, y }) => [x, y, 1, 0, 0]));
+  const columns = { grid: { doubles, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3, 4, 5, 6) };
+  const wall = new Map([['101,20', { scene: { id: 'wall', x: 101, y: 20 }, cell: cell(0, 0) }]]);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => groups;
+  w.sceneryMap = () => wall;
+  indexSchoolBodies(w, layout).denseCrowd = true;
+  const warm = lifeContext(w, w.data.tick, wall, groups, layout);
+  warm.packedAvoidance();
+  const formed = lifeContext(w, at, wall, groups);
+  assert.equal(formed.school.get('b'), undefined);
+  assert.equal(formed.school.get('f').leader, 'a');
+  prepareDenseNeighbors(w, at);
+  const clear = lifeContext(w, at, new Map(), groups, layout);
+  assert.equal(clear.schoolFor(clear.points.get('b'))?.leader, 'a');
+  assert.equal(clear.schoolFor(clear.points.get('f')), undefined);
+});
+
+test('移动障碍只重算受影响领队以后的队形，之前落单的鱼仍可入队', () => {
+  const w = world(), groups = new Map(), at = Math.ceil(t / 60000) * 60000;
+  w.data.tick = at - CONFIG.step;
+  const positions = [['a', 5, 20], ['b', 6, 20], ['c', 7, 20],
+    ['d', 90, 20], ['e', 100, 20], ['f', 110, 20], ['g', 111, 20], ['h', 112, 20]];
+  for (const [id, x, y] of positions) {
+    w.data.fishes[id] = { id, x, y, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups);
+  const doubles = Float64Array.from(roster.flatMap(({ x, y }) => [x, y, 1, 0, 0]));
+  const columns = { grid: { doubles, poseOffset: 0 }, index: Uint32Array.from(roster, (_, i) => i + 1) };
+  const wallAt = x => new Map([[`${x},20`, { scene: { id: 'moving-wall', x, y: 20 }, cell: cell(0, 0) }]]);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => groups;
+  indexSchoolBodies(w, layout).denseCrowd = true;
+
+  for (const [before, after] of [[95, 101], [101, 95], [95, 89]]) {
+    const previous = wallAt(before), current = wallAt(after);
+    const expected = lifeContext(w, at, current, groups).school;
+    w.sceneryMap = () => previous;
+    lifeContext(w, w.data.tick, previous, groups, layout).packedAvoidance();
+    prepareDenseNeighbors(w, at);
+    const prepared = lifeContext(w, at, current, groups, layout);
+    if (after === 89) {
+      // Sedimentation can occupy the removed wall's place after sight was read.
+      current.delete('89,20');
+      current.set('95,20', previous.get('95,20'));
+      assert.equal(expected.get('d')?.leader, 'e');
+    }
+    const first = prepared.points.get('a'), firstSlot = first.slot;
+    let earlySearches = 0;
+    Object.defineProperty(first, 'slot', { configurable: true, get() { earlySearches++; return firstSlot; } });
+    assert.deepEqual(prepared.schoolFor(prepared.points.get('h')), expected.get('h'));
+    assert.equal(earlySearches, 0, '障碍两次都在后方，首个领队无需再查候选');
+    Object.defineProperty(first, 'slot', { configurable: true, writable: true, value: firstSlot });
+    for (const [id, point] of prepared.points) assert.deepEqual(prepared.schoolFor(point), expected.get(id), id);
+  }
+});
+
+test('已确认的近邻和伙伴表在空闲时准备观察，改过的伙伴表在结算时重读', () => {
+  const w = world(), groups = new Map(), now = Math.ceil(t / 180000) * 180000 + 16500;
+  w.data.tick = now - CONFIG.step;
+  w.data.life.at = now - 1000;
+  for (const [i, id] of ['a', 'b', 'c'].entries()) {
+    w.data.fishes[id] = { id, x: 20 + 2 * i, y: 20, facing: 1, lastFed: now, created: now };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups), scenery = new Map();
+  const doubles = Float64Array.from(roster.flatMap(({ x, y }) => [x, y, 1, 0, 0]));
+  const columns = { grid: { doubles, poseOffset: 0 }, index: Uint32Array.of(1, 2, 3) };
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  w.currentSwimColumns = () => columns;
+  w.movingPopulation = { grid: { layout }, groups };
+  w.fishGroups = () => groups;
+  indexSchoolBodies(w, layout).denseCrowd = true;
+  lifeContext(w, w.data.tick, scenery, groups, layout).packedAvoidance();
+
+  let reads = 0, written;
+  const previous = seconds => ({ 'a|b': { a: 'a', b: 'b', seconds, at: now - 1000, lastNear: now - 1000, run: 0 } });
+  const snapshot = table => ({ table, keys: ['a|b'], retain(row) { reads++; return row; } });
+  let spans = snapshot(w.data.life.bonds = previous(44));
+  w.activeBondSpans = at => at === now - 1000 && spans;
+  w.writeActiveBonds = (table, keys, at, patch, familiar) => { written = { table, keys, at, patch, familiar }; };
+
+  prepareDenseNeighbors(w, now);
+  assert.equal(reads, 1, '现有伙伴记录在空闲时已检查过');
+  assert.equal(written, undefined);
+  assert.equal(w.data.life.at, now - 1000);
+  assert.deepEqual(w.data.life.stories, {});
+  updateLife(w, now, lifeContext(w, now, scenery, groups, layout));
+  assert.equal(reads, 1, '确认输入没变时不重复检查伙伴记录');
+  assert.deepEqual(written.keys, ['a|b', 'a|c', 'b|c']);
+  assert.equal(written.table['a|b'].seconds, 44);
+  assert.deepEqual(written.patch.keys, ['a|c', 'b|c']);
+  assert.deepEqual(written.familiar, new Set(['a', 'b']));
+  assert(Object.values(w.data.life.stories).some(story => story.kind === 'friend' && story.fish === 'a' && story.other === 'b'));
+
+  w.data.life.at = now - 1000;
+  spans = snapshot(w.data.life.bonds = previous(34));
+  prepareDenseNeighbors(w, now);
+  assert.equal(reads, 2);
+  spans = snapshot(w.data.life.bonds = previous(8));
+  updateLife(w, now, lifeContext(w, now, scenery, groups, layout));
+  assert.equal(reads, 3);
+  assert.equal(written.table['a|b'].seconds, 8, '伙伴表在结算前改过时不能采用已过时的观察');
+  assert.equal(written.familiar, undefined);
+
+  w.data.life.at = now - 1000;
+  w.data.life.stories = {};
+  spans = snapshot(w.data.life.bonds = previous(44));
+  prepareDenseNeighbors(w, now);
+  written = undefined;
+  const wall = new Map([['21,20', { scene: { id: 'wall', x: 21, y: 20 }, cell: cell(0, 0) }]]);
+  updateLife(w, now, lifeContext(w, now, wall, groups, layout));
+  assert.deepEqual(w.data.life.stories, {}, '新墙挡住相处时不能发布已准备的熟鱼故事');
+  assert.equal(written?.familiar, undefined, '新墙挡住相处时也丢弃预备熟鱼集合');
+  assert.equal(w.data.life.bonds['a|b'].seconds, 44);
+  assert.equal(w.data.life.bonds['b|c'].at, now);
 });
 
 test('每条鱼的小性格稳定，创建、自然出生标识和旧鱼都有自然描述', () => {
@@ -137,6 +549,179 @@ test('避让时隔着环形边界的鱼与同侧鱼相距相同，按标识选�
   scene(w, 0, 20);
   const blocked = lifeContext(w, t, w.sceneryMap(), groups);
   assert.equal(blocked.crowdedNeighbor(blocked.points.get('center')).id, 'second');
+});
+test('游动可复用方向结果，避让和饥饿漂游仍与独立调用一致', () => {
+  const w = world(), groups = new Map();
+  for (const [id, x] of [['right', 1], ['left', 999]]) {
+    w.data.fishes[id] = { id, x, y: 20, facing: 1, lastFed: t, created: t };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const ctx = lifeContext(w, t, new Map(), groups), reused = {};
+  for (const fish of Object.values(w.data.fishes)) {
+    const expected = idleMotion(w, fish, t, ctx);
+    assert.equal(idleMotion(w, fish, t, ctx, undefined, reused), reused);
+    assert.deepEqual(reused, expected);
+    assert.notEqual(idleMotion(w, fish, t, ctx), expected);
+  }
+  const hungry = { ...w.data.fishes.left, lastFed: t - 86400000 };
+  const expected = idleMotion(w, hungry, t);
+  assert.equal(idleMotion(w, hungry, t, undefined, undefined, reused), reused);
+  assert.deepEqual(reused, expected);
+});
+test('成批游动直接读取已选的避让方向，饥饿和正在配对的鱼沿用原决策', () => {
+  const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 80000;
+  const placements = [['right', 1], ['left', 999], ['hungry', 3], ['alone', 120], ['still', 240], ['still-neighbor', 240]];
+  for (const [id, x] of placements) {
+    w.data.fishes[id] = { id, x, y: 20, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), ordinal = new Map(roster.map((f, i) => [f.id, i]));
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => ordinal.get(id);
+  const layout = w.bodyLayout(groups), scenery = new Map();
+  const geometry = indexSchoolBodies(w, layout);
+  geometry.denseCrowd = true;
+  w.data.fishes.hungry.lastFed = at - CONFIG.hunger;
+  const working = lifeContext(w, at, scenery, groups, layout);
+  const avoid = working.packedAvoidance();
+  assert.equal(Boolean(geometry.buckets), false, '开阔水域只构建一份密集索引');
+  for (const fish of roster.slice(0, 2)) assert.equal(avoid(fish.id, fish), swimHeading(idleMotion(w, fish, at, working)));
+  assert.equal(avoid('hungry', w.data.fishes.hungry), undefined);
+  assert.equal(avoid('alone', w.data.fishes.alone), undefined);
+  assert.equal(avoid('still', w.data.fishes.still), 0, '同一中心的鱼已有静止方向');
+  const right = w.data.fishes.right, point = working.points.get(right.id), getPoint = working.points.get;
+  const rightHeading = swimHeading(idleMotion(w, right, at, working));
+  let lookups = 0;
+  working.points.get = function (id) { lookups++; return getPoint.call(this, id); };
+  assert.equal(avoid(right.id, right, point.slot), rightHeading);
+  assert.equal(lookups, 0, '排名仍指向这条鱼，可以直接读取位置');
+  assert.equal(avoid(right.id, right, point.slot + 1), rightHeading);
+  assert.equal(lookups, 1, '缺少或错开的排名仍按鱼号找回正确位置');
+  let coordinateReads = 0;
+  for (const { id } of roster) {
+    const center = getPoint.call(working.points, id);
+    for (const axis of ['x', 'y']) {
+      let value = center[axis];
+      Object.defineProperty(center, axis, {
+        get() { coordinateReads++; return value; },
+        set(next) { value = next; }
+      });
+    }
+  }
+  assert.equal(avoid(right.id, right, point.slot), rightHeading);
+  assert.equal(coordinateReads, 0, '开阔水域复用避让索引的方向，跨海缝也无需重新读取坐标');
+  const rank = point.slot;
+  let slotReads = 0;
+  Object.defineProperty(point, 'slot', { get() { slotReads++; return rank; } });
+  assert.equal(working.packedAvoidance(true)(right.id, right, rank), rightHeading);
+  assert.equal(slotReads, 0, '原生行与避让索引次序对齐时直接读取已选方向');
+  w.data.breeding = { pair: { id: 'pair', status: 'active', male: 'left', female: 'right' } };
+  assert.equal(lifeContext(w, at, scenery, groups, layout).packedAvoidance(), undefined);
+});
+test('批量避让按已对齐的鱼序分辨远处的障碍和挡住视线的障碍', () => {
+  const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 80000;
+  for (const [id, x] of [['open-left', 18], ['open-right', 20], ['walled-left', 600], ['walled-right', 602]]) {
+    w.data.fishes[id] = { id, x, y: 20, facing: 1, lastFed: at, created: at };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  indexSchoolBodies(w, layout).denseCrowd = true;
+  const scene = { id: 'wall', x: 601, y: 20 }, scenery = new Map([['601,20', { scene, cell: cell(0, 0) }]]);
+  const context = lifeContext(w, at, scenery, groups, layout), avoid = context.packedAvoidance(true);
+
+  const open = w.data.fishes['open-right'], point = context.points.get(open.id), rank = point.slot;
+  let slotReads = 0;
+  Object.defineProperty(point, 'slot', { get() { slotReads++; return rank; } });
+  assert.equal(avoid(open.id, open, rank), swimHeading({ dx: 1, dy: 0 }));
+  assert.equal(slotReads, 0, '远处的障碍不应引入逐鱼位置查询');
+
+  const walled = w.data.fishes['walled-left'];
+  assert.equal(avoid(walled.id, walled, context.points.get(walled.id).slot), undefined, '中间的墙仍应阻断避让候选');
+});
+test('同一步新开的临时会议优先于成批避让', () => {
+  const w = world(), groups = new Map();
+  const fishes = ['first', 'second', 'third'];
+  for (const [ordinal, id] of fishes.entries()) {
+    w.data.fishes[id] = { id, x: 20 + ordinal, y: 20, facing: 1, lastFed: t, created: t };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes), layout = w.bodyLayout(groups);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => fishes.indexOf(id);
+  const scenery = new Map();
+  const warm = lifeContext(w, t, scenery, groups, layout);
+  for (const point of warm.points.values()) warm.crowdedNeighbor(point);
+  const current = lifeContext(w, t, scenery, groups, layout);
+  assert.equal(current.packedAvoidance()('first', roster[0]), swimHeading({ dx: -1, dy: 0 }));
+  // updateLife can open an event after this context was constructed.
+  current.event = { kind: 'meeting', started: t, fishes };
+  assert.deepEqual(idleMotion(w, roster[0], t, current), { dx: 0, dy: 0 });
+  assert.equal(current.packedAvoidance(), undefined);
+});
+test('成批避让只读取实际查询的鱼的觅食信息', () => {
+  const w = world(), groups = new Map();
+  let reads = 0;
+  for (const [ordinal, id] of ['first', 'second', 'third'].entries()) {
+    w.data.fishes[id] = { id, x: 20 + ordinal, y: 20, facing: 1, created: t,
+      get lastFed() { reads++; return t; } };
+    groups.set(id, [cell(0, 0)]);
+  }
+  const roster = Object.values(w.data.fishes);
+  w.stableFishRoster = () => roster;
+  w.swimOrdinal = id => roster.findIndex(fish => fish.id === id);
+  const scenery = new Map(), layout = w.bodyLayout(groups);
+  const warm = lifeContext(w, t, scenery, groups, layout);
+  for (const point of warm.points.values()) warm.crowdedNeighbor(point);
+  const current = lifeContext(w, t, scenery, groups, layout);
+  reads = 0;
+  const avoid = current.packedAvoidance();
+  assert.equal(reads, 0, '建立避让索引时无需读取所有鱼的觅食情况');
+  assert.equal(avoid(roster[0].id, roster[0]), swimHeading({ dx: -1, dy: 0 }));
+  assert.equal(reads, 1);
+});
+test('无熟鱼可跟随时跳过近邻排序，达到相处阈值的一步仍按距离选择', () => {
+  const w = world(), groups = new Map(), at = Math.floor(t / 180000) * 180000 + 30000;
+  const id = Array.from({ length: 30 }, (_, i) => 'fish-' + i).find(id => personality(id) === 'deep');
+  for (const [key, x] of [[id, 1], ['friend', 993]]) {
+    w.data.fishes[key] = { id: key, x, y: 20, facing: 1, lastFed: at, created: at };
+    groups.set(key, [cell(0, 0)]);
+  }
+  const fish = w.data.fishes[id], layout = w.bodyLayout(groups), scenery = new Map();
+  const [a, b] = [id, 'friend'].sort(), key = a + '|' + b;
+  w.data.life.bonds[key] = { a, b, seconds: LIFE.familiar - 1, at, lastNear: at, run: 1 };
+  for (const seconds of [LIFE.familiar - 1, LIFE.familiar]) {
+    w.data.life.bonds[key].seconds = seconds;
+    const expected = idleMotion(w, fish, at, lifeContext(w, at, scenery, groups));
+    const working = lifeContext(w, at, scenery, groups, layout), get = working.neighbors.get;
+    let searches = 0;
+    working.neighbors.get = function (id) { searches++; return get.call(this, id); };
+    assert.deepEqual(idleMotion(w, fish, at, working), expected);
+    assert.equal(searches, seconds >= LIFE.familiar ? 1 : 0);
+  }
+});
+test('独游和结群只找最近可见的鱼，保留跨接缝等距与遮挡的取舍', () => {
+  const at = Math.floor(t / 180000) * 180000 + 30000;
+  for (const trait of ['quiet', 'social']) {
+    const w = world(), groups = new Map();
+    const id = Array.from({ length: 30 }, (_, i) => 'fish-' + i).find(id => personality(id) === trait);
+    for (const [key, x] of [[id, 1], ['a-west', 994], ['b-east', 8], ['c-east', 10]]) {
+      w.data.fishes[key] = { id: key, x, y: 20, facing: 1, lastFed: at, created: at - LIFE.wanderPeriod };
+      groups.set(key, [cell(0, 0)]);
+    }
+    const layout = w.bodyLayout(groups), fish = w.data.fishes[id];
+    const wall = new Map([['999,20', { scene: { id: 'wall', x: 999, y: 20 }, cell: cell(0, 0) }]]);
+    for (const scenery of [new Map(), wall]) {
+      const full = lifeContext(w, at, scenery, groups);
+      const expected = idleMotion(w, fish, at, full);
+      const toward = scenery.size ? 1 : -1;
+      assert.deepEqual(expected, trait === 'social' ? { dx: toward, dy: 0 } : { dx: -toward, dy: -0 });
+      const working = lifeContext(w, at, scenery, groups, layout);
+      working.neighbors.get = () => assert.fail('只需要最近可见的一条鱼，无需对整个近邻列表排序');
+      assert.deepEqual(idleMotion(w, fish, at, working), expected);
+    }
+  }
 });
 test('自然步移动和重建鱼群分区后，已打开的观察仍保留原来的鱼位与邻居', () => {
   const w = world(), groups = new Map();
@@ -235,6 +820,26 @@ test('离线不会补造历史浮游食物，出生避开鱼与造景', () => {
   const w = world(), at = weatherTime(w, 'plankton'), weather = weatherAt(w.data, at), initial = planktonSource(w.data, weather.seed, weather.slot, 0);
   fish(w, initial.x, initial.y, 'alice'); spawnPlankton(w, at); assert(!w.data.chars[initial.id]);
   const quiet = world(), time = weatherTime(quiet, 'plankton'); quiet.step(time + LIFE.weatherDuration); assert.equal(Object.values(quiet.data.chars).filter(c => c.plankton).length, 0);
+});
+test('已确认的浮游天气一次生成全部鱼食，位置与逐条验来源一致', () => {
+  const w = world(), at = weatherTime(w, 'plankton'), weather = weatherAt(w.data, at);
+  const expected = Array.from({ length: 10 }, (_, i) => [i, planktonSource(w.data, weather.seed, weather.slot, i)]);
+  const sea = {
+    data: { chars: {}, get roots() { assert.fail('已确认来源无需逐条重新读世界根表'); } },
+    waterAt: () => true
+  };
+  assert.deepEqual([...openPlanktonCells(sea, weather, new Set(), new Map())], expected);
+  assert.equal(planktonSource({ roots: {} }, weather.seed, weather.slot, 0), null);
+  assert.equal(planktonSource(w.data, undefined, weather.slot, 0), null);
+  assert.equal(planktonSource(w.data, weather.seed, weather.slot, 10), null);
+});
+test('海底来源已不在存档根表时，不登记或生成无法同步的浮游食物', () => {
+  const w = world(), at = weatherTime(w, 'plankton');
+  const { seed } = weatherAt(w.data, at);
+  delete w.data.roots[seed];
+  spawnPlankton(w, at);
+  assert.deepEqual(Object.keys(w.data.chars), []);
+  assert.deepEqual(w.data.life.bloomThrough, {});
 });
 test('每种性格都优先吃可见食物，完整环境模拟不穿鱼和地形，消费不改变', () => {
   for (const trait of ['quiet', 'social', 'deep', 'curious']) {

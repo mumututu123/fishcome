@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { World, clone, hash } from '../www/engine.js';
+import { World, CONFIG, clone, hash } from '../www/engine.js';
 import { EVENTS, EVENT_KINDS, eventSchedule, eventPosition, activeEvent, planEvent, updateEvents, validEvent, eventMotion, eventLetter, radioLines, radioTranscript } from '../www/random-events.js';
 import { eventGlyphs } from '../www/random-event-visuals.js';
-import { lifeContext, recordStory, pairKey, mergeLife, validateLife, storyText, idleMotion } from '../www/life.js';
+import { lifeContext, updateLife, recordStory, pairKey, mergeLife, validateLife, storyText, idleMotion } from '../www/life.js';
 import { restoreCheckpoint } from '../www/lifecycle.js';
 import { archiveDependencies } from '../www/archive.js';
 import { updateContacts } from '../www/breeding.js';
+import { WorkerSimulation } from '../www/simulation-worker.js';
+import { capacityWorldId } from './capacity-fish.mjs';
 
 const t = Math.floor((Date.now() - 24 * 3600000) / EVENTS.period) * EVENTS.period;
 function make() { return new World(t, crypto.randomUUID(), { populate: false }); }
@@ -121,6 +123,77 @@ test('正在繁殖的双亲不被随机会议或游行打断', () => {
   for (let ms = 0; ms <= 5000; ms += 500) updateContacts(w, t + ms, w.fishGroups(), w.sceneryMap());
   assert(w.breedingState(fishes[0])); assert(w.breedingState(fishes[1]));
   for (const kind of ['meeting', 'parade']) { const s = schedule(w, kind); assert.equal(planEvent(w, s, s.started, context(w, s.started)), null); }
+});
+
+test('五千条鱼都没有熟鱼时，会议与游行不查询海中近邻', () => {
+  const w = make(), points = new Map();
+  const meeting = schedule(w, 'meeting'), parade = schedule(w, 'parade');
+  for (let i = 0; i < 5000; i++) {
+    const id = 'fish-' + i;
+    w.data.fishes[id] = { id, lastFed: Math.min(meeting.started, parade.started) };
+    points.set(id, { id, x: i % 1000, y: 12 + Math.floor(i / 1000) });
+  }
+  let queries = 0;
+  const neighbors = { get() { queries++; return []; } };
+  for (const event of [meeting, parade]) assert.equal(planEvent(w, event, event.started, { points, neighbors }), null);
+  assert.equal(queries, 0);
+});
+
+test('在会议同一步刚成为熟鱼的伙伴也可以参加', () => {
+  const at = Date.UTC(2026, 11, 7, 7, 18), start = at - 2000;
+  const w = new World(start, capacityWorldId, { populate: false }), fishes = populated(w);
+  const meeting = eventSchedule(w.data.roots, w.id, at / EVENTS.period);
+  assert.equal(meeting?.kind, 'meeting');
+  for (const [i, id] of fishes.entries()) {
+    Object.assign(w.data.fishes[id], { x: 370 + (i % 2) * 3, y: 24 + Math.floor(i / 2) * 3, lastFed: start });
+  }
+  for (const bond of Object.values(w.data.life.bonds)) {
+    Object.assign(bond, { seconds: 43, at: w.data.life.at, lastNear: w.data.life.at });
+  }
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: w.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  for (let base = start; base < meeting.started; base += CONFIG.step) {
+    if (base + CONFIG.step === meeting.started) assert(worker.world.activeBondSpans(meeting.started - 1000));
+    w.step(base + CONFIG.step);
+    worker.receive({ kind: 'step', base, names: [], foods: [] });
+  }
+  const event = activeEvent(w.data, meeting.started);
+  assert.deepEqual(new Set(event?.fishes), new Set(fishes));
+  assert.deepEqual(activeEvent(worker.world.data, meeting.started), event);
+});
+
+test('旧鱼编号含竖线时，会议仍按原关系键识别跨接缝的熟鱼', () => {
+  const w = make(), meeting = schedule(w, 'meeting');
+  for (const [id, x] of [['a', 997], ['b|c', 1], ['z', 5], ['a|b', 70], ['c', 74]]) {
+    w.data.fishes[id] = { id, x, y: 23, facing: 1, lastFed: meeting.started };
+    w.data.chars[id] = { ...cells[0], id, kind: 'fish', entity: id };
+  }
+  for (const [a, b] of [['a|b', 'c'], ['a', 'z'], ['b|c', 'z']]) {
+    w.data.life.bonds[pairKey(a, b)] = { a, b, seconds: 50 };
+  }
+  const event = planEvent(w, meeting, meeting.started, context(w, meeting.started));
+  assert.deepEqual(new Set(event?.fishes), new Set(['a', 'b|c', 'z']));
+});
+
+test('本步会被裁掉的熟鱼关系仍可以组成会议', () => {
+  const w = make(), meeting = schedule(w, 'meeting'), at = meeting.started;
+  const leaders = Array.from({ length: 92 }, (_, i) => ['fish-' + String(i).padStart(3, '0'), 100 + i % 11, 20 + Math.floor(i / 11)]);
+  const companions = ['target-a', 'target-b', 'target-c'];
+  for (const [id, x, y] of leaders.concat(companions.map((id, i) => [id, 500 + i, 20]))) {
+    w.data.fishes[id] = { id, x, y, facing: 1, lastFed: at };
+    w.data.chars[id] = { ...cells[0], id, kind: 'fish', entity: id };
+  }
+  w.data.tick = at;
+  w.data.life.at = at - 1000;
+  for (const a of companions) for (const b of companions) if (a < b) {
+    w.data.life.bonds[pairKey(a, b)] = { a, b, seconds: 44, at: at - 1000, lastNear: at - 1000, run: 0 };
+  }
+  const view = context(w, at);
+  assert.equal(view.orderedPairs, true);
+  updateLife(w, at, view);
+  assert.deepEqual(new Set(activeEvent(w.data, at)?.fishes), new Set(companions));
+  assert(!w.data.life.bonds[pairKey(companions[0], companions[1])]);
 });
 
 test('坏时间、类型、坐标、参与鱼和海草来源被拒绝，历史事件及出处有上限', () => {

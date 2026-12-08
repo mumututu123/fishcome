@@ -1,8 +1,11 @@
 import { WORLD_WIDTH, MAX_FLOOR, terrainOf, wrapX, worldKey } from './geography.js';
-import { obstacleMask } from './motion-hull.js';
+import { markObstacles } from './motion-hull.js';
+import { EYES } from './engine.js';
 
 const occupancyRows = MAX_FLOOR + 1;
-const maxExactDelta = Number.MAX_SAFE_INTEGER - 2 * WORLD_WIDTH;
+// deltaX subtracts the query position and then adds half a turn before wrapping.
+const maxExactDelta = Number.MAX_SAFE_INTEGER - 2 * WORLD_WIDTH - WORLD_WIDTH / 2;
+const eyesOf = cells => cells.filter(cell => EYES.has(cell.ch));
 
 export function foreignOwner(owners, id, pair) {
   if (owners) for (const owner of owners) {
@@ -33,7 +36,7 @@ export class MovementGrid {
         this.swimmerBodies.delete(entry[1]);
         const hull = this.layout.hull(cells);
         entry[1] = cells;
-        Object.assign(entry[3], { hull, speedX: hull && speed * hull.bounds.width / cells.length,
+        Object.assign(entry[3], { hull, eyes: eyesOf(cells), speedX: hull && speed * hull.bounds.width / cells.length,
           speedY: hull && speed * hull.bounds.height / cells.length });
         this.swimmerBodies.set(cells, entry);
       }
@@ -50,7 +53,7 @@ export class MovementGrid {
           return cached;
         }
         const hull = this.layout.hull(cells);
-        const entry = [id, cells, null, { fish, rank, ordinal: world.swimOrdinal?.(id), hull, slot: this.slots.get(id),
+        const entry = [id, cells, null, { fish, rank, ordinal: world.swimOrdinal?.(id), hull, eyes: eyesOf(cells), slot: this.slots.get(id),
           speedX: hull && speed * hull.bounds.width / cells.length, speedY: hull && speed * hull.bounds.height / cells.length,
           intended: undefined, avoidanceSeed: undefined }];
         entries.set(cells, entry);
@@ -177,24 +180,29 @@ export class MovementGrid {
     return !this.overlapped;
   }
   ownersNear(positions, radius) {
-    // These sectors include every owner with at least one cell in range.
-    // Callers check the exact distance and any further visibility rules.
-    if (this.overlapped || this.fractional.size) return;
+    // Share the scan of completely covered sectors, but clip their edges to
+    // the actual range. Callers still check sight, walls and eligibility.
+    if (this.overlapped || this.fractional.size || this.unsafeHorizontal) return;
     const size = 10, columns = WORLD_WIDTH / size, rows = Math.ceil(occupancyRows / size);
-    const sectors = new Uint8Array(rows * columns), nearby = new Uint8Array(this.owners.length);
+    const sectors = new Uint8Array(rows * columns), nearby = new Uint8Array(this.owners.length), seen = new Set();
     for (const position of positions) {
       if (!Number.isSafeInteger(position.x) || !Number.isSafeInteger(position.y) || Math.abs(position.x) > 2 * WORLD_WIDTH) return;
-      const x = wrapX(position.x), top = Math.max(0, Math.floor((position.y - radius) / size));
-      const bottom = Math.min(rows - 1, Math.floor((position.y + radius) / size));
-      for (let y = top; y <= bottom; y++) {
-        for (let bx = Math.floor((x - radius) / size); bx <= Math.floor((x + radius) / size); bx++) {
+      const x = wrapX(position.x), left = Math.ceil(x - radius), right = Math.floor(x + radius) + 1;
+      const top = Math.max(0, Math.ceil(position.y - radius)), bottom = Math.min(occupancyRows, Math.floor(position.y + radius) + 1);
+      if (top >= bottom) continue;
+      const location = position.y * WORLD_WIDTH + x;
+      if (seen.has(location)) continue;
+      seen.add(location);
+      for (let y = Math.floor(top / size); y * size < bottom; y++) {
+        const startY = Math.max(top, y * size), endY = Math.min(bottom, (y + 1) * size);
+        for (let bx = Math.floor(left / size); bx * size < right; bx++) {
           const column = (bx + columns) % columns, sector = y * columns + column;
           if (sectors[sector]) continue;
-          sectors[sector] = 1;
-          const endY = Math.min((y + 1) * size, occupancyRows);
-          for (let cy = y * size; cy < endY; cy++) {
-            const start = cy * WORLD_WIDTH + column * size;
-            for (let i = start; i < start + size; i++) {
+          const startX = Math.max(0, left - bx * size), endX = Math.min(size, right - bx * size);
+          if (startX === 0 && endX === size && startY === y * size && endY === Math.min((y + 1) * size, occupancyRows)) sectors[sector] = 1;
+          for (let cy = startY; cy < endY; cy++) {
+            const offset = cy * WORLD_WIDTH + column * size;
+            for (let i = offset + startX; i < offset + endX; i++) {
               const slot = this.cells[i];
               if (slot) nearby[slot] = 1;
             }
@@ -206,14 +214,18 @@ export class MovementGrid {
   }
   prepareMovement(data, scenery, foods, weeds) {
     const depths = terrainOf(data).depths;
+    const mask = this.obstacles ??= new Uint8Array(WORLD_WIDTH * MAX_FLOOR);
+    const marked = this.markedObstacles ??= [];
     if (this.depths !== depths) {
       this.depths = depths;
       const terrain = this.terrain = new Uint8Array(WORLD_WIDTH * MAX_FLOOR);
       for (let x = 0; x < WORLD_WIDTH; x++) for (let y = Math.max(0, Math.ceil(depths[x])); y < MAX_FLOOR; y++) {
         terrain[y * WORLD_WIDTH + x] = 3;
       }
-    }
-    this.obstacles = obstacleMask(scenery, foods, weeds, this.terrain.slice());
+      mask.set(terrain);
+    } else for (const index of marked) mask[index] = this.terrain[index];
+    marked.length = 0;
+    markObstacles(scenery, foods, weeds, mask, marked);
   }
   clearCell(x, y, id, pair, obstacle) {
     const column = x >= 0 && x < WORLD_WIDTH ? x : wrapX(x);

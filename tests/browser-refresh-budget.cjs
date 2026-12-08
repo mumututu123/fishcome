@@ -53,9 +53,27 @@ function traceInstant(ts, clock) {
   return { at: ts + clock.offsetUs, low: ts + clock.bounds[0] - 1, high: ts + clock.bounds[1] + 1 };
 }
 
-function recordDraw(renderer, frames, page, trace, owner = false, checkFishPositions = false) {
+function fishPositionWitness(world, patch, simulationRows) {
+  const frame = patch.tables.fishes?.frame, sample = [];
+  if (!frame?.length) return '[]';
+  const { fishes } = world.data, rows = simulationRows.current(fishes), coordinates = {};
+  const stride = Math.ceil(frame.length / 24);
+  const start = Math.floor(patch.values.tick / 500) % stride;
+  for (let i = start; i < frame.length; i += stride) {
+    const id = frame.idAt(i), slot = rows?.at(id);
+    const fish = slot?.frame && Object.getOwnPropertyDescriptor(fishes, id)?.get === slot.read
+      ? slot.frame.readPose(slot.index, coordinates) : fishes[id];
+    sample.push(id, fish?.x, fish?.y, fish?.facing);
+  }
+  return JSON.stringify(sample);
+}
+function recordDraw(renderer, frames, page, trace, owner = false, checkFishPositions = false, readFishWitness, simulationRows) {
   const draw = renderer.draw.bind(renderer);
   const glyphIds = new Map();
+  const authority = { x: 0, y: 0, facing: 1 };
+  const targetSamples = 96;
+  // Flooring the stride can select almost twice the target on a small view.
+  const sample = trace && new Float64Array(targetSamples * 2 * 3);
   renderer.draw = (...args) => {
     const sequence = frames.length;
     const prefix = `tide.refresh.${page}.${owner ? 'owner.' : ''}${sequence}`;
@@ -69,37 +87,59 @@ function recordDraw(renderer, frames, page, trace, owner = false, checkFishPosit
       performance.clearMarks(prefix + '.start');
       performance.clearMarks(prefix + '.end');
     }
-    const poses = [];
-    let intermediateFishCells = 0;
+    let count = 0;
+    let intermediateFishCells = 0, stepMotionVisible;
     const cells = renderer.paintedFish || [];
     const coordinates = renderer.paintedCoordinates, visible = coordinates ? cells.length : cells.length / 3;
-    const step = Math.max(1, Math.floor(visible / 96));
-    if (trace) for (let i = 0; i < visible; i += step) {
+    const step = Math.max(1, Math.floor(visible / targetSamples));
+    const fishes = args[0].data.fishes, slots = checkFishPositions && simulationRows?.current(fishes);
+    const paths = checkFishPositions && renderer.frameRate > 0 && renderer.swimIndex?.();
+    // Walk between sample points only until a sampled trajectory has visibly
+    // advanced. A moving fish can be the only one between two sample points.
+    if (trace) for (let i = 0; i < visible; i += paths && !stepMotionVisible ? 1 : step - i % step) {
+      const sampled = i % step === 0;
       const x = coordinates ? coordinates[i * 2] : cells[i * 3];
       const y = coordinates ? coordinates[i * 2 + 1] : cells[i * 3 + 1], size = renderer.paintedSize;
       if (x + size / 2 < 0 || y + size / 2 < 0 || x + size / 2 >= renderer.width || y + size / 2 >= renderer.height) continue;
-      if (checkFishPositions) {
-        const cell = cells[i], fish = args[0].data.fishes[renderer.paintedFishOwners[i]];
+      const id = renderer.paintedFishOwners?.[i];
+      const direction = !stepMotionVisible && paths ? paths.get(id) : undefined;
+      if (checkFishPositions && (sampled || direction !== undefined)) {
+        const cell = cells[i], slot = slots ? slots.at(id) : undefined;
+        const fish = slot?.frame ? slot.frame.readPose(slot.index, authority) : slot?.value ?? fishes[id];
         const end = renderer.screen(fish.x + fish.facing * cell.x, fish.y + cell.y);
-        if (Math.abs(x - end.x) > .01 || Math.abs(y - end.y) > .01) intermediateFishCells++;
+        if (sampled && (Math.abs(x - end.x) > .01 || Math.abs(y - end.y) > .01)) intermediateFishCells++;
+        if (direction !== undefined) {
+          const dx = direction % 3 - 1, dy = Math.floor(direction / 3) - 1;
+          const across = dx * (x - end.x) + Math.abs(dx) * size;
+          const down = dy * (y - end.y) + Math.abs(dy) * size;
+          const between = distance => distance >= -.01 && distance <= size + .01;
+          stepMotionVisible = (dx ? between(across) : Math.abs(x - end.x) <= .01) &&
+            (dy ? between(down) : Math.abs(y - end.y) <= .01) && (!dx || across >= size - .01 || down <= .01) &&
+            (across >= .1 || down >= .1);
+        }
       }
+      if (!sampled) continue;
       const glyph = (coordinates ? cells[i] : cells[i * 3 + 2]).id;
       let ordinal = glyphIds.get(glyph);
       if (ordinal === undefined) { ordinal = glyphIds.size; glyphIds.set(glyph, ordinal); }
-      // Keep exact coordinates and stable identity in a packed numeric array.
-      // Retaining glyph strings beside boxed doubles on every frame perturbs GC.
-      poses.push(ordinal, x, y);
+      sample[count++] = ordinal;
+      sample[count++] = x;
+      sample[count++] = y;
     }
     frames.push({ sequence, at: performance.timeOrigin + start, draw: drawMs, ...(owner && { owner }),
       ...(trace && { beforeMark: performance.timeOrigin + beforeMark, afterMark: performance.timeOrigin + afterMark }),
-      tick: args[0].data.tick, visible, poses, ...(checkFishPositions && { intermediateFishCells }) });
+      tick: args[0].data.tick, visible, poses: trace ? sample.slice(0, count) : [],
+      ...(readFishWitness && { poseWitness: readFishWitness() }), ...(checkFishPositions && { intermediateFishCells, stepMotionVisible }) });
   };
 }
 
 async function startTrace(browser, boundariesOnly, profileRules = false, offscreen = false) {
   const client = await browser.newBrowserCDPSession();
   const complete = once(client, 'Tracing.tracingComplete');
-  const categories = ['__metadata', 'devtools.timeline', 'blink.user_timing'];
+  const categories = ['__metadata', 'blink.user_timing'];
+  // Offscreen cuts use the canvas submission and display receipt. Recording
+  // every JavaScript task in this mode adds work to the deadline itself.
+  if (!boundariesOnly || !offscreen || profileRules) categories.push('devtools.timeline');
   if (offscreen) categories.push('blink', 'viz');
   if (profileRules) categories.push('disabled-by-default-v8.cpu_profiler');
   if (!boundariesOnly) categories.push('toplevel');
@@ -213,13 +253,19 @@ function readPresentations(events, page, start, end, clock) {
     const childSurface = frame.owner || page.surface?.desynchronized === true || dispatchThreads.has(`${mark.pid}:${mark.tid}`);
     // A low-latency 2D canvas submits its own surface. Blink's page frame can
     // be acknowledged before that submission, so require its own Viz receipt.
-    const presented = childSurface ? canvasPresentation(mark, startMarks.get(`${frame.owner ? 'owner.' : ''}${frame.sequence + 1}`)?.ts ?? Infinity)?.presented
-      : presentation.get(mark.frame);
+    const feedback = childSurface && canvasPresentation(mark, startMarks.get(`${frame.owner ? 'owner.' : ''}${frame.sequence + 1}`)?.ts ?? Infinity);
+    const presented = childSurface ? feedback?.presented : presentation.get(mark.frame);
     if (childSurface && !(presented >= mark.endTs)) unverifiedCanvas++;
     if (!(presented >= mark.endTs)) continue;
     const at = frame.at + (presented - mark.ts) / 1000;
     displayed.set(presented, { ...frame, at, traceTs: presented, drawStartTs: mark.ts, drawEndTs: mark.endTs,
-      drawToPresent: (presented - mark.endTs) / 1000 });
+      drawToPresent: (presented - mark.endTs) / 1000,
+      ...(feedback && { compositor: {
+        drawToSubmission: (feedback.dispatch - mark.endTs) / 1000,
+        submissionToReceive: (feedback.received - feedback.dispatch) / 1000,
+        receiveToAggregate: (feedback.aggregate - feedback.received) / 1000,
+        aggregateToPresentation: (presented - feedback.aggregate) / 1000
+      } }) });
   }
   const rows = [...displayed.values()].sort((a, b) => a.at - b.at);
   const moving = [];
@@ -309,10 +355,17 @@ function ownerFrameBatch(send) {
     },
     flush() {
       if (!pending.length) return;
-      send(pending);
+      const buffers = [];
+      for (const { poses } of pending) if (poses?.buffer) buffers.push(poses.buffer);
+      send(pending, buffers);
       pending = [];
     }
   };
+}
+
+function hasPaint(pageFrames, ownerFrames, after) {
+  if (after === undefined) return pageFrames.some(frame => frame.visible > 0) || ownerFrames.some(frame => frame.visible > 0);
+  return Math.max(pageFrames.at(-1)?.at ?? -Infinity, ownerFrames.at(-1)?.at ?? -Infinity) >= after;
 }
 
 function stepDraws(frames, requests) {
@@ -328,8 +381,10 @@ function stepDraws(frames, requests) {
   return { expected: counts.size, missing, repeated };
 }
 
-function cadenceWithinBudget(page, rate) {
+function cadenceWithinBudget(page, rate, seconds) {
   if (rate === null) return page.stepDraws.expected > 0 && !page.stepDraws.missing.length && !page.stepDraws.repeated.length;
+  const available = Math.min(rate, page.screenFps), frameMargin = 1 / seconds;
+  if (!(page.presentedFps >= available * .9 - frameMargin && page.presentedFps <= rate * 1.05 + frameMargin)) return false;
   if (rate < 50) return page.presented.startCovered && page.presented.endCovered &&
     page.presented.n > 0 && page.presented.max <= 1000 / rate + 20;
   return [page.presented, page.visibleMotion].every(row => row.over20 === 0 && row.n >= 20 && row.startCovered && row.endCovered);
@@ -345,9 +400,15 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
   const firstMoving = new Map();
   for (const frame of presentations.moving) if (!firstMoving.has(frame.tick)) firstMoving.set(frame.tick, frame.at);
   const firstVisible = new Map();
-  for (const frame of presentations.rows) if (frame.poses?.length && !firstVisible.has(frame.tick)) firstVisible.set(frame.tick, frame);
+  const witnesses = page.poseWitnesses && new Map(page.poseWitnesses);
+  for (const frame of presentations.rows) {
+    if (!frame.poses?.length || frame.stepMotionVisible === false || firstVisible.has(frame.tick)) continue;
+    if (witnesses && (!witnesses.has(frame.tick) || witnesses.get(frame.tick) !== frame.poseWitness)) continue;
+    firstVisible.set(frame.tick, frame);
+  }
   const commits = authority.filter(inWindow);
   const visibleAfterCommit = commits.map(commit => firstMoving.get(commit.tick) - commit.at).filter(ms => Number.isFinite(ms) && ms >= 0);
+  const presentedFrames = presentations.rows.filter(inWindow);
   const requestToConfirmed = [];
   const endName = page.node === page.leader ? 'host' : 'peer';
   for (const request of requests) {
@@ -359,6 +420,7 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
     if (bounds ? !startFrame || !endFrame || startFrame.low < bounds[1] : frame.drawStartTs < request.traceAt) continue;
     const elapsed = ts => (ts + (clock?.offsetUs ?? 0) - request.traceAt) / 1000;
     const display = { drawStart: elapsed(frame.drawStartTs), drawEnd: elapsed(frame.drawEndTs), presented: elapsed(frame.traceTs) };
+    if (frame.compositor) display.compositor = frame.compositor;
     if (bounds) display.presentedUpper = (endFrame.high - bounds[0]) / 1000;
     const commit = presentations.commits?.get(request.tick);
     if (frame.drawStartTs >= commit && frame.traceTs >= frame.drawStartTs) display.afterCommit = (frame.traceTs - commit) / 1000;
@@ -369,14 +431,15 @@ function frameSummary(page, presentations, start, end, authority = page.steps, r
     drawCpu: distribution(presentations.drawn.filter(inWindow).map(frame => frame.drawCpu)),
     presented: cadence(presentations.rows, start, end),
     visibleMotion: cadence(presentations.moving, start, end),
-    framesPresented: presentations.rows.filter(inWindow).length,
+    framesPresented: presentedFrames.length,
+    presentedFps: presentedFrames.length * 1000 / (end - start),
     ...(presentations.rows.some(row => row.intermediateFishCells !== undefined) && {
       framesBetweenSteps: presentations.rows.filter(row => inWindow(row) && row.intermediateFishCells > 0).length
     }),
     framesWithMotion: presentations.moving.filter(inWindow).length,
     longestPresentationGaps: presentations.longestGaps,
     longestMotionGaps: presentations.longestMotionGaps,
-    drawToPresent: distribution(presentations.rows.filter(inWindow).map(frame => frame.drawToPresent)),
+    drawToPresent: distribution(presentedFrames.map(frame => frame.drawToPresent)),
     authorityToVisibleMotion: { ...distribution(visibleAfterCommit), commitsWithoutObservedMotion: commits.length - visibleAfterCommit.length },
     requestToConfirmedFrame: { ...distribution(requestToConfirmed), requestsWithoutObservedFrame: requests.length - requestToConfirmed.length }
   };
@@ -443,5 +506,5 @@ function matchStepStarts(requests, peers, hostMarks = new Map(), peerMarks = new
   }
 }
 
-module.exports = { recordDraw, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts,
+module.exports = { recordDraw, fishPositionWitness, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, hasPaint,
   calibrateTraceClock, traceClockSkew, ownerFrameBatch, stepDraws, cadenceWithinBudget };

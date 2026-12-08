@@ -8,6 +8,7 @@ import { mergeBreeding } from '../www/breeding.js';
 import { ARCHIVE_FIELDS, ArchiveStore } from '../www/archive.js';
 import { applyInputRows, simulationApplied, worldEdited } from '../www/simulation-changes.js';
 import { ReplicaInventory, ReplicaRecovery, ReplicaSwims, WorldBroadcast } from '../www/world-broadcast.js';
+import { chooseClaim } from '../www/engine.js';
 
 test('心跳按已知记录并集修复，允许在途记录先到达，搬入归档不会触发全海重传', () => {
   const records = () => ({ roots: { sea: 1 }, ops: { fish: 1, feed: 1 }, chats: {}, chatSources: {} });
@@ -88,6 +89,26 @@ test('确认版本后只补齐新增、同毫秒修改和出生的记录，过�
   assert.equal(merged, false);
 });
 
+test('合流与补发直接核对未变鱼元，异序或旧字段仍沿用存档表示', async t => {
+  const first = { id: 'same', kind: 'fish', entity: 'f', x: 2, y: 3, path: [] };
+  const equal = structuredClone(first);
+  const earlier = { id: 'modified', kind: 'fish', entity: 'f', x: 7, y: 3, path: [] };
+  const edited = { ...earlier, x: 8 };
+  const reordered = { kind: 'fish', ...earlier, id: 'reordered' };
+  const legacy = { ...earlier, id: 'legacy', optional: undefined };
+  const stringify = JSON.stringify;
+  let encodedUnchanged = 0;
+  t.mock.method(JSON, 'stringify', (value, ...args) => {
+    if (value === first || value === equal) encodedUnchanged++;
+    return stringify(value, ...args);
+  });
+  assert.equal(chooseClaim(first, equal), first);
+  const before = { tick: 1000, chars: { same: first, modified: earlier, reordered: { ...earlier, id: 'reordered' }, legacy } };
+  const after = { tick: 1500, chars: { same: equal, modified: edited, reordered, legacy: JSON.parse(stringify(legacy)) } };
+  assert.deepEqual((await changesSince(before, after)).chars, { modified: edited, reordered });
+  assert.equal(encodedUnchanged, 0, '分别读入的同一鱼元无需各自生成 JSON');
+});
+
 test('同毫秒的鱼位置修正和先前日期的运动修正在广播和补发中保留', async () => {
   const now = Date.UTC(2026, 0, 20), today = '2026-01-20', yesterday = '2026-01-19';
   const world = new World(now), data = world.data, channel = new WorldBroadcast();
@@ -115,6 +136,7 @@ test('同毫秒的鱼位置修正和先前日期的运动修正在广播和补�
 });
 
 test('广播跨路径乱序时只交付一次完整版本，拒绝缺失数据和跨发送者拼接', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const received = [];
   const streams = new ReplicaTransfers({ onMessage: msg => received.push(msg) });
   t.after(() => streams.stop());
@@ -123,15 +145,39 @@ test('广播跨路径乱序时只交付一次完整版本，拒绝缺失数据�
   const messages = [...replicaPages(body)].map((p, index) => ({
     kind: 'replicaPage', actor: 'one', from: 'one-1', body: { kind: 'merge', id, index, ...p }
   }));
-  await streams.receive(messages[1], {});
-  await streams.receive(messages[2], {});
+  await streams.receive(messages[2], { node: 'relay-before-reconnect' });
+  await streams.receive(messages[2], { node: 'alternate-relay' });
+  assert.equal(streams.incoming.size, 0, '只有尾页时尚未开始装入世界');
+  assert.equal([...streams.awaitingHead.values()][0].pending.size, 1, '待首块期间同一尾页只暂存一次');
   assert.deepEqual(received, []);
   await assert.rejects(streams.receive({ ...messages[0], actor: 'two' }, {}), /版本不一致/);
-  await streams.receive(messages[0], {});
+  t.mock.timers.tick(110000);
+  await streams.receive(messages[0], { node: 'alternate-relay' });
+  t.mock.timers.tick(20000);
+  assert.equal(streams.incoming.size, 1, '首块到达后等齐余下分块才完成');
+  assert.deepEqual(received, []);
+  await streams.receive(messages[1], { node: 'relay-after-reconnect' });
   await streams.receive(messages[0], {});
   assert.equal(received.length, 1);
+  assert.equal(streams.incoming.size, 0);
   assert.deepEqual(received[0].body, body);
   assert.throws(() => new ReplicaReader().append('["header",{}]\n["table","__proto__"]\n', true));
+});
+
+test('缺少首块的分块也占用接收额度，超时后释放给后续合流', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const streams = new ReplicaTransfers({ onMessage: () => assert.fail('缺少首块的世界不能装入') });
+  t.after(() => streams.stop());
+  function tail() {
+    return streams.receive({ kind: 'replicaPage', actor: 'one', from: 'one-1',
+      body: { id: crypto.randomUUID(), kind: 'merge', index: 1, last: true, text: '' } }, {});
+  }
+  for (let i = 0; i < 16; i++) await tail();
+  assert.equal(streams.incoming.size, 0);
+  await assert.rejects(tail(), /接收队列已满/);
+  t.mock.timers.tick(120000);
+  await tail();
+  assert.equal(streams.incoming.size, 0);
 });
 
 test('三端转发的合流和全量快照允许超过十六页的乱序，仍仅装入一次', async t => {

@@ -2,12 +2,13 @@ import { BodyMembership } from './body-membership.js';
 import { BodyLayout } from './motion-hull.js';
 import { contactRoster } from './breeding.js';
 import { indexContactBodies } from './breeding-contacts.js';
-import { indexSchoolBodies } from './life.js';
+import { LIFE, familiarFishIds, indexSchoolBodies, prepareDenseNeighbors } from './life.js';
+import { preparePlanktonSight } from './swimming.js';
 import { World, CONFIG, indexEcologyCharacters } from './engine.js';
 import { shanghaiDay } from './fish-status.js';
 import { characterPositionFields, worldTables } from './simulation-changes.js';
 import { encodeFields, motionFields } from './simulation-delta.js';
-import { advanceBond } from './bond-interval.js';
+import { advanceBond, bondSecondsAt } from './bond-interval.js';
 import { renderEdits } from './render-view.js';
 import { digestJsonText, jsonDigest } from './step-digest.js';
 import { FishStepProof } from './fish-step-proof.js';
@@ -62,6 +63,7 @@ function trackWorld() {
   const witherSchedule = { due: -Infinity };
   const raw = object => object?.[observation]?.target ?? object;
   const bondTimes = new WeakMap();
+  let familiarFish;
   let characters, ecology, membership, meals, previousBonds, activeBonds, publishedBonds, orderedBonds = false;
   let fishRoster, previousStories, poseRevision = 0, originRevision = 0;
   const mealEdits = new Set();
@@ -140,7 +142,7 @@ function trackWorld() {
       membership?.mark(parent.id);
       if (target === raw(source.chars[parent.id])) invalidateCharacterViews(target.kind, value, true);
       ecology = undefined;
-    } else if (target.kind === 'fish' && (key === 'entity' || key === 'x' || key === 'y' || key === 'id')) {
+    } else if (target.kind === 'fish' && (key === 'entity' || key === 'x' || key === 'y' || key === 'id' || key === 'ch')) {
       membership?.mark(parent.id);
       ecology = undefined;
     } else if (key === 'path' && (mealPath(target.path) || mealPath(value)) || key === 'wild' && mealPath(target.path)) {
@@ -178,6 +180,7 @@ function trackWorld() {
     }
     if ((part ?? key) === 'stories') previousStories = undefined;
     if (part === 'bonds' || part === undefined && key === 'bonds') {
+      familiarFish = undefined;
       materializeBonds(raw(source.life.bonds));
       if (previousBonds) materializeBonds(previousBonds);
       activeBonds = publishedBonds = undefined;
@@ -406,6 +409,13 @@ function trackWorld() {
     bondTimes.set(table, null);
     return table;
   }
+  function* familiarBondKeys() {
+    const table = raw(source.life.bonds), at = bondTimes.get(table);
+    for (const key in table) {
+      const row = raw(table[key]);
+      if (row && (at == null ? row.seconds : bondSecondsAt(row, at)) >= LIFE.familiar) yield key;
+    }
+  }
   function encodeBonds(table) {
     table = raw(table);
     if (activeBonds?.table === table) {
@@ -502,27 +512,31 @@ function trackWorld() {
   function frameRows(field, edits) {
     if (!swimming || (field !== 'fishes' && field !== 'travel')) return [];
     const poses = field === 'fishes', list = poses ? swimming.poses : swimming.travel;
+    if (!edits.size) return list;
     const index = poses ? swimming.poseIndex : swimming.tripIndex;
-    let holes = 0;
+    const holes = [];
     for (const id of edits.keys()) {
       const at = index[knownFish.get(id)];
       if (!at) continue;
-      list[at - 1] = null;
+      holes.push(at - 1);
       edits.set(id, null);
-      holes++;
     }
-    if (holes) {
-      let count = 0;
-      for (let i = 0; i < list.length; i++) if (list[i] !== null) {
-        list[count] = list[i];
-        if (i !== count) {
-          if (poses) swimming.motion.copyWithin(count * 5, i * 5, i * 5 + 5);
-          else swimming.distances[count] = swimming.distances[i];
-        }
-        count++;
+    if (!holes.length) return list;
+    const columns = poses ? swimming.motion : swimming.distances, width = poses ? 5 : 1;
+    let count = 0, first = 0;
+    function keep(end) {
+      if (count !== first && first < end) {
+        columns.copyWithin(count * width, first * width, end * width);
+        for (let from = first, to = count; from < end; from++, to++) list[to] = list[from];
       }
-      list.length = count;
+      count += end - first;
+      first = end + 1;
     }
+    // A few edited fish split the packed rows into long runs. Move each
+    // surviving run once, keeping its row numbers and values together.
+    for (const at of holes.sort((a, b) => a - b)) keep(at);
+    keep(list.length);
+    list.length = count;
     return list;
   }
   function reset() {
@@ -559,6 +573,7 @@ function trackWorld() {
     },
     attach(data) {
       source = data;
+      swimColumns = undefined;
       fishIds = Object.keys(source.fishes);
       knownFish = new Map();
       daysByOrdinal = new Array(fishIds.length);
@@ -583,14 +598,25 @@ function trackWorld() {
     illnessSchedule,
     witherSchedule,
     readBonds: () => materializeBonds(raw(source.life.bonds)),
+    readBond(key) {
+      const table = raw(source.life.bonds), row = raw(table[key]), at = bondTimes.get(table);
+      return row && at != null ? advanceBond(row, at) : row;
+    },
+    familiarBondKeys,
+    readFamiliarFish() {
+      const table = raw(source.life.bonds);
+      if (!familiarFish || familiarFish.table !== table) familiarFish = { table, ids: familiarFishIds(familiarBondKeys()) };
+      return familiarFish.ids;
+    },
     readStories: () => raw(source.life.stories),
     activeBondSpans: at => publishedBonds?.at === at && publishedBonds.table === raw(source.life.bonds) ? publishedBonds : null,
-    writeActiveBonds(table, keys, at, intervals) {
+    writeActiveBonds(table, keys, at, intervals, familiar) {
       const previous = raw(source.life.bonds);
       previousBonds ??= previous;
       raw(source.life).bonds = watch(table, { field: 'life', part: 'bonds' });
       orderedBonds = true;
       bondTimes.set(table, intervals ? at : null);
+      if (familiar) familiarFish = { table, ids: familiar };
       activeBonds = { table, keys, at, intervals };
     },
     ecologyCharacters,
@@ -789,11 +815,14 @@ export class WorkerSimulation {
       this.world.data = this.tracker.attach(this.world.data);
       this.world.charValues = this.tracker.charValues;
       this.world.readBonds = this.tracker.readBonds;
+      this.world.familiarBondKeys = this.tracker.familiarBondKeys;
+      this.world.readFamiliarFish = this.tracker.readFamiliarFish;
       this.world.readStories = this.tracker.readStories;
       this.world.activeBondSpans = this.tracker.activeBondSpans;
       this.world.writeActiveBonds = this.tracker.writeActiveBonds;
       this.world.ecologyCharacters = this.tracker.ecologyCharacters;
       this.world.fishGroups = () => this.world.ecologyCharacters().groups;
+      this.world.fishCells = id => this.world.fishGroups().get(id)?.slice() ?? [];
       this.world.poseRevision = this.tracker.poseRevision;
       this.world.originRevision = this.tracker.originRevision;
       this.world.stableFishRoster = this.tracker.fishValues;
@@ -829,7 +858,10 @@ export class WorkerSimulation {
       const grid = this.world.movementGrid(groups);
       grid.swimmers(this.world, CONFIG.speed);
       indexContactBodies(grid, contactRoster(this.world, groups));
-      if (this.world.ambient) indexSchoolBodies(this.world, grid.layout);
+      if (this.world.ambient) {
+        indexSchoolBodies(this.world, grid.layout);
+        prepareDenseNeighbors(this.world, this.world.data.tick + CONFIG.step, true);
+      }
       this.generation = this.openGeneration;
     } else if (message.kind === 'history') {
       Object.assign(this.world.data.life, message.parts);
@@ -870,18 +902,11 @@ export class WorkerSimulation {
       const foodRevision = this.world.foodRevision;
       let geometry;
       const swims = [];
-      if (message.kind === 'step') this.world.step(message.base + CONFIG.step, swims);
+      if (message.kind === 'step') this.world.step(message.base + CONFIG.step, swims, { swimOrdinals: true });
       else if (message.geometry) geometry = this.world.reconcileGeometry(message.now);
       else this.world.reconcileChatFloor(message.now);
       const patch = this.tracker.changes();
-      if (swims.length) {
-        // The page and worker already share this roster for position rows.
-        // Fish born since the worker opened still use their full ID.
-        for (const ids of swims) if (ids) {
-          for (let i = 0; i < ids.length; i++) ids[i] = this.tracker.swimOrdinal(ids[i]) ?? ids[i];
-        }
-        patch.swims = swims;
-      }
+      if (swims.length) patch.swims = swims;
       if (message.agreed) this.agreedPatch = patch;
       return { patch, foodRevision: this.world.foodRevision - foodRevision, geometry };
     }
@@ -900,13 +925,26 @@ if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlob
     try {
       const result = await simulation.receive(data), patch = result?.patch;
       if (patch && data.renderPort) {
-        data.renderPort.postMessage(renderEdits(patch));
+        const { readBond, readStories } = simulation.tracker;
+        data.renderPort.postMessage(renderEdits(patch, { stories: readStories() }, readBond));
         data.renderPort.close();
         result.renderCut = true;
       }
       // The page owns display columns. The signed proof reads the independent
       // authoritative records and changed IDs still held by this worker.
       postMessage({ result }, simulationBuffers(patch));
+      if (data.kind === 'step-proof') {
+        const world = simulation.world, next = data.tick + CONFIG.step;
+        const delay = next - CONFIG.step / 2 - Date.now();
+        if (delay > 0 && delay <= CONFIG.step / 2) setTimeout(() => {
+          // Index the committed positions between steps. Leave the next step
+          // to build its own index if the clock, world, or geometry changed.
+          if (simulation.world === world && world.data.tick === data.tick && Date.now() < next - CONFIG.step / 4) {
+            prepareDenseNeighbors(world, next);
+            preparePlanktonSight(world, next);
+          }
+        }, delay);
+      }
     }
     catch (error) { postMessage({ error: error.message }); }
   };

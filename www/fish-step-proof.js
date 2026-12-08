@@ -2,6 +2,7 @@ import { motionFields } from './simulation-delta.js';
 import { digestBytes, jsonDigest } from './step-digest.js';
 
 const motion = new Set(motionFields);
+const poseBytes = motionFields.length * 8;
 const pageSize = 128;
 const observedValue = value => value !== null && typeof value === 'object' ? JSON.stringify(value) : value;
 
@@ -35,26 +36,35 @@ export class FishStepProof {
   pages = [];
 
   async records(refs, idOf, read) {
-    const buffer = new ArrayBuffer(refs.length * motionFields.length * 8), poses = new DataView(buffer);
+    const buffer = new ArrayBuffer(refs.length * poseBytes), poses = new DataView(buffer);
     const next = [], hashes = [];
     let offset = 0;
     for (let start = 0; start < refs.length; start += pageSize) {
       const previous = this.pages[next.length], length = Math.min(pageSize, refs.length - start);
-      const rows = new Array(length);
-      let same = previous?.rows.length === length;
+      let rows = previous?.rows.length === length ? null : new Array(length);
       for (let i = 0; i < length; i++) {
         const id = idOf(refs[start + i]), row = read(id);
-        const numeric = !!row && Number.isFinite(row.x) && Number.isFinite(row.y) && Number.isFinite(row.facing) &&
-          Number.isFinite(row.cx) && Number.isFinite(row.cy) && Number.isFinite(row.posAt);
-        for (const field of motionFields) {
-          if (numeric) poses.setFloat64(offset, row[field] || 0, true);
-          offset += 8;
+        let numeric = false;
+        if (row) {
+          const { x, y, facing, cx, cy, posAt } = row;
+          numeric = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(facing) &&
+            Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(posAt);
+          if (numeric) {
+            poses.setFloat64(offset, x || 0, true);
+            poses.setFloat64(offset + 8, y || 0, true);
+            poses.setFloat64(offset + 16, facing || 0, true);
+            poses.setFloat64(offset + 24, cx || 0, true);
+            poses.setFloat64(offset + 32, cy || 0, true);
+            poses.setFloat64(offset + 40, posAt || 0, true);
+          }
         }
+        offset += poseBytes;
         const old = previous?.rows[i];
-        rows[i] = metadata(old, id, row, numeric);
-        if (rows[i] !== old) same = false;
+        const item = metadata(old, id, row, numeric);
+        if (item !== old) rows ??= previous.rows.slice();
+        if (rows) rows[i] = item;
       }
-      const page = same ? previous : { rows, hash: jsonDigest(rows.map(item => item.value)) };
+      const page = rows ? { rows, hash: jsonDigest(rows.map(item => item.value)) } : previous;
       next.push(page);
       hashes.push(page.hash);
     }

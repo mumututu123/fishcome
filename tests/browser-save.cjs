@@ -146,6 +146,7 @@ async function motionCheckpoint(page) {
     const { get, putMany } = await import('./storage.js');
     const { beforeCheckpointPatch, noteCheckpointChanges } = await import('./checkpoint-pages.js');
     const { expandSimulationPatch } = await import('./simulation-delta.js');
+    const { BondFrame } = await import('./bond-interval.js');
     const ids = Array.from({ length: 768 }, (_, i) => 'fish-' + i);
     const world = { tick: 0, fishes: {}, travel: {} }, day = '2026-11-28';
     for (const id of ids) {
@@ -183,9 +184,58 @@ async function motionCheckpoint(page) {
     if (JSON.stringify((await get('checkpoint', { observeCheckpoint: false })).world) !== cut) throw new Error('中途游动改变了正在写入的存档');
     await save();
     if (JSON.stringify((await get('checkpoint', { observeCheckpoint: false })).world) !== JSON.stringify(world)) throw new Error('下一次存档没有取得游动后的完整状态');
+
+    const row = (a, b, seconds, at, run) => ({ a, b, seconds, at, lastNear: at, run });
+    world.life = { at: 2000, bonds: { 'a|b': row('a', 'b', 7, 2000, 4) } };
+    const change = { at: 3000, intervals: { before: 1, length: 2, kept: [1], added: [2] }, keys: ['a|c'] };
+    const patch = expandSimulationPatch(world, { tables: {}, values: { tick: 3000 },
+      life: { properties: [{ at: 3000 }], bonds: change } }, ids, true);
+    Object.assign(world, patch.values);
+    const frame = Object.getOwnPropertySymbols(world.life).map(key => world.life[key]).find(value => value instanceof BondFrame);
+    await save();
+    if (!frame || frame.materialized) throw new Error('存档不应展开当前世界的整张伙伴表');
+    const expected = { 'a|b': row('a', 'b', 8, 3000, 5), 'a|c': row('a', 'c', 1, 3000, 0) };
+    const storedBonds = async () => (await get('checkpoint', { observeCheckpoint: false })).world.life.bonds;
+    if (JSON.stringify(await storedBonds()) !== JSON.stringify(expected)) throw new Error('存档丢失了伙伴记录或顺序');
+
+    world.life.bonds['a|b'].legacy = { mark: '保留' };
+    await save();
+    const edited = await storedBonds();
+    if (edited['a|b'].legacy.mark !== '保留') throw new Error('存档丢失了已有的伙伴编辑');
   });
 }
 
+async function deferredCheckpointRead(page) {
+  await page.goto(origin + '/welcome.html');
+  const actual = await page.evaluate(async () => {
+    const { get, putMany } = await import('./storage.js');
+    await putMany([['checkpoint', { world: { tick: 1000 } }], ['known', ['prior']]]);
+    const originalGet = IDBObjectStore.prototype.get;
+    const originalResult = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'result');
+    let head, reads = 0, deferred = false;
+    const pause = Symbol('等待结算首帧');
+    IDBObjectStore.prototype.get = function (key) {
+      const request = originalGet.call(this, key);
+      if (key === 'checkpoint-head') head = request;
+      return request;
+    };
+    Object.defineProperty(IDBRequest.prototype, 'result', { ...originalResult, get() {
+      if (this === head) reads++;
+      return originalResult.get.call(this);
+    } });
+    try {
+      await putMany(() => [['checkpoint', { world: { tick: 1500 } }], ['known', ['next']]], {
+        beforeCheckpointRead() { throw pause; }
+      });
+    } catch (error) { deferred = error === pause; }
+    finally {
+      IDBObjectStore.prototype.get = originalGet;
+      Object.defineProperty(IDBRequest.prototype, 'result', originalResult);
+    }
+    return { deferred, reads, tick: (await get('checkpoint')).world.tick, known: await get('known') };
+  });
+  assert.deepEqual(actual, { deferred: true, reads: 0, tick: 1000, known: ['prior'] });
+}
 async function replicaCheckpointJournal(page) {
   await page.goto(origin + '/welcome.html');
   const result = await page.evaluate(async () => {
@@ -495,6 +545,7 @@ async function main() {
       await replicaCheckpointJournal(await isolated.newPage());
       await detachedReplicaCheckpoint(await isolated.newPage());
       await concurrentCheckpoints(isolated);
+      await deferredCheckpointRead(await isolated.newPage());
     }
   }
   finally { await isolated.close(); }

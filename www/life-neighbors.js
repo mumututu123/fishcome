@@ -1,33 +1,35 @@
 import { WORLD_WIDTH, MAX_FLOOR, deltaX } from './geography.js';
+import { gridProgram } from './swim-kernel.js';
 
-export function schoolBuckets(geometry) {
+export function fishNeighbors(geometry, canSeeLine, halfGrid, packed) {
   const { ordered, ranks } = geometry, n = ordered.length;
   const uniqueRanks = n === 0 || ranks.get(ordered[n - 1]) === n - 1;
   const size = uniqueRanks ? 5 : 10;
-  const buckets = geometry.buckets ??= { rows: [], bins: [], size, uniqueRanks };
-  for (const bin of buckets.bins) bin.length = 0;
-  buckets.halfGrid = true;
-  return buckets;
-}
-
-export function placeSchoolCenter(buckets, p) {
-  const row = buckets.rows[Math.floor(p.y / buckets.size)] ??= [];
-  const col = Math.floor(p.x / buckets.size);
-  if (!row[col]) { row[col] = []; buckets.bins.push(row[col]); }
-  row[col].push(p);
-  if (!Number.isInteger(2 * p.x) || !Number.isInteger(2 * p.y)) buckets.halfGrid = false;
-}
-
-export function fishNeighbors(geometry, canSeeLine) {
-  const { ordered, ranks, buckets: { rows, size, halfGrid, uniqueRanks } } = geometry;
-  const n = ordered.length, stride = 2 ** Math.ceil(Math.log2(Math.max(1, n))), columns = WORLD_WIDTH / size;
+  halfGrid ??= ordered.every(p => Number.isInteger(2 * p.x) && Number.isInteger(2 * p.y));
+  const stride = 2 ** Math.ceil(Math.log2(Math.max(1, n))), columns = WORLD_WIDTH / size;
   // Twice the distance is exact on a half-cell grid. Unique ranks fit below the stride.
   const numericOrder = halfGrid && uniqueRanks && stride * 25 < 2 ** 32;
   const scratch = geometry.scratch ??= {
     found: [], hits: new Uint32Array(n), distances: new Float64Array(n)
   };
   const { found, hits, distances } = scratch;
+  let rows;
+  function prepareBuckets() {
+    if (rows) return rows;
+    const buckets = geometry.buckets ??= { rows: [], bins: [] };
+    rows = buckets.rows;
+    for (const bin of buckets.bins) bin.length = 0;
+    // In legacy ties, preserve the original order of bodies in each bin.
+    for (const p of geometry.points?.values() ?? ordered) {
+      const row = rows[Math.floor(p.y / size)] ??= [];
+      const col = Math.floor(p.x / size);
+      if (!row[col]) { row[col] = []; buckets.bins.push(row[col]); }
+      row[col].push(p);
+    }
+    return rows;
+  }
   function collect(p, radius) {
+    const rows = prepareBuckets();
     const extent = radius + Number.EPSILON * WORLD_WIDTH * 4;
     const lo = Math.floor((p.y - extent) / size), hi = Math.floor((p.y + extent) / size);
     found.length = 0;
@@ -41,6 +43,14 @@ export function fishNeighbors(geometry, canSeeLine) {
     return found;
   }
   function visitPairPartners(p, remaining, obstacles, visit) {
+    const indexed = geometry.ordinalIds && !obstacles[p.slot] && packedIndex();
+    if (indexed) {
+      const { program, base, head, link, bits, words, hitsAt, bondHits } = indexed;
+      const count = program.bond_neighbors(base, p.slot, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2,
+        base + head * 4, base + link * 4, base + bits * 4, words, remaining, base + hitsAt * 4);
+      for (let i = 0; i < count; i++) visit(p, ordered[bondHits[i]]);
+      return count;
+    }
     let count = 0;
     for (const bin of collect(p, 12)) for (const q of bin) {
       if (geometry.ordinalIds ? p.slot >= q.slot : p.id >= q.id) continue;
@@ -61,20 +71,65 @@ export function fishNeighbors(geometry, canSeeLine) {
     const gap = Math.abs(a - b);
     return Math.min(gap, WORLD_WIDTH - gap);
   }
-  function schoolSources(point, obstacles) {
-    const sources = [point.slot];
-    for (const bin of collect(point, 12)) for (const p of bin) {
-      if (p === point || Math.abs(p.y - point.y) > 12 || horizontalDistance(point.x, p.x) > 12) continue;
-      if (!obstacles[p.slot] || canSeeLine(p, point)) sources.push(p.slot);
-    }
-    return sources.sort((a, b) => a - b);
-  }
   const compare = (a, b) => distances[a] - distances[b] || ranks.get(ordered[a]) - ranks.get(ordered[b]);
-  function sorted(p, obstacle, available) {
+  function scanSchoolBin(p, obstacle, available, bx, by, visible) {
+    const col = bx < 0 ? bx + columns : bx >= columns ? bx - columns : bx;
+    const bin = rows[by]?.[col];
+    if (!bin) return visible;
+    const x = bx < 0 ? p.x + WORLD_WIDTH : bx >= columns ? p.x - WORLD_WIDTH : p.x;
+    for (const q of bin) {
+      if (q === p || !available[q.slot]) continue;
+      const distance = Math.max(Math.abs(x - q.x), Math.abs(p.y - q.y));
+      const rank = distance * 2 * stride + q.slot;
+      if (distance > 12 || visible === 4 && rank >= hits[3] || obstacle && !canSeeLine(p, q)) continue;
+      const last = Math.min(visible, 3);
+      let i = last;
+      while (i > 0 && hits[i - 1] > rank) { hits[i] = hits[i - 1]; i--; }
+      hits[i] = rank;
+      visible = last + 1;
+    }
+    return visible;
+  }
+  function schoolPartners(p, obstacle, available, out) {
+    prepareBuckets();
+    const col = Math.floor(p.x / size), row = Math.floor(p.y / size);
+    const x = p.x - col * size, y = p.y - row * size;
+    const edge = Math.min(x, size - x, y, size - y);
+    let visible = scanSchoolBin(p, obstacle, available, col, row, 0);
+    // Visit the center, then one border of bins at a time. Every later bin is
+    // at least this far away. At equal distance its fish can still win by ID.
+    for (let ring = 1; (ring - 1) * size + edge <= 12; ring++) {
+      if (visible === 4 && Math.floor(hits[3] / stride) / 2 < (ring - 1) * size + edge) break;
+      for (let bx = col - ring; bx <= col + ring; bx++) {
+        visible = scanSchoolBin(p, obstacle, available, bx, row - ring, visible);
+        visible = scanSchoolBin(p, obstacle, available, bx, row + ring, visible);
+      }
+      for (let by = row - ring + 1; by < row + ring; by++) {
+        visible = scanSchoolBin(p, obstacle, available, col - ring, by, visible);
+        visible = scanSchoolBin(p, obstacle, available, col + ring, by, visible);
+      }
+    }
+    out.length = visible;
+    for (let i = 0; i < visible; i++) out[i] = ordered[hits[i] & (stride - 1)];
+    return out;
+  }
+  function sorted(p, obstacle, available, out = []) {
+    if (numericOrder && available) {
+      if (available === packed?.available) {
+        const { program, base, head, link, selection, school, selected } = packed;
+        out.length = program.school_companions(base, p.slot, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2,
+          base + head * 4, base + link * 4, base + school * 4, base + selection * 4);
+        for (let i = 0; i < out.length; i++) {
+          const candidate = ordered[selected[i]];
+          // Blocking cannot change the order of the candidates that remain.
+          if (obstacle && !canSeeLine(p, candidate)) return schoolPartners(p, obstacle, available, out);
+          out[i] = candidate;
+        }
+        return out;
+      }
+      return schoolPartners(p, obstacle, available, out);
+    }
     const bins = collect(p, 12);
-    // School formation takes just four neighbors. The packed rank is unique,
-    // so a farther candidate cannot displace a confirmed visible companion.
-    const topFour = numericOrder && available;
     let visible = 0;
     for (const bin of bins) for (const q of bin) {
       const j = q.slot;
@@ -82,26 +137,33 @@ export function fishNeighbors(geometry, canSeeLine) {
       const distance = Math.max(horizontalDistance(p.x, q.x), Math.abs(q.y - p.y));
       if (distance > 12) continue;
       const rank = distance * 2 * stride + j;
-      if (topFour && visible === 4 && rank >= hits[3]) continue;
       if (obstacle && !canSeeLine(p, q)) continue;
-      if (topFour) {
-        const last = Math.min(visible, 3);
-        let i = last;
-        while (i > 0 && hits[i - 1] > rank) { hits[i] = hits[i - 1]; i--; }
-        hits[i] = rank;
-        visible = last + 1;
-      } else if (numericOrder) hits[visible++] = rank;
+      if (numericOrder) hits[visible++] = rank;
       else { hits[visible++] = j; distances[j] = distance; }
     }
-    const keys = hits.subarray(0, visible), out = new Array(available ? Math.min(4, visible) : visible);
+    out.length = available ? Math.min(4, visible) : visible;
     if (numericOrder) {
-      if (!topFour) keys.sort();
-      for (let i = 0; i < out.length; i++) out[i] = ordered[keys[i] & (stride - 1)];
+      if (visible > 1) hits.subarray(0, visible).sort();
+      for (let i = 0; i < out.length; i++) out[i] = ordered[hits[i] & (stride - 1)];
     } else {
-      keys.sort(compare);
-      for (let i = 0; i < out.length; i++) out[i] = ordered[keys[i]];
+      if (visible > 1) hits.subarray(0, visible).sort(compare);
+      for (let i = 0; i < out.length; i++) out[i] = ordered[hits[i]];
     }
     return out;
+  }
+  function closest(p, obstacle) {
+    let best, bestDistance = 12, bestRank = Infinity;
+    for (const bin of collect(p, 12)) for (const q of bin) {
+      if (q === p) continue;
+      const distance = Math.max(horizontalDistance(p.x, q.x), Math.abs(q.y - p.y));
+      if (distance > bestDistance) continue;
+      const rank = numericOrder ? q.slot : ranks.get(q);
+      if (distance === bestDistance && rank >= bestRank || obstacle && !canSeeLine(p, q)) continue;
+      best = q;
+      bestDistance = distance;
+      bestRank = rank;
+    }
+    return best;
   }
   function crowded(p, radius, obstacle, bins = collect(p, radius)) {
     let best, bestGap = 2, bestRank = Infinity, bestDistance = Infinity;
@@ -120,85 +182,70 @@ export function fishNeighbors(geometry, canSeeLine) {
     }
     return best;
   }
-  let crowdIndex;
-  function crowdedHalfGrid(p, radius, obstacle) {
-    const binRows = Math.ceil(MAX_FLOOR / size) + 1;
-    if (crowdIndex === undefined) {
-      crowdIndex = geometry.crowdIndex ??= {
-        heads: new Uint32Array(binRows * columns), next: new Uint32Array(n), bounds: new Float64Array(4 * n),
-        edges: new Float64Array(binRows * columns * 4)
-      };
-      const { heads, next, bounds, edges } = crowdIndex;
-      heads.fill(0);
-      for (let j = 0; j < n; j++) {
-        const q = ordered[j], b = j * 4;
-        if (!(q.x >= 0 && q.x < WORLD_WIDTH && q.y >= 0 && q.y <= MAX_FLOOR) ||
-            !Number.isInteger(2 * q.halfWidth) || !Number.isInteger(2 * q.halfHeight) ||
-            q.halfWidth >= WORLD_WIDTH || q.halfHeight >= WORLD_WIDTH) {
-          crowdIndex = false;
-          break;
-        }
-        const bin = Math.floor(q.y / size) * columns + Math.floor(q.x / size);
-        const e = 4 * bin;
-        const left = q.x - q.halfWidth, right = q.x + q.halfWidth;
-        const top = q.y - q.halfHeight, bottom = q.y + q.halfHeight;
-        edges[e] = heads[bin] ? Math.min(edges[e], left) : left;
-        edges[e + 1] = heads[bin] ? Math.max(edges[e + 1], right) : right;
-        edges[e + 2] = heads[bin] ? Math.min(edges[e + 2], top) : top;
-        edges[e + 3] = heads[bin] ? Math.max(edges[e + 3], bottom) : bottom;
-        next[j] = heads[bin];
-        heads[bin] = j + 1;
-        bounds[b] = q.x;
-        bounds[b + 1] = q.y;
-        bounds[b + 2] = q.halfWidth;
-        bounds[b + 3] = q.halfHeight;
-      }
-    }
-    if (!crowdIndex) return crowded(p, radius, obstacle);
-    const { heads, next, bounds, edges } = crowdIndex;
-    const px = p.x, py = p.y, pw = p.halfWidth, ph = p.halfHeight, i = p.slot;
-    const extent = radius + Number.EPSILON * WORLD_WIDTH * 4;
-    const lo = Math.max(0, Math.floor((py - extent) / size));
-    const hi = Math.min(binRows - 1, Math.floor((py + extent) / size));
-    const first = Math.floor((px - extent) / size), last = Math.floor((px + extent) / size);
-    let best = Infinity, bestGap = 2;
-    for (let by = lo; by <= hi; by++) {
-      const row = by * columns;
-      for (let bx = first; bx <= last; bx++) {
-        const col = bx < 0 ? bx + columns : bx >= columns ? bx - columns : bx;
-        const nearX = bx < 0 ? px + WORLD_WIDTH : bx >= columns ? px - WORLD_WIDTH : px;
-        let link = heads[row + col];
-        if (!link) continue;
-        const e = 4 * (row + col), xLimit = pw + bestGap, yLimit = ph + bestGap;
-        if (edges[e] > nearX + xLimit || edges[e + 1] < nearX - xLimit ||
-            edges[e + 2] > py + yLimit || edges[e + 3] < py - yLimit) continue;
-        for (; link; link = next[link - 1]) {
-          const j = link - 1;
-          if (i === j) continue;
-          const b = j * 4;
-          const dx = Math.abs(bounds[b] - nearX), dy = Math.abs(bounds[b + 1] - py);
-          if (dx > 12 || dy > 12) continue;
-          const gap = Math.max(dx - pw - bounds[b + 2], dy - ph - bounds[b + 3]);
-          if (gap > bestGap || gap === bestGap && j >= best || obstacle && !canSeeLine(p, ordered[j])) continue;
-          best = j;
-          bestGap = gap;
-        }
-      }
-    }
-    return ordered[best];
-  }
-
   let inspected = 0;
-  const wasDense = geometry.denseCrowd;
-  geometry.denseCrowd = false;
+  function packedIndex() {
+    if (numericOrder && geometry.denseCrowd) packed ??= packCrowdedBodies(geometry, size) || false;
+    return packed || undefined;
+  }
+  function schoolAvailability() { return packedIndex()?.available ?? new Uint8Array(n); }
+  function packedSchools() {
+    if (!packed) return;
+    const { program, base, head, link, school, leadersAt, schoolLeaders } = packed;
+    program.school_leaders(base, n, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2,
+      base + head * 4, base + link * 4, base + school * 4, base + leadersAt * 4);
+    return schoolLeaders;
+  }
   function nearestBody(p, radius, obstacle) {
     if (!geometry.denseCrowd) {
       const bins = collect(p, radius);
       for (const bin of bins) inspected += bin.length;
-      if (inspected >= n) geometry.denseCrowd = true;
-      if (!wasDense && !geometry.denseCrowd) return crowded(p, radius, obstacle, bins);
+      if (inspected < n) return crowded(p, radius, obstacle, bins);
+      geometry.denseCrowd = true;
     }
-    return crowdedHalfGrid(p, radius, obstacle);
+    const slots = packedIndex()?.result;
+    if (!slots) return crowded(p, radius, obstacle);
+    const best = ordered[slots[p.slot]];
+    if (!best || !obstacle || canSeeLine(p, best)) return best;
+    return crowded(p, radius, obstacle); // A blocked nearest fish can have a visible runner-up.
   }
-  return { visitPairPartners, sorted, schoolSources, crowded: numericOrder ? nearestBody : crowded };
+  return { visitPairPartners, sorted, closest, packedCrowd: packedIndex, schoolAvailability, packedSchools, crowded: numericOrder ? nearestBody : crowded };
+}
+
+function packCrowdedBodies(geometry, size) {
+  const { ordered } = geometry, count = ordered.length;
+  const bins = (WORLD_WIDTH / size) * (Math.floor(MAX_FLOOR / size) + 1);
+  if (!geometry.crowdIndex) {
+    const program = gridProgram(), base = Number(program.__heap_base.value);
+    const link = count * 4, nearest = link + count, gap = nearest + count, head = gap + count;
+    const selection = head + bins, school = selection + 4;
+    const bits = school + Math.ceil(count / 4), words = Math.ceil(count / 32), hitsAt = bits + words;
+    const leadersAt = hitsAt + count, bytes = base + (leadersAt + count) * Int32Array.BYTES_PER_ELEMENT;
+    const pages = Math.ceil((bytes - program.memory.buffer.byteLength) / 65536);
+    if (pages > 0) program.memory.grow(pages);
+    geometry.crowdIndex = { program, base, link, nearest, gap, head, selection, school, bits, words, hitsAt, leadersAt,
+      coordinates: new Int32Array(program.memory.buffer, base, link),
+      result: new Int32Array(program.memory.buffer, base + nearest * 4, count),
+      escapeDirections: new Int32Array(program.memory.buffer, base + gap * 4, count),
+      selected: new Int32Array(program.memory.buffer, base + selection * 4, 4),
+      available: new Uint8Array(program.memory.buffer, base + school * 4, count),
+      bondHits: new Int32Array(program.memory.buffer, base + hitsAt * 4, count),
+      schoolLeaders: new Int32Array(program.memory.buffer, base + leadersAt * 4, count) };
+  }
+  const { program, base, link, nearest, gap, head, coordinates } = geometry.crowdIndex;
+  let widest = 0;
+  for (let i = 0; i < count; i++) {
+    const { x, y, halfWidth, halfHeight } = ordered[i], offset = i * 4;
+    const width = 2 * halfWidth, height = 2 * halfHeight;
+    if (!(x >= 0 && x < WORLD_WIDTH && y >= 0 && y <= MAX_FLOOR &&
+        Number.isInteger(width) && width >= 0 && width < 2 * WORLD_WIDTH &&
+        Number.isInteger(height) && height >= 0 && height < 2 * WORLD_WIDTH)) return;
+    coordinates[offset] = x * 2;
+    coordinates[offset + 1] = y * 2;
+    coordinates[offset + 2] = width;
+    coordinates[offset + 3] = height;
+    widest = Math.max(widest, width, height);
+  }
+  program.nearest_bodies(base, count, WORLD_WIDTH * 2, MAX_FLOOR * 2, size * 2, widest,
+    base + head * 4, base + link * 4, base + nearest * 4, base + gap * 4);
+  return geometry.crowdIndex;
 }

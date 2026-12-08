@@ -5,27 +5,33 @@ import { ARCHIVE_FIELDS, ArchiveStore, encodeArchive, prepareCompaction } from '
 import { SimulationClient, startSimulationClock, subscribeSimulationChanges } from '../www/simulation-client.js';
 import { WorkerSimulation, simulationBuffers } from '../www/simulation-worker.js';
 import { expandSimulationPatch } from '../www/simulation-delta.js';
+import { SimulationRows } from '../www/simulation-rows.js';
 import { applyBondIntervals, compareBondIntervals } from '../www/bond-interval.js';
-import { LIFE, lifeContext, updateLife } from '../www/life.js';
+import { LIFE, indexSchoolBodies, lifeContext, planktonSource, prepareDenseNeighbors, updateLife, weatherAt } from '../www/life.js';
 import { applyInputRows, setParticipantName, subscribeBeforeSimulationPatch, worldEdited, worldRevision } from '../www/simulation-changes.js';
 import { CONTACT_TIME, updateContacts } from '../www/breeding.js';
 import { orderedCheckpoint } from '../www/ordered-session.js';
 import { FishStepProof } from '../www/fish-step-proof.js';
+import { preparePlanktonSight } from '../www/swimming.js';
+import { makeFishWorld } from './capacity-fish.mjs';
 
 const start = Date.UTC(2025, 5, 15, 12, 17);
 const root = '00000000-0000-4000-8000-000000000012';
 
-test('连续观察只提交按原次序留下、新增和离开的伙伴', () => {
+test('连续观察用当前伙伴表辨认增减，沿用已经确认的次序', t => {
   const names = Array.from({ length: 300 }, (_, i) => 'a|' + String(i).padStart(4, '0'));
+  const compare = t.mock.method(String.prototype, 'localeCompare');
   for (const [before, after] of [[[], names], [names, []], [names, names],
     [names.filter((_, i) => i % 3), names.filter((_, i) => i % 5)]]) {
-    const { removed, patch } = compareBondIntervals(before, after, start);
+    const active = Object.fromEntries(after.map(key => [key, {}]));
+    const { removed, patch } = compareBondIntervals(before, after, start, active);
     assert.deepEqual(removed, before.filter(key => !after.includes(key)));
     assert.deepEqual(patch.keys, after.filter(key => !before.includes(key)));
     const selected = (rows, bits) => rows.filter((_, i) => bits[i >>> 3] & (1 << (i & 7)));
     assert.deepEqual(selected(before, patch.intervals.kept), after.filter(key => before.includes(key)));
     assert.deepEqual(selected(after, patch.intervals.added), patch.keys);
   }
+  assert.equal(compare.mock.callCount(), 0, '对已经确认次序的伙伴无需再次比较名称');
 });
 
 test('同一步从权威鱼行核对位置、字段顺序、旧档扩展和跨页鱼序', async () => {
@@ -59,6 +65,121 @@ test('同一步从权威鱼行核对位置、字段顺序、旧档扩展和跨�
   }
 });
 
+test('鱼位校验从每条权威记录只读一次位置列，结果与普通记录完全相同', async () => {
+  const fish = { id: 'fish', x: 12, y: 21, facing: -1, cx: .25, cy: -0, posAt: start };
+  const observed = { ...fish }, reads = {};
+  for (const field of ['x', 'y', 'facing', 'cx', 'cy', 'posAt']) {
+    reads[field] = 0;
+    Object.defineProperty(observed, field, { get() { reads[field]++; return fish[field]; } });
+  }
+  const digest = row => new FishStepProof().records([0], () => fish.id, () => row);
+  const expected = await digest(fish);
+  assert.equal(expected.positions, '9597eb64d6a3841d7fdfc07f1deb9c4907d1972d38a85f49eb47d2ebab8e396c');
+  assert.deepEqual(await digest(observed), expected);
+  assert(Object.values(reads).every(count => count === 1), JSON.stringify(reads));
+});
+
+test('后台输出游动轨迹时沿用移动行的序号，不再逐鱼查名册', () => {
+  const reference = makeFishWorld(World, 36, CONFIG.width, { now: start, spacingX: 4 });
+  reference.data.fishes = Object.fromEntries(Object.entries(reference.data.fishes).reverse());
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: reference.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const lookup = worker.tracker.swimOrdinal;
+  let lookups = 0, seen = 0;
+  worker.tracker.swimOrdinal = id => { lookups++; return lookup(id); };
+  for (let i = 1; i <= 4; i++) {
+    const tick = reference.data.tick + CONFIG.step, paths = [];
+    reference.step(tick, paths);
+    const cut = worker.receive({ kind: 'step', base: tick - CONFIG.step, names: [], foods: [] });
+    const sent = cut.patch.swims || [];
+    seen += sent.reduce((count, ids) => count + ids.length, 0);
+    assert.deepEqual(sent, paths.map(ids => ids.map(id => lookup(id) ?? id)));
+  }
+  assert(seen > 0);
+  assert.equal(lookups, 0);
+});
+
+test('名册和鱼身不变时，只在已改鱼旁边切开原有批次', () => {
+  const reference = makeFishWorld(World, 180, CONFIG.width, { now: start, spacingX: 4 });
+  const worker = new WorkerSimulation(), roster = Object.keys(reference.data.fishes);
+  worker.receive({ kind: 'open', values: reference.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, begin = sea.beginSwimBatch;
+  worker.receive({ kind: 'step', base: start, names: [], foods: [] });
+  reference.step(start + CONFIG.step);
+  sea.data.fishes[roster[60]].cx += .875;
+  reference.data.fishes[roster[60]].cx += .875;
+  let checks = 0;
+  sea.beginSwimBatch = () => {
+    const frame = begin(), inputs = frame.inputs;
+    assert(inputs.has(roster[60]));
+    for (const index of [0, 61, 179]) inputs.add(roster[index]);
+    inputs.has = id => { checks++; return Set.prototype.has.call(inputs, id); };
+    return frame;
+  };
+  const base = reference.data.tick, paths = [];
+  reference.step(base + CONFIG.step, paths);
+  const cut = worker.receive({ kind: 'step', base, names: [], foods: [] });
+  assert.deepEqual(cut.patch.swims?.map(ids => ids.map(ref => roster[ref] ?? ref)) || [], paths);
+  assert.deepEqual(Object.values(sea.data.fishes), Object.values(reference.data.fishes));
+  assert.equal(checks, 0, '固定游动次序无需用编辑名单逐条查鱼');
+  assert.equal(sea.currentSwimColumns().grid.runs.list.length, 1, '重新写好的连续鱼行不必在之后的每一步重复分批');
+  sea.beginSwimBatch = begin;
+  const nextPaths = [];
+  reference.step(reference.data.tick + CONFIG.step, nextPaths);
+  const joined = worker.receive({ kind: 'step', base: sea.data.tick, names: [], foods: [] });
+  assert.deepEqual(joined.patch.swims?.map(ids => ids.map(ref => roster[ref] ?? ref)) || [], nextPaths);
+  assert.deepEqual(Object.values(sea.data.fishes), Object.values(reference.data.fishes));
+});
+
+test('顺序完整的鱼位直接使用固定行宽，稀疏编辑仍按各自的泳姿读取', () => {
+  const first = { id: 'first', x: 20, y: 21, facing: 1, cx: 0, cy: 0, posAt: start };
+  const second = { ...first, id: 'second', x: 30 };
+  const third = { ...first, id: 'third', x: 40 };
+  const data = { fishes: { first, second, third } }, tick = start + CONFIG.step;
+  const roster = ['first', 'second', 'third'];
+  const changes = { set: [0, 1, 2], remove: [], motion: Float64Array.of(21, 21, 1, 0, 0, 29, 21, -1, 0, 0, 40, 21, 1, 0, 0) };
+  const { frame } = expandSimulationPatch(data, { values: { tick }, tables: { fishes: changes } }, roster, true).tables.fishes;
+  frame.commit(data.fishes);
+  assert.equal(frame.offsets, undefined, '连续位置列不必逐条保存偏移');
+  assert.equal(frame.records, undefined);
+  assert.deepEqual(frame.readPose(1, {}), { x: 29, y: 21, facing: -1 });
+  assert.deepEqual(frame.readForCheckpoint(0), { ...first, x: 21, posAt: tick });
+  assert.equal(frame.records, undefined);
+  assert.deepEqual(data.fishes.second, { ...second, x: 29, facing: -1, posAt: tick });
+  assert.equal(frame.records[1], data.fishes.second);
+
+  const edited = { ...data.fishes.second, lastFed: tick }, nextTick = tick + CONFIG.step;
+  const mixed = { set: [0, ['second', edited], 2], remove: [], motion: Float64Array.of(22, 21, 1, 0, 0, 39, 22, -1, 0, 0) };
+  const next = expandSimulationPatch(data, { values: { tick: nextTick }, tables: { fishes: mixed } }, roster, true).tables.fishes.frame;
+  next.commit(data.fishes);
+  assert.equal(next.offsets.length, 3);
+  assert.equal(data.fishes.second, edited);
+  const coordinates = { x: 0, y: 0, facing: 1 };
+  assert.equal(next.readPose(1, coordinates), coordinates, '完整记录与位置列共用同一个绘制输出');
+  assert.deepEqual(coordinates, { x: 29, y: 21, facing: -1 });
+  assert.equal(next.readPose(2, coordinates), coordinates);
+  assert.deepEqual(coordinates, { x: 39, y: 22, facing: -1 });
+  assert.deepEqual(next.readForCheckpoint(2), { ...third, x: 39, y: 22, facing: -1, posAt: nextTick });
+  assert.deepEqual(frame.readForCheckpoint(2), { ...third, posAt: tick });
+  const shuffled = { ...changes, set: [2, 1, 0] };
+  const reordered = expandSimulationPatch(data, { values: { tick: nextTick }, tables: { fishes: shuffled } }, roster, true).tables.fishes.frame;
+  reordered.commit(data.fishes);
+  assert.equal(reordered.offsets.length, 3);
+  assert.equal(data.fishes.third.x, 21);
+  assert.equal(data.fishes.first.x, 40);
+  assert.equal(data.fishes.second.lastFed, edited.lastFed);
+
+  const slots = SimulationRows.current(data.fishes);
+  slots.remove('second');
+  slots.add(data.fishes, 'second', { ...edited, lastFed: nextTick });
+  const restored = expandSimulationPatch(data, { values: { tick: nextTick + CONFIG.step }, tables: { fishes: changes } }, roster, true).tables.fishes.frame;
+  restored.commit(data.fishes);
+  assert.equal(restored.offsets.length, 3);
+  assert.equal(data.fishes.second.lastFed, nextTick, '已经撤下的索引槽不会覆盖重新加入的记录');
+});
+
 test('半秒时钟对齐存档步，提前醒来只等剩余时间，迟醒也不累积偏移', t => {
   let now = 1320, base = 1000, wake;
   const requested = [], updates = [];
@@ -77,6 +198,247 @@ test('半秒时钟对齐存档步，提前醒来只等剩余时间，迟醒也�
   assert.equal(requested.at(-1), 10);
   now = 7610; wake();
   assert.equal(requested.at(-1), 500);
+});
+
+test('定时存档避开已预约和刚发起的结算，合流换相位时也使用同一时钟', t => {
+  let now = 1500, tick = 1000, monotonic = 0;
+  const timers = [], updates = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(performance, 'now', () => monotonic);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  const checkpointWriteDelay = startSimulationClock(() => tick, () => updates.push(now));
+  now = 1979;
+  assert.equal(checkpointWriteDelay(), 0);
+  tick = 1450;
+  now = 1980;
+  assert.equal(checkpointWriteDelay(), 40, '新鱼位已经换相位，旧唤醒仍在等到期');
+  now = 2003;
+  assert.equal(checkpointWriteDelay(), 20, '晚到的唤醒仍未发起结算');
+  timers.shift().run();
+  assert.deepEqual(updates, [2003]);
+  assert.equal(timers[0].at, 2450);
+  now = 1022;
+  monotonic = 19;
+  assert.equal(checkpointWriteDelay(), 1, '从实际唤醒后的呈现预算计算');
+  monotonic = 20;
+  assert.equal(checkpointWriteDelay(), 0, '系统时钟回拨不会拖住后续存档');
+  now = 2449;
+  assert.equal(checkpointWriteDelay(), 21);
+});
+test('前台显示时钟可唤醒已到期的结算，晚到的计时器不会重复启动同一步', t => {
+  let now = 1000, frame;
+  const timers = [], updates = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), { requestFrame: run => { frame = run; } });
+  const arm = timers.find(timer => timer.at < 1500);
+  assert(arm, '结算前应有一次机会订阅显示时钟');
+  now = arm.at;
+  arm.run();
+  now = 1499;
+  frame();
+  assert.deepEqual(updates, []);
+  now = 1501;
+  frame();
+  now = 1520;
+  timers.find(timer => timer.at === 1500).run();
+  assert.deepEqual(updates, [1501]);
+  now = 2000;
+  timers.find(timer => timer.at === 2000).run();
+  assert.deepEqual(updates, [1501, 2000], '没有显示回调时仍由计时器推进');
+});
+
+test('预订显示回调的计时器晚一帧时，仍能赶上到期的显示脉冲', t => {
+  let now = 1000, frame;
+  const timers = [], updates = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay + 16 }));
+  startSimulationClock(() => 1000, () => updates.push(now), { requestFrame: run => { frame = run; } });
+  now = 1498;
+  for (const timer of timers.filter(timer => timer.at <= now)) timer.run();
+  assert(frame, '浏览器准备下一个显示脉冲时，回调应已订阅');
+  now = 1500;
+  frame();
+  assert.deepEqual(updates, [1500]);
+});
+
+test('到期前十四毫秒已是最后一次显示回调时，前台通过同一消息通道按期唤醒', t => {
+  let now = 1000, frame;
+  const timers = [], updates = [];
+  const wakeChannel = {
+    port1: {},
+    port2: {
+      postMessage() {
+        timers.push({ run: () => wakeChannel.port1.onmessage(), at: now + 1 });
+      }
+    }
+  };
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => {
+    timers.push({ run, at: now + delay + 17 });
+  });
+  function advance(instant) {
+    timers.sort((a, b) => a.at - b.at);
+    while (timers[0]?.at <= instant) {
+      const timer = timers.shift();
+      now = timer.at;
+      timer.run();
+      timers.sort((a, b) => a.at - b.at);
+    }
+    now = instant;
+  }
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame: run => { frame = run; },
+    wakeChannel
+  });
+  advance(1486);
+  frame();
+  advance(1499);
+  assert.deepEqual(updates, [], '显示在到期前经过时不能提前结算');
+  advance(1500);
+  assert.deepEqual(updates, [1500]);
+  advance(1517);
+  frame();
+  assert.deepEqual(updates, [1500], '原定时器和下一帧晚到时不能重复结算');
+});
+
+test('同一条唤醒消息内读到到期时刻，不再往页面排一条消息', t => {
+  let now = 1000, elapsed = 0, readsBeforeDue = 0, messages = 0;
+  const timers = [], updates = [], port1 = {};
+  t.mock.method(Date, 'now', () => {
+    if (readsBeforeDue && --readsBeforeDue === 0) now = 1500;
+    return now;
+  });
+  t.mock.method(performance, 'now', () => { elapsed += 0.05; return elapsed; });
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame() {}, wakeChannel: { port1, port2: { postMessage() { messages++; } } }
+  });
+
+  now = 1499;
+  timers.find(timer => timer.at === 1483).run();
+  assert.equal(messages, 1, '时刻未到时应把控制权交回浏览器');
+  assert.deepEqual(updates, []);
+  readsBeforeDue = 3;
+  port1.onmessage();
+  assert.deepEqual(updates, [1500]);
+  assert.equal(messages, 1, '短检查读到到期时刻后直接结算');
+  timers.find(timer => timer.at === 1500).run();
+  assert.deepEqual(updates, [1500]);
+});
+
+test('最后一毫秒之前，唤醒任务只读取一次到期时间就交回页面', t => {
+  let now = 1000, elapsed = 0, wallReads = 0, messages = 0;
+  const timers = [], updates = [], port1 = {};
+  t.mock.method(Date, 'now', () => { wallReads++; return now; });
+  t.mock.method(performance, 'now', () => { elapsed += 0.02; return elapsed; });
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame() {}, wakeChannel: { port1, port2: { postMessage() { messages++; } } }
+  });
+
+  now = 1483;
+  timers.find(timer => timer.at === now).run();
+  assert.equal(messages, 1);
+  now = 1498;
+  wallReads = 0;
+  const beforeCheck = elapsed;
+  port1.onmessage();
+  assert.equal(wallReads, 1);
+  assert.equal(elapsed, beforeCheck, '最后一毫秒前无需读取高精度时钟或占住页面');
+  assert.equal(messages, 2);
+  assert.deepEqual(updates, []);
+
+  now = 1500;
+  port1.onmessage();
+  assert.deepEqual(updates, [1500]);
+  assert.equal(messages, 2);
+});
+
+test('检查任务排队期间隐藏页面或回拨时钟时，只由实际到期的任务结算', t => {
+  let now = 1000, visible = true, messages = 0;
+  const timers = [], updates = [], port1 = {};
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame() {},
+    visible: () => visible,
+    wakeChannel: { port1, port2: { postMessage() { messages++; } } }
+  });
+  now = 1483;
+  timers.find(timer => timer.at === now).run();
+  visible = false;
+  now = 1498;
+  port1.onmessage();
+  assert.equal(messages, 1, '隐藏后不再投递检查任务');
+  now = 1500;
+  timers.find(timer => timer.at === now).run();
+
+  visible = true;
+  now = 1983;
+  timers.find(timer => timer.at === now).run();
+  now = 1750;
+  port1.onmessage();
+  assert.equal(messages, 2, '回拨后不再投递检查任务');
+  timers.find(timer => timer.at === 2000).run();
+  assert.deepEqual(updates, [1500]);
+  now = 2005;
+  timers.at(-1).run();
+  assert.deepEqual(updates, [1500, 2005]);
+});
+
+test('页面长时间停发显示脉冲时，计时器继续结算且只保留一个待处理脉冲', t => {
+  let now = 1000, tick = now;
+  const timers = [], frames = [], steps = [];
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay }));
+  startSimulationClock(() => tick, () => steps.push(tick += CONFIG.step), { requestFrame: run => frames.push(run) });
+  while (true) {
+    timers.sort((a, b) => a.at - b.at);
+    const timer = timers.shift();
+    if (timer.at > 3000) break;
+    now = timer.at;
+    timer.run();
+  }
+  assert.deepEqual(steps, [1500, 2000, 2500, 3000]);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(steps.length, 4);
+});
+
+test('前台缺少到期前的显示脉冲时，提早预约的任务按期唤醒', t => {
+  let now = 1000, visible = false, polls = 0;
+  const timers = [], updates = [], frames = [];
+  const wakeChannel = {
+    port1: {},
+    port2: { postMessage() {
+      polls++;
+      timers.push({ run: () => wakeChannel.port1.onmessage(), at: now + 1 });
+    } },
+  };
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (run, delay) => timers.push({ run, at: now + delay + 8 }));
+  startSimulationClock(() => 1000, () => updates.push(now), {
+    requestFrame: run => frames.push(run),
+    wakeChannel,
+    visible: () => visible,
+  });
+  function advance(until) {
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      if (timers[0].at > until) return;
+      const timer = timers.shift();
+      now = timer.at;
+      timer.run();
+    }
+  }
+  advance(1508);
+  assert.deepEqual(updates, [1508]);
+  assert.equal(polls, 0, '后台由常规计时器推进');
+  visible = true;
+  advance(2008);
+  assert.deepEqual(updates, [1508, 2000]);
+  assert.equal(frames.length, 1);
 });
 
 test('连续八步的在途投喂按提交顺序入海，每步只计算一次', async () => {
@@ -102,6 +464,24 @@ test('连续八步的在途投喂按提交顺序入海，每步只计算一次',
     for (const id of ids.slice(0, -1)) assert.deepEqual(world.data.chars[id], worker.world.data.chars[id]);
   } finally { client.close(); }
 });
+test('新一步的游动从发起结算时计时，后台结束后接上已过去的时间', async t => {
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const world = new World(start, root, { populate: false });
+  const client = new SimulationClient(() => localWorker(message => {
+    if (message.kind === 'step') now += 10;
+  }));
+  let startedAt;
+  const stop = subscribeSimulationChanges((target, patch) => {
+    if (target === world && patch?.values.tick === start + CONFIG.step) startedAt = patch.motionStartedAt;
+  });
+  try {
+    await client.advance(world, start + CONFIG.step);
+    assert.equal(startedAt, performance.timeOrigin + 100);
+    assert.equal(now, 110);
+  } finally { stop(); client.close(); }
+});
+
 function localWorker(beforeReceive = () => {}, simulation = new WorkerSimulation()) {
   let closed = false;
   return {
@@ -146,12 +526,16 @@ test('连续两次已核合流只更新热线程里变过的鱼元，保留旧�
     const unchanged = { ...op, id: crypto.randomUUID(), t: start };
     assert.ok(replica.apply(unchanged).ok);
     assert.ok(authority.apply(unchanged).ok);
+    const unchangedRow = replica.data.chars[unchanged.id], changedRow = replica.data.chars[op.id];
     hello.chars[unchanged.id] = authority.data.chars[unchanged.id];
     hello.ops[unchanged.id] = authority.data.ops[unchanged.id];
     // A locally winning claim can still take the earlier grace time from its
     // peer. An equal new foreground operation remains in the client's input queue.
     const joined = replica.merge(hello, {}, undefined, 'join');
     assert.deepEqual([...joined.chars], [op.id]);
+    assert.equal(replica.data.chars[unchanged.id], unchangedRow, '已确认相同的本地鱼元不复制');
+    assert.notEqual(replica.data.chars[op.id], changedRow, '补齐保护时刻须生成独立记录');
+    assert.equal(changedRow.ecoGraceAt, start + 1000);
     await client.followVerifiedReplica(replica, start, revisionAtHello, joined, () => true);
     assert.equal(workers.length, 1);
     assert.equal(JSON.stringify(workers[0].world.data.chars), JSON.stringify(replica.data.chars));
@@ -187,6 +571,54 @@ test('连续两次已核合流只更新热线程里变过的鱼元，保留旧�
     assert.equal(workers.length, 2);
     assert.equal(sent.findLast(message => message.kind === 'open').rebase, undefined);
   } finally { client.close(); cold.close(); }
+});
+
+test('已装完的旧基准遇到连续副本时只补变过的鱼元，旧约定仍然失效', async () => {
+  const make = () => new World(start, root, { populate: false, ambient: false });
+  const replica = make(), authority = make();
+  for (const world of [replica, authority]) world.attachArchives(new ArchiveStore());
+  const food = { id: crypto.randomUUID(), kind: 'food', actor: 'visitor', nick: '甲', x: 5, y: 0, ch: '鱼', color: '#ace123', t: start, cost: 1 };
+  for (const world of [replica, authority]) assert.ok(world.apply(food).ok);
+  const enteredReady = Promise.withResolvers(), releaseReady = Promise.withResolvers();
+  const sent = [], worker = new WorkerSimulation();
+  const client = new SimulationClient(() => localWorker(async message => {
+    sent.push(message);
+    if (message.kind === 'ready') {
+      enteredReady.resolve();
+      await releaseReady.promise;
+    }
+  }, worker));
+  const cold = new SimulationClient(() => localWorker());
+  try {
+    const preparing = client.prepareAgreed(replica, () => true);
+    await enteredReady.promise;
+    const nextFood = { ...food, id: crypto.randomUUID(), x: food.x + 1 };
+    assert.ok(authority.apply(nextFood).ok);
+    const priorTick = replica.data.tick, priorRevision = worldRevision(replica);
+    const delta = { ...authority.serialize(), chars: { [nextFood.id]: authority.data.chars[nextFood.id] }, tick: priorTick + CONFIG.step };
+    const changes = replica.merge(delta, {}, 'replica', true);
+    sent.length = 0;
+    const localFood = { ...food, id: crypto.randomUUID(), x: food.x + 2 };
+    assert.ok(replica.apply(localFood).ok);
+    const following = client.followVerifiedReplica(replica, priorTick, priorRevision, changes, () => true);
+    const lateFood = { ...food, id: crypto.randomUUID(), x: food.x + 3 };
+    assert.ok(replica.apply(lateFood).ok);
+    releaseReady.resolve();
+    assert.equal(await preparing, null, '旧基准不能继续提交这一步');
+    await following;
+    assert.equal(sent.find(message => message.kind === 'open')?.rebase?.base, priorTick);
+    assert.deepEqual(sent.flatMap(message => message.rows || []).filter(row => row[0] === 'chars').map(row => row[1]),
+      [nextFood.id, localFood.id, lateFood.id]);
+    assert.deepEqual(Object.keys(worker.world.data.chars), Object.keys(replica.data.chars));
+
+    const fresh = make();
+    fresh.data = replica.serialize();
+    fresh.attachArchives(new ArchiveStore());
+    const results = await Promise.all([[client, replica], [cold, fresh]].map(async ([simulation, world]) =>
+      simulation.advanceAgreed(world, world.data.tick + CONFIG.step, () => true, await simulation.prepareAgreed(world, () => true))));
+    assert.equal(results[0].changesDigest, results[1].changesDigest);
+    assert.equal(JSON.stringify(replica.data), JSON.stringify(fresh.data));
+  } finally { releaseReady.resolve(); client.close(); cold.close(); }
 });
 
 test('旧伙伴线程只复用逐页一致的鱼元，补齐换序、增删和未知字段，过期检查点重装', async () => {
@@ -906,6 +1338,11 @@ test('连续关系只交付进出名单，时间跳变、逐项编辑和回滚�
   assert(changed.intervals && changed.keys.length > 0 && changed.keys.length < changed.intervals.length);
   assert.deepEqual(update(start + 3000, 32).keys, []);
   const key = Object.keys(replica.life.bonds)[100];
+  const { table } = worker.tracker.activeBondSpans(start + 3000);
+  const anchor = table[key];
+  assert(anchor.at < start + 3000);
+  assert.deepEqual(worker.tracker.readBond(key), replica.life.bonds[key]);
+  assert.equal(table[key], anchor, '给画布读关系时不应物化或改写权威的关系锚点');
   assert.deepEqual(worker.world.data.life.bonds[key], replica.life.bonds[key]);
   worker.tracker.reset();
   worker.world.data.life.bonds[key].custom = true;
@@ -1017,9 +1454,68 @@ test('长时间相处仍逐秒保留旧存档的小数舍入和熟鱼故事，�
     if (i === 1) { oldTable = worker.world.data.life.bonds; oldRow = oldTable['a|c']; }
     if (i === 3) { oldRow.seconds = 999; oldTable['b|c'].seconds = 888; }
     assert.deepEqual(replica.life, world.data.life);
+    const familiarKeys = Object.keys(world.data.life.bonds).filter(key => world.data.life.bonds[key].seconds >= LIFE.familiar);
+    assert.deepEqual([...worker.world.familiarBondKeys()], familiarKeys);
+    assert.deepEqual(worker.world.readFamiliarFish(), new Set(familiarKeys.flatMap(key => key.split('|'))));
     assert.deepEqual(worker.world.data.life.bonds[key], world.data.life.bonds[key]);
   }
   assert.equal(replica.life.stories['friend:a:b'].at, start + 45000);
+});
+
+test('连续游动复用同一张熟鱼表，直接编辑和换表后按最新伙伴选择', () => {
+  const world = new World(start, root, { populate: false }), worker = new WorkerSimulation();
+  const key = 'a|b|c';
+  world.data.life.bonds[key] = { a: 'a', b: 'b|c', seconds: LIFE.familiar, at: start, lastNear: start, run: 0 };
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: false });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, groups = sea.fishGroups(), layout = sea.bodyLayout(groups), scenery = new Map();
+  const table = sea.data.life.bonds, first = table[key];
+  let seconds = LIFE.familiar, reads = 0;
+  Object.defineProperty(first, 'seconds', {
+    get() { reads++; return seconds; },
+    set(value) { seconds = value; }
+  });
+  const knownAt = at => lifeContext(sea, at, scenery, groups, layout).knowsFish;
+  const known = knownAt(start);
+  for (const id of ['a', 'a|b', 'b|c', 'c']) assert(known(id));
+  assert(knownAt(start + CONFIG.step)('a'));
+  assert.equal(reads, 1, '未编辑的相处记录只读一次');
+
+  first.seconds = LIFE.familiar - 1;
+  assert(!knownAt(start + CONFIG.step)('a'));
+  sea.data.life.bonds = { 'd|e': { a: 'd', b: 'e', seconds: LIFE.familiar, at: start, lastNear: start, run: 0 } };
+  first.seconds = LIFE.familiar + 1;
+  assert(!knownAt(start + CONFIG.step)('a'));
+  assert(knownAt(start + CONFIG.step)('d'));
+  delete sea.data.life.bonds['d|e'];
+  assert(!knownAt(start + CONFIG.step)('d'));
+});
+
+test('提前准备的相处观察交付新熟鱼，直接编辑后重新读取', () => {
+  const at = Math.ceil(start / 180000) * 180000 + 20500;
+  const world = makeFishWorld(World, 3, CONFIG.width, { now: at - 4 * CONFIG.step, spacingX: 4 });
+  const [a, b] = Object.keys(world.data.fishes), key = `${a}|${b}`;
+  const before = world.data.tick;
+  world.data.life.bonds[key] = { a, b, seconds: LIFE.familiar - 2, at: before, lastNear: before, run: 0 };
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, groups = sea.fishGroups(), grid = sea.movementGrid(groups);
+  indexSchoolBodies(sea, grid.layout).denseCrowd = true;
+  lifeContext(sea, before, sea.sceneryMap(), groups, grid.layout).packedAvoidance();
+  for (let base = before; base < at - CONFIG.step; base += CONFIG.step) {
+    worker.receive({ kind: 'step', base, names: [], foods: [] });
+  }
+  const write = sea.writeActiveBonds;
+  let known;
+  sea.writeActiveBonds = (...args) => { known = args[4]; return write(...args); };
+  prepareDenseNeighbors(sea, at);
+  assert.deepEqual(sea.readFamiliarFish(), new Set(), '预备时未提交的熟鱼仍不可见');
+  worker.receive({ kind: 'step', base: at - CONFIG.step, names: [], foods: [] });
+  assert.deepEqual(known, new Set([a, b]));
+  assert.strictEqual(sea.readFamiliarFish(), known, '选游向直接使用本步确认的熟鱼集合');
+  sea.data.life.bonds[key].seconds = 0;
+  assert.deepEqual(sea.readFamiliarFish(), new Set(), '直接编辑伙伴关系后不再使用预备集合');
 });
 
 test('游动同一步的进食、消亡和行程修订只交付一次，并保留其余鱼的位置', () => {
@@ -1064,4 +1560,199 @@ test('游动同一步的进食、消亡和行程修订只交付一次，并保�
   sea.data.travel.swam.days = { [day]: 20 };
   worker.receive({ kind: 'step', base: now + CONFIG.step, names: [], foods: [] });
   assert.equal(sea.data.travel.swam.days[day], 21);
+});
+
+test('少量完整记录挖掉的鱼位按连续区间搬运，保留其余鱼位和行程序号', t => {
+  const world = makeFishWorld(World, 120, CONFIG.width, { now: start, spacingX: 6 });
+  const worker = new WorkerSimulation(), roster = Object.keys(world.data.fishes);
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, complete = sea.completeSwimBatch;
+  let batch;
+  sea.completeSwimBatch = (frame, day, packed) => { batch = frame; complete(frame, day, packed); };
+  const tick = start + CONFIG.step;
+  sea.step(tick, []);
+  const n = batch.poses.length, middle = Math.floor(n / 2);
+  for (const i of [0, 1, middle, n - 1]) sea.data.fishes[roster[batch.poses[i]]].lastFed = tick;
+  const day = batch.day, trips = batch.travel.length;
+  assert(trips > 5);
+  for (const i of [0, 2, trips - 1]) sea.data.travel[roster[batch.travel[i]]].days[day] += 1;
+  const copy = t.mock.method(batch.motion, 'copyWithin');
+
+  const patch = worker.tracker.changes();
+  const expanded = expandSimulationPatch(world.data, patch, roster);
+  assert.equal(expanded.tables.fishes.set.length, n);
+  assert.equal(expanded.tables.travel.set.length, trips);
+  for (const field of ['fishes', 'travel']) for (const [id, record] of expanded.tables[field].set) {
+    assert.deepEqual(record, sea.data[field][id]);
+  }
+  assert.deepEqual(copy.mock.calls.map(call => call.arguments), [
+    [0, 10, middle * 5], [(middle - 2) * 5, (middle + 1) * 5, (n - 1) * 5]
+  ], '连续鱼位只搬运两段');
+});
+
+test('眼睛没看见食物时可批量避让，看见时仍优先游向食物', t => {
+  const world = new World(start, root, { populate: false }), worker = new WorkerSimulation();
+  for (const [id, x] of [['near', 19], ['near-neighbor', 17], ['far', 40], ['far-neighbor', 38]]) {
+    world.data.fishes[id] = { id, x, y: 30, facing: 1, cx: 0, cy: 0, posAt: start,
+      created: start, lastFed: start, hungerAt: start + CONFIG.hunger };
+    world.data.chars[id] = { id, kind: 'fish', entity: id, x: 0, y: 0, ch: 'o', path: [] };
+  }
+  // The ring and its neighbor share a center without occupying any common cell.
+  for (const id of ['ring', 'still']) {
+    world.data.fishes[id] = { ...world.data.fishes.far, id, x: 80 };
+  }
+  world.data.chars.still = { ...world.data.chars.far, id: 'still', entity: 'still' };
+  for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) {
+    if (!x && !y) continue;
+    const id = `ring:${x},${y}`;
+    world.data.chars[id] = { ...world.data.chars.far, id, entity: 'ring', x, y };
+  }
+  for (const [id, x, y] of [['visible-food', 15, 35], ['out-of-sight-food', 40, 51]]) {
+    world.data.chars[id] = { id, kind: 'food', entity: '', x, y, born: start, fall: 0, ch: '*', path: [] };
+  }
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, layout = sea.movementGrid(sea.fishGroups()).layout;
+  const geometry = indexSchoolBodies(sea, layout);
+  geometry.denseCrowd = true;
+  const needed = geometry.points.get.bind(geometry.points), searched = [];
+  t.mock.method(geometry.points, 'get', id => { searched.push(id); return needed(id); });
+  world.step(start + CONFIG.step, []);
+  const paths = [];
+  sea.step(start + CONFIG.step, paths);
+  assert.equal(sea.data.fishes.near.y, 31, '眼睛可见的食物优先于避让');
+  assert.equal(sea.data.fishes.far.x, 41, '邻鱼应按原方向避让');
+  assert.deepEqual(sea.data.fishes, world.data.fishes);
+  assert(!searched.includes('far'), '只落入食物粗筛范围的鱼应继续用已计算的避让方向');
+  assert.equal(sea.data.fishes.still.x, 80);
+  assert(!searched.includes('still'), '预先算出的静止方向也应跳过逐鱼计算');
+});
+
+test('浮游食物只复用已确认的视野，按结算时的进食状态选择', t => {
+  const tick = 1796627880433, base = tick - CONFIG.step;
+  const world = makeFishWorld(World, 3, CONFIG.width, { now: base, spacingX: 20 });
+  const weather = weatherAt(world.data, tick);
+  assert.equal(weather.type, 'plankton');
+  const source = planktonSource(world.data, weather.seed, weather.slot, 0), [id] = Object.keys(world.data.fishes);
+  Object.assign(world.data.fishes[id], { x: (source.x + 12) % CONFIG.width, y: source.y });
+  function open() {
+    const worker = new WorkerSimulation();
+    worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+    worker.receive({ kind: 'ready' });
+    return worker;
+  }
+  const extra = { id: 'late-food', kind: 'food', entity: '', x: (source.x + 11) % CONFIG.width, y: source.y, born: base, fall: 0, ch: '食', path: [] };
+  for (const change of ['fed', 'food', 'pose']) {
+    const normal = open(), prepared = open(), sea = prepared.world;
+    const snapshot = () => JSON.stringify([sea.data.tick, sea.data.life.bloomThrough, sea.data.chars, sea.data.fishes]);
+    const before = snapshot(), grid = sea.movementGrid(sea.fishGroups());
+    const near = t.mock.method(grid, 'ownersNear');
+    preparePlanktonSight(sea, tick);
+    assert.equal(snapshot(), before, '预备不生成食物或更改鱼位');
+    assert.equal(near.mock.callCount(), 1, '按已确认的占位预备一次视野');
+    for (const worker of [normal, prepared]) {
+      const fish = worker.world.data.fishes[id];
+      if (change === 'fed') fish.lastFed = base;
+      if (change === 'pose') fish.x = (fish.x + 4) % CONFIG.width;
+    }
+    const foods = change === 'food' ? [[extra.id, extra]] : [];
+    const step = { kind: 'step', base, names: [], foods };
+    assert.deepEqual(prepared.receive(structuredClone(step)), normal.receive(structuredClone(step)));
+    assert.equal(near.mock.callCount(), change === 'fed' ? 1 : 2, '鱼位或食物名单改变后须重查视野');
+  }
+});
+
+test('大鱼群接入时为首步准备已确认鱼位，接入后改位则重新建索引', () => {
+  const world = makeFishWorld(World, 1100, CONFIG.width, { now: start, spacingX: 4, rows: 16 });
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true, generation: 'before' });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, groups = sea.fishGroups();
+  const layout = sea.movementGrid(groups).layout, geometry = layout.school;
+  assert.equal(sea.data.tick, start, '接入只准备旧鱼位，不推进生态时间');
+  assert.equal(sea.currentSwimColumns(), undefined);
+  assert.equal(geometry.prepared?.tick, start + CONFIG.step);
+  assert.equal(geometry.prepared.groups, groups);
+  const id = Object.keys(sea.data.fishes)[0];
+  const point = geometry.points.get(id);
+  assert.equal(point.x, 0.5);
+
+  sea.data.fishes[id].x = 999;
+  const moved = sea.movementGrid(groups).layout;
+  const context = lifeContext(sea, start + CONFIG.step, new Map(), groups, moved);
+  assert.equal(context.points.get(id).x, 999.5);
+  assert.equal(moved.school.prepared, undefined);
+
+  sea.data.fishes[id].x = 0;
+  worker.receive({ kind: 'step', base: start, names: [], foods: [] });
+  assert(sea.currentSwimColumns());
+  const replacement = world.serialize();
+  replacement.tick = start + 2 * CONFIG.step;
+  replacement.fishes[id].y = 60;
+  worker.receive({ kind: 'open', values: replacement, tables: ['chars'], ambient: true, generation: 'after',
+    rebase: { generation: 'before', base: start + CONFIG.step, removed: [] } });
+  worker.receive({ kind: 'ready' });
+  assert(worker.world.currentSwimColumns() === undefined, '同一个线程接入新基准后只保留该存档对应的鱼位');
+  const school = worker.world.movingPopulation.grid.layout.school;
+  assert.equal(school.prepared.tick, replacement.tick + CONFIG.step);
+  assert.equal(school.points.get(id).y, 60);
+});
+
+test('同一性别的鱼群进食后，按已确认鱼身提前建立下一轮近邻', () => {
+  const world = makeFishWorld(World, 3, CONFIG.width, { now: start, spacingX: 4 });
+  const fish = Object.values(world.data.fishes)[0];
+  world.data.chars.meal = { id: 'meal', kind: 'food', entity: '',
+    x: fish.x + 2, y: fish.y, born: start, fall: 0, ch: '食', path: [] };
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world, before = sea.fishGroups(), grid = sea.movementGrid(before);
+  const geometry = indexSchoolBodies(sea, grid.layout);
+  geometry.denseCrowd = true;
+  lifeContext(sea, start, new Map(), before, grid.layout).packedAvoidance();
+
+  const readFish = sea.readFish, contact = grid.foodContacts;
+  let reads = 0, checks = 0;
+  sea.readFish = id => { reads++; return readFish(id); };
+  grid.foodContacts = function (food, scenery, canEat) {
+    return contact.call(this, food, scenery, id => {
+      const before = reads, eligible = canEat(id);
+      assert.equal(reads - before, 1, '同一次进食判断只读取一次后台鱼记录');
+      checks++;
+      return eligible;
+    });
+  };
+  worker.receive({ kind: 'step', base: start, names: [], foods: [] });
+  assert(checks > 0);
+  assert.equal(sea.data.chars.meal.entity, fish.id);
+  sea.readFish = readFish;
+  grid.foodContacts = contact;
+  const fed = sea.fishGroups();
+  assert.notEqual(fed, before);
+  assert.equal(grid.layout.groups, before, '没有异性鱼时，接触阶段不重建占位网格');
+  const next = start + 2 * CONFIG.step;
+  prepareDenseNeighbors(sea, next);
+  assert.equal(geometry.prepared?.groups, fed);
+  assert.equal(grid.layout.groups, before, '准备近邻不改动旧占位网格');
+
+  world.step(start + CONFIG.step);
+  world.step(next);
+  worker.receive({ kind: 'step', base: start + CONFIG.step, names: [], foods: [] });
+  assert.deepEqual(sea.data.fishes, world.data.fishes);
+  assert.deepEqual(sea.data.chars, world.data.chars);
+});
+
+test('后台捕获鱼时可按现有分组读取完整鱼身和原有顺序', t => {
+  const world = makeFishWorld(World, 3, CONFIG.width, { now: start });
+  const fish = Object.keys(world.data.fishes)[1];
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: world.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const sea = worker.world;
+  t.mock.method(sea, 'charValues', () => assert.fail('读取一条鱼的鱼身不应遍历其他鱼的鱼元'));
+  const caught = sea.fishCells(fish);
+  assert.deepEqual(caught, world.fishCells(fish));
+  caught.pop();
+  assert.deepEqual(sea.fishCells(fish), world.fishCells(fish));
 });

@@ -184,6 +184,35 @@ test('双方持有同一尚无伙伴表的旧基准时仍验证整个世界', as
   assert.ok(a.session.current.steps); assert.ok(b.session.current.steps);
   assert.equal(a.session.current.steps.proof,b.session.current.steps.proof);
 });
+test('第一次共同结算后释放接入缓存，下次接入重新核对当前内容', async () => {
+  const now = Date.now(), { sides, drain } = pair(now);
+  const [a, b] = sides;
+  const before = { id: 'before', kind: 'burn', path: [] }, cuts = [];
+  for (const { world } of sides) applyInputRows(world, [['chars', before.id, { ...before }]]);
+  await a.session.probe(); await drain();
+  for (const { world, session } of sides) {
+    cuts.push(capturedCharacterProof(world));
+    assert(capturedCharacterProof(world, 'ops'));
+    assert.equal(session.run(now + 500), true);
+  }
+  await drain();
+  for (const { world } of sides) {
+    assert.equal(capturedCharacterProof(world), undefined, '热结算不持有接入时的鱼元编码');
+    assert.equal(capturedCharacterProof(world, 'ops'), undefined, '热结算不持有接入时的签名操作副本');
+  }
+  for (const cut of cuts) assert.deepEqual(cut.materialize(), { before });
+  a.session.stop('重新接入'); await drain();
+  for (const { world } of sides) applyInputRows(world, [['chars', 'after', { id: 'after', kind: 'burn', path: [] }]]);
+  a.session.retryAt = 0;
+  await a.session.probe(); await drain();
+  const digest = await jsonDigest(Object.entries(a.world.data.chars));
+  for (const { world, session } of sides) {
+    assert.deepEqual(await capturedCharacterProof(world).hashes, [digest]);
+    assert.equal(session.run(now + 1000), true);
+  }
+  await drain();
+  assert.equal(a.session.current.steps.proof, b.session.current.steps.proof);
+});
 test('一批两份签名依业务编号各取自己的归档凭据', async () => {
   const { sides: [a,b], drain } = pair(Date.now());
   const first = await earn(a.world, 3), second = await earn(a.world, 5);
@@ -566,6 +595,29 @@ test('有效回复落在旧步中间时仍照常发布，下一次提交才选�
   }
   await drain();
   assert.deepEqual(a.calls,b.calls);
+});
+test('伙伴落后三步时等待普通增量，达到共同检查点后才一起结算', async () => {
+  const now = Date.now(), step = 500, { sides: [a, b], drain } = pair(now);
+  b.world.data.tick = now - 3 * step;
+  await a.session.probe();
+  await drain();
+  assert.equal(b.session.current?.base, now);
+  assert.equal(b.session.current?.waiting, true);
+  for (let tick = now - 2 * step; tick < now; tick += step) {
+    b.world.data.tick = tick;
+    await b.session.afterReplica();
+    await drain();
+    assert.deepEqual([a.calls, b.calls], [[], []]);
+  }
+  b.world.data.tick = now;
+  await b.session.afterReplica();
+  await drain();
+  assert.ok(a.session.current.steps);
+  assert.ok(b.session.current.steps);
+  for (const side of [a, b]) assert.equal(side.session.run(now + step), true);
+  await drain();
+  assert.deepEqual(a.calls, [now + step]);
+  assert.deepEqual(b.calls, a.calls);
 });
 test('共同模式首步等待或取消时原广播仍发增量，实际提交后才重建发送基准', async () => {
   const now = Date.now(), { sides: [a,b], drain } = pair(now);

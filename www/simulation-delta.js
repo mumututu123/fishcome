@@ -135,11 +135,19 @@ export function lifeBond(life, key) {
   return frame ? frame.read(key) : life?.bonds?.[key];
 }
 
+export function checkpointLifeCut(life) {
+  const frame = life?.[bondProjection];
+  if (!frame || frame.materialized || Object.getOwnPropertyDescriptor(life, 'bonds')?.get !== bondProperty.get) return;
+  const fields = Object.fromEntries(Object.keys(life).map(key => [key, key === 'bonds' ? undefined : life[key]]));
+  return { fields, bonds: frame.table({ detached: true }) };
+}
+
 // Retain the worker's numbers and the unchanged fields of each record.
 class CommittedRows {
   constructor(table, change, knownFish, tick, commitRows) {
     const { set, motion, distances } = change;
     const slots = commitRows && SimulationRows.for(table, knownFish);
+    const aligned = motion?.length === set.length * 5 && slots && slots.aligned(set);
     this.set = set;
     this.knownFish = knownFish;
     this.tick = tick;
@@ -147,11 +155,26 @@ class CommittedRows {
     this.distances = distances;
     this.day = change.day;
     this.length = set.length;
-    this.offsets = motion && new Int32Array(set.length);
-    this.bases = new Array(set.length);
-    this.records = new Array(set.length);
-    this.pendingSlots = slots && new Array(set.length);
+    this.orderedMotion = Boolean(aligned);
+    this.offsets = motion && !aligned ? new Int32Array(set.length) : undefined;
+    this.records = undefined;
+    this.pendingSlots = aligned ? aligned.slice() : slots && new Array(set.length);
     this.added = [];
+    const prior = aligned?.[0]?.frame;
+    // A materialized row may have received an edit since the preceding step.
+    if (prior?.orderedMotion && !prior.records && set.length === prior.length &&
+        aligned.every((slot, i) => slot.frame === prior && slot.index === i)) {
+      this.bases = prior.bases;
+      return;
+    }
+    this.bases = new Array(set.length);
+    if (aligned) {
+      for (let i = 0; i < set.length; i++) {
+        const slot = aligned[i];
+        this.bases[i] = slot.frame ? slot.frame.baseAt(slot.index, false) : copyBase(slot.value, false);
+      }
+      return;
+    }
     for (let i = 0, offset = 0; i < set.length; i++) {
       const row = set[i], id = this.idAt(i), slot = slots && slots.at(id, this.ordinalAt(i));
       if (slots) this.pendingSlots[i] = slot;
@@ -163,34 +186,43 @@ class CommittedRows {
         offset += 5;
       } else if (distances && i < distances.length) {
         this.bases[i] = prior ? prior.baseAt(index, true, this.day) : copyBase(slot ? slot.value : table[id], true);
-      } else this.records[i] = expandedRecord(table, row);
+      } else (this.records ??= new Array(this.length))[i] = expandedRecord(table, row);
     }
   }
   get ids() { return this.keys ??= this.set.map(row => rowId(row, this.knownFish)); }
   idAt(i) { return rowId(this.set[i], this.knownFish); }
   ordinalAt(i) { return typeof this.set[i] === 'number' ? this.set[i] : undefined; }
   baseAt(i, travel, day) {
-    const record = this.records[i];
+    const record = this.records?.[i];
     if (record) return copyBase(record, travel);
     return travel && this.day !== day ? this.readForCheckpoint(i) : this.bases[i];
   }
   recordAt(i) {
-    return this.records[i] ??= this.readForCheckpoint(i);
+    const records = this.records ??= new Array(this.length);
+    return records[i] ??= this.readForCheckpoint(i);
   }
+  offsetAt(i) { return this.orderedMotion ? i * 5 + 1 : this.offsets?.[i]; }
   readForCheckpoint(i) {
-    if (this.records[i]) return this.records[i];
+    const record = this.records?.[i];
+    if (record) return record;
     const before = this.bases[i];
-    return this.offsets?.[i] ? poseRecord(before, this.motion, this.offsets[i] - 1, this.tick)
+    const offset = this.offsetAt(i);
+    return offset ? poseRecord(before, this.motion, offset - 1, this.tick)
       : { ...before, days: { ...before.days, [this.day]: this.distances[i] } };
   }
   readPose(i, coordinates) {
-    const record = this.records[i];
-    if (record) return record;
-    const offset = this.offsets?.[i];
-    if (!offset) return this.recordAt(i);
-    coordinates.x = this.motion[offset - 1];
-    coordinates.y = this.motion[offset];
-    coordinates.facing = this.motion[offset + 1];
+    const record = this.records?.[i];
+    const offset = record ? 0 : this.offsetAt(i);
+    if (offset) {
+      coordinates.x = this.motion[offset - 1];
+      coordinates.y = this.motion[offset];
+      coordinates.facing = this.motion[offset + 1];
+    } else {
+      const pose = record ?? this.recordAt(i);
+      coordinates.x = pose.x;
+      coordinates.y = pose.y;
+      coordinates.facing = pose.facing;
+    }
     return coordinates;
   }
   commit(table) {
@@ -267,6 +299,8 @@ export function expandSimulationPatch(data, patch, knownFish, commitRows = false
     }
   }
   if (!patch.swims) return { values, tables };
-  const swims = patch.swims.map(ids => ids.map(ref => rowId(ref, knownFish)));
-  return { values, tables, swims };
+  const decode = () => patch.swims.map(ids => ids.map(ref => rowId(ref, knownFish)));
+  if (!commitRows) return { values, tables, swims: decode() };
+  let swims;
+  return { values, tables, get swims() { return swims ??= decode(); } };
 }

@@ -12,7 +12,8 @@ typedef struct {
   double speed_x, speed_y;
   int slot;
   Hull *hull;
-  int dx, dy, avoid;
+  int heading;
+  unsigned avoidance_seed;
 } Swimmer;
 typedef struct {
   int dx, dy, attempted_turn;
@@ -67,18 +68,19 @@ static int probe(Sea *sea, Hull *hull, int slot, Pose p, double pivot, int dx, i
 }
 static double capped(double value) { return value > 2 ? 2 : value; }
 
-static Trail advance(Sea *sea, Pose *pose, Swimmer *swimmer, double pivot, double dt, int avoid) {
+static Trail advance(Sea *sea, Pose *pose, Swimmer *swimmer, double pivot, double dt, int dx, int dy,
+                     int offset, int avoid) {
   const int horizontal[] = {0, 0, -1, 1}, vertical[] = {-1, 1, 0, 0};
   Pose p = *pose;
   Hull *h = swimmer->hull;
-  int slot = swimmer->slot, dx = swimmer->dx, dy = swimmer->dy, hx = -1, vy = -1;
+  int slot = swimmer->slot, hx = -1, vy = -1;
   if (avoid && (dx || dy)) {
     if (dx) hx = probe(sea, h, slot, p, pivot, dx, 0);
     if (hx == -1 || !(hx & MOVES)) {
       if (dy) vy = probe(sea, h, slot, p, pivot, 0, dy);
       if (vy == -1 || !(vy & MOVES)) {
         for (int i = 0; i < 4; i++) {
-          int direction = (swimmer->avoid + i) & 3, x = horizontal[direction], y = vertical[direction];
+          int direction = (offset + i) & 3, x = horizontal[direction], y = vertical[direction];
           if ((x && x == dx && hx != -1) || (y && y == dy && vy != -1)) continue;
           int result = probe(sea, h, slot, p, pivot, x, y);
           if (!(result & MOVES)) continue;
@@ -125,13 +127,17 @@ static void occupy(Sea *sea, Hull *h, Pose p, int owner) {
   }
 }
 void swim(int count, int *owners, byte *obstacles, int width, int depth, Pose *poses, Swimmer *input,
-          int *trails, double dt) {
+          int *trails, double dt, unsigned avoidance_order) {
   Sea sea = {owners, obstacles, width, depth};
   for (int i = 0; i < count; i++) {
     Pose *pose = poses + i, before = *pose;
     Swimmer *s = input + i;
     double pivot = before.x + before.facing * (s->hull->min_x + s->hull->max_x);
-    Trail trail = advance(&sea, pose, s, pivot, dt, 1);
+    /* Both directions are signed two-bit values written by the worker. */
+    int dx = (s->heading & 1) - (s->heading & 2);
+    int dy = ((s->heading >> 2) & 1) - ((s->heading >> 2) & 2);
+    int offset = (avoidance_order >> (s->avoidance_seed * 2)) & 3;
+    Trail trail = advance(&sea, pose, s, pivot, dt, dx, dy, offset, 1);
     pose->x = column((int)pose->x, width);
     trails[i] = (trail.dy + 1) * 3 + trail.dx + 1;
     if (pose->x != before.x || pose->y != before.y || pose->facing != before.facing) {
@@ -142,8 +148,8 @@ void swim(int count, int *owners, byte *obstacles, int width, int depth, Pose *p
 }
 int swim_one(Pose *pose, double pivot, double dt, double speed_x, double speed_y, int dx, int dy, int offset,
              int avoid) {
-  Swimmer s = {.speed_x = speed_x, .speed_y = speed_y, .dx = dx, .dy = dy, .avoid = offset};
-  Trail t = advance((Sea *)0, pose, &s, pivot, dt, avoid);
+  Swimmer s = {.speed_x = speed_x, .speed_y = speed_y};
+  Trail t = advance((Sea *)0, pose, &s, pivot, dt, dx, dy, offset, avoid);
   return ((t.dy + 1) * 3 + t.dx + 1) | (t.attempted_turn ? 16 : 0);
 }
-_Static_assert(sizeof(Pose) == 40 && sizeof(Swimmer) == 40, "Update the worker column layout");
+_Static_assert(sizeof(Pose) == 40 && sizeof(Swimmer) == 32, "Update the worker column layout");

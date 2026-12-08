@@ -1,11 +1,11 @@
-import { CONFIG, EYES, key, hash, bounds, sightRadius, cellPosition } from './engine.js';
-import { LIFE, idleMotion, wanderDirection } from './life.js';
+import { CONFIG, EYES, key, hash, bounds, sightRadius } from './engine.js';
+import { LIFE, idleMotion, openPlanktonCells, wanderDirection, weatherAt } from './life.js';
 import { POPULATION, illnessOf } from './population.js';
 import { motionOrder, commitUnit, nextPoseAt } from './breeding.js';
 import { WORLD_WIDTH, MAX_FLOOR, wrapX, deltaX } from './geography.js';
 import { shanghaiDay } from './fish-status.js';
 import { fitsHullAt, sweepsHullAt } from './motion-hull.js';
-import { packedGrid, swimOne, singlePose } from './swim-kernel.js';
+import { packedGrid, swimHeading, swimOne, singlePose } from './swim-kernel.js';
 
 const DIAGONAL_SWIM = Math.hypot(1, 1);
 
@@ -77,11 +77,12 @@ function planFreeSwimming(grid, singles, now) {
 }
 export function foodSight(edible) {
   if (!edible.length) return null;
-  const bins = new Map(), views = new Map(), width = CONFIG.width / 10;
+  const columns = [], views = new Map(), width = CONFIG.width / 10;
   for (const food of edible) {
-    const bin = key(Math.floor(wrapX(food.x) / 10), Math.floor(food.y / 10));
-    if (!bins.has(bin)) bins.set(bin, []);
-    bins.get(bin).push(food);
+    const rows = columns[Math.floor(wrapX(food.x) / 10)] ??= new Map();
+    const row = Math.floor(food.y / 10), foods = rows.get(row);
+    if (foods) foods.push(food);
+    else rows.set(row, [food]);
   }
   // Eyes in the same ten-cell square visit the same bins in the same order.
   // The exact distance from each eye is still checked before choosing a meal.
@@ -91,44 +92,86 @@ export function foodSight(edible) {
     if (view) return view;
     view = [];
     const reach = radius / 10;
-    for (let i = bx - reach; i <= bx + reach; i++) for (let j = by - reach; j <= by + reach; j++) {
-      const foods = bins.get(key((i % width + width) % width, j));
-      if (foods) for (const food of foods) view.push(food);
+    for (let i = bx - reach; i <= bx + reach; i++) {
+      const rows = columns[(i % width + width) % width];
+      if (!rows) continue;
+      for (let j = by - reach; j <= by + reach; j++) {
+        const foods = rows.get(j);
+        if (foods) for (const food of foods) view.push(food);
+      }
     }
     views.set(bin, view);
     return view;
   };
 }
-function chooseDirection(world, id, fish, cells, pair, center, now, ambient, foodsNear, canEat, planned) {
+function seekMeal(world, id, fish, cells, pair, center, foodsNear, canEat, eyes) {
+  if (!(pair ? pair.members.some(member => canEat(member.id)) : canEat(id))) return;
   const midX = fish.x + fish.facing * (center.minX + center.maxX) / 2, midY = fish.y + (center.minY + center.maxY) / 2;
-  if (foodsNear && (pair ? pair.members.some(member => canEat(member.id)) : canEat(id))) {
-    let best, distance, needsRemedy;
-    for (const eye of cells) if (EYES.has(eye.ch)) {
-      const p = cellPosition(fish, eye), radius = sightRadius(p.y);
-      for (const food of foodsNear(p.x, p.y, radius)) {
-        if (food === best || Math.max(Math.abs(deltaX(food.x, p.x)), Math.abs(food.y - p.y)) > radius) continue;
-        const nextDistance = Math.abs(deltaX(food.x, midX)) + Math.abs(food.y - midY);
-        if (best) {
-          needsRemedy ??= pair ? pair.members.some(member => illnessOf(world.data, member.id)) : !!illnessOf(world.data, id);
-          const rank = (needsRemedy ? Number(best.ch === POPULATION.remedy) - Number(food.ch === POPULATION.remedy) : 0) ||
-            nextDistance - distance || food.id.localeCompare(best.id);
-          if (rank >= 0) continue;
-        }
-        best = food; distance = nextDistance;
+  let best, distance, needsRemedy;
+  for (const eye of eyes ?? cells) {
+    if (!eyes && !EYES.has(eye.ch)) continue;
+    const x = fish.x + fish.facing * eye.x, y = fish.y + eye.y, radius = sightRadius(y);
+    for (const food of foodsNear(x, y, radius)) {
+      if (food === best || Math.max(Math.abs(deltaX(food.x, x)), Math.abs(food.y - y)) > radius) continue;
+      const nextDistance = Math.abs(deltaX(food.x, midX)) + Math.abs(food.y - midY);
+      if (best) {
+        needsRemedy ??= pair ? pair.members.some(member => illnessOf(world.data, member.id)) : !!illnessOf(world.data, id);
+        const rank = (needsRemedy ? Number(best.ch === POPULATION.remedy) - Number(food.ch === POPULATION.remedy) : 0) ||
+          nextDistance - distance || food.id.localeCompare(best.id);
+        if (rank >= 0) continue;
       }
+      best = food; distance = nextDistance;
     }
-    if (best) return { dx: Math.sign(deltaX(best.x, midX)), dy: Math.sign(best.y - midY) };
   }
-  if (planned) return planned;
-  if (ambient) return idleMotion(world, fish, now, ambient, { x: midX, y: midY });
+  if (best) return { dx: Math.sign(deltaX(best.x, midX)), dy: Math.sign(best.y - midY) };
+}
+const planktonSight = new WeakMap();
+const maxSight = () => Math.max(CONFIG.sightShallow, CONFIG.sightDeep);
+export function preparePlanktonSight(world, tick) {
+  const weather = weatherAt(world.data, tick), publication = world.movingPopulation;
+  if (weather.type !== 'plankton' || (world.data.life?.bloomThrough?.[weather.seed] ?? -1) >= weather.slot ||
+      !publication || publication.version !== world.poseRevision?.() || world.charValues('food', 'seaweed').length) return;
+  const { grid, groups, version } = publication;
+  const foods = Array.from(openPlanktonCells(world, weather, grid, world.sceneryMap()), ([, food]) => food);
+  if (!foods.length) return;
+  const nearby = grid.ownersNear(foods, maxSight());
+  if (!nearby) return;
+  const visible = foodSight(foods), directions = [], canPursue = () => true;
+  // Newly released plankton has one glyph. The distance ranking therefore
+  // doesn't need the fish's feeding or illness state until settlement.
+  for (const [id, cells, , swimmer] of grid.swimmers(world, CONFIG.speed)) if (swimmer?.hull && nearby[swimmer.slot]) {
+    directions[swimmer.slot] = seekMeal(world, id, swimmer.fish, cells, null, swimmer.hull.bounds, visible, canPursue, swimmer.eyes) ?? null;
+  }
+  planktonSight.set(world, { tick, grid, groups, version, foods, nearby, directions });
+}
+
+function swimWhenIdle(world, id, fish, center, now, ambient, midpoint, direction) {
+  if (ambient) {
+    midpoint.x = fish.x + fish.facing * (center.minX + center.maxX) / 2;
+    midpoint.y = fish.y + (center.minY + center.maxY) / 2;
+    return idleMotion(world, fish, now, ambient, midpoint, direction);
+  }
   const phase = Math.floor((now - fish.created) / LIFE.wanderPeriod), r = hash(`${id}:${phase}`);
   return { dx: r % 3 - 1, dy: Math.floor(r / 3) % 3 - 1 };
 }
 // Pair membership changes collision order. Intersect the new order with the
 // native rows that really ran last time. Each surviving range can run in place.
-function unchangedRuns(old, packed, ordered, order, groups, inputs, waiting, captured) {
+function unchangedRuns(old, packed, ordered, order, groups, inputs, waiting, captured, previous, ordinalOf) {
   if (!old || old.shapes !== packed.shapes || !inputs) return;
-  if (old.order === order && old.groups === groups && !inputs.size && !waiting.size && !captured.size) return old.byOrder;
+  if (old.order === order && old.groups === groups) {
+    const edits = inputs.size + waiting.size + captured.size;
+    if (!edits) return old.byOrder;
+    // A few exceptions can cut the installed ranges directly. Large edit
+    // batches use the linear merge below instead of sorting every exception.
+    if (ordinalOf && edits <= Math.ceil(ordered.length / 32)) {
+      const ranks = new Set();
+      for (const ids of [inputs, waiting, captured]) for (const id of ids) {
+        const rank = previous[ordinalOf(id)] - 1;
+        if (rank >= 0) ranks.add(rank);
+      }
+      return ranks.size ? cutRuns(old.list, [...ranks].sort((a, b) => a - b)) : old.byOrder;
+    }
+  }
   const matched = [];
   let cursor = 0, current, source;
   for (let i = 0; i < ordered.length; i++) {
@@ -149,12 +192,42 @@ function unchangedRuns(old, packed, ordered, order, groups, inputs, waiting, cap
   }
   return matched;
 }
+
+function cutRuns(runs, excluded) {
+  const matched = [];
+  let cursor = 0;
+  for (const run of runs) {
+    const offset = run.end - run.lastRank;
+    while (excluded[cursor] < run.rank) cursor++;
+    if (!(excluded[cursor] < run.lastRank)) {
+      matched[offset + run.rank] = run;
+      continue;
+    }
+    let first = run.rank;
+    function keep(end) {
+      if (first < end) matched[offset + first] = { rank: first, lastRank: end, end: offset + end, allWander: run.allWander };
+    }
+    while (excluded[cursor] < run.lastRank) {
+      keep(excluded[cursor]);
+      first = excluded[cursor++] + 1;
+    }
+    keep(run.lastRank);
+  }
+  return matched;
+}
 export function advanceSwimming(world, now, dt, grid, groups, ambient, captured, waitingToEat, foodsNear, canEat, scenery,
-  foodPositions, turningObstacles, edible, magma, magmaVictims, swims, paths) {
+  foodPositions, turningObstacles, edible, magma, magmaVictims, swims, paths, swimOrdinals) {
   const layout = grid.layout, { fishes, breeding } = world.data;
   const singles = grid.swimmers(world, CONFIG.speed);
   const freeIntents = ambient && world.stableFishRoster;
-  const nearFood = freeIntents && foodsNear && grid.ownersNear(edible, Math.max(CONFIG.sightShallow, CONFIG.sightDeep));
+  const ready = planktonSight.get(world);
+  if (ready) planktonSight.delete(world);
+  const prepared = ready?.tick === now && ready.grid === grid && ready.groups === groups && ready.version === world.poseRevision?.() &&
+    ready.foods.length === edible.length && edible.every((food, i) => {
+      const expected = ready.foods[i];
+      return food.id === expected.id && food.x === expected.x && food.y === expected.y && food.ch === expected.ch;
+    }) ? ready : undefined;
+  const nearFood = freeIntents && foodsNear && (prepared?.nearby ?? grid.ownersNear(edible, maxSight()));
   if (freeIntents) planFreeSwimming(grid, singles, now);
   const ordered = motionOrder(world, groups, layout, singles);
   const prior = world.currentSwimColumns?.(), batch = world.beginSwimBatch?.();
@@ -164,12 +237,21 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   const previous = packed && prior?.grid === packed ? prior.index : undefined;
   const phase = String(Math.floor(now / 12000));
   const avoidance = [0, 1, 2, 3].map(seed => hash(phase, seed) & 3);
+  const avoidanceOrder = avoidance[0] | (avoidance[1] << 2) | (avoidance[2] << 4) | (avoidance[3] << 6);
   const schedule = grid.intentPlan, order = ordered === singles ? singles : layout.pairOrder?.entries;
   const oldRuns = packed && previous && packed.runs;
-  const runs = oldRuns && now > oldRuns.tick && unchangedRuns(oldRuns, packed, ordered, order, layout.groups, batch.inputs, waitingToEat, captured);
-  const sameDirections = runs && oldRuns.schedule === schedule && oldRuns.next === schedule.next && oldRuns.phase === phase;
+  const runs = oldRuns && now > oldRuns.tick && unchangedRuns(oldRuns, packed, ordered, order, layout.groups,
+    batch.inputs, waitingToEat, captured, previous, world.swimOrdinal);
+  const sameDirections = runs && oldRuns.schedule === schedule && oldRuns.next === schedule.next;
   const list = packed && [], byOrder = packed && [];
-  let start = 0, count = 0, rank = 0, allWander = true, travelDay;
+  const midpoint = { x: 0, y: 0 }, idleDirection = { dx: 0, dy: 0 };
+  let start = 0, count = 0, rank = 0, allWander = true, travelDay, escape;
+
+  function mealFor(id, fish, cells, pair, center, sight, swimmer) {
+    const direction = !pair && prepared ? prepared.directions[swimmer?.slot] : undefined;
+    if (direction !== undefined) return direction && canEat(id) ? direction : undefined;
+    return seekMeal(world, id, fish, cells, pair, center, sight, canEat, swimmer?.eyes);
+  }
 
   function publishPose(fish, ordinal, rank) {
     const { x, y, facing, cx, cy } = fish;
@@ -193,7 +275,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   }
   function recordTrail(id, pair, ordinal, trail, facing, oldFacing) {
     if (trail === 4) return;
-    if (swims && !pair && oldFacing === facing) (paths[trail] ||= []).push(id);
+    if (swims && !pair && oldFacing === facing) (paths[trail] ||= []).push(swimOrdinals ? ordinal ?? id : id);
     travelDay ??= shanghaiDay(now);
     const distance = (trail & 1) ? 1 : DIAGONAL_SWIM;
     if (pair) {
@@ -208,25 +290,41 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       } else world.recordMovement(id, distance, now, travelDay);
     }
   }
-  function aimSingle(entry, row, prepare) {
+  function aimSingle(entry, row, prepare, checkEscape = true) {
     const [id, cells, , swimmer] = entry, fish = swimmer.fish;
     const sight = foodsNear && (!nearFood || swimmer.slot === undefined || nearFood[swimmer.slot]) ? foodsNear : null;
-    const planned = freeIntents && now - fish.lastFed >= CONFIG.hunger && swimmer.intended;
-    const wander = !sight && planned;
-    const direction = wander || chooseDirection(world, id, fish, cells, null, swimmer.hull.bounds, now, ambient, sight, canEat, planned);
-    const avoid = avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3];
-    if (prepare) packed.put(row, swimmer, direction, avoid, previous);
-    else packed.aim(row, direction, avoid);
-    return !!wander;
+    const intended = freeIntents && swimmer.intended;
+    const planned = intended && now - fish.lastFed >= CONFIG.hunger ? intended : undefined;
+    const center = swimmer.hull.bounds;
+    const meal = sight && mealFor(id, fish, cells, null, center, sight, swimmer);
+    const intent = meal || planned;
+    let heading;
+    if (intent) heading = swimHeading(intent);
+    else if (checkEscape) {
+      if (escape === undefined) escape = ambient.packedAvoidance(true) ?? null;
+      heading = escape?.(id, fish, swimmer.rank);
+    }
+    heading ??= swimHeading(swimWhenIdle(world, id, fish, center, now, ambient, midpoint, idleDirection));
+    if (prepare) packed.put(row, swimmer, heading, swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3, previous);
+    else packed.aim(row, heading);
+    return !sight && !!planned;
   }
   function flush() {
     if (!count) return;
     const first = batch.poses.length;
-    const finished = { rank, lastRank: rank + count, end: start + count, allWander };
-    list.push(finished);
-    byOrder[start] = finished;
+    const end = start + count, lastRank = rank + count, preceding = list.at(-1);
+    // An edit can split this step's native calls. Rejoin the installed rows
+    // for the next step when their order and intention rules agree again.
+    if (preceding?.end === start && preceding.lastRank === rank && preceding.allWander === allWander) {
+      preceding.end = end;
+      preceding.lastRank = lastRank;
+    } else {
+      const finished = { rank, lastRank, end, allWander };
+      list.push(finished);
+      byOrder[start] = finished;
+    }
     allWander = true;
-    packed.advance(count, dt, rank);
+    packed.advance(count, dt, rank, avoidanceOrder);
     const poses = packed.doubles, trails = packed.words, base = packed.poseOffset / 8 + rank * 5;
     batch.motion.set(poses.subarray(base, base + count * 5), first * 5);
     for (let i = 0; i < count; i++) {
@@ -246,12 +344,16 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       flush();
       allWander = run.allWander;
       if (!sameDirections || !run.allWander || foodsNear) {
-        let all = true;
-        for (let k = index; k < run.end; k++) {
-          if (sameDirections && run.allWander && nearFood && !nearFood[ordered[k][3].slot]) continue;
-          if (!aimSingle(ordered[k], run.rank + k - index, false)) all = false;
+        const canBatchAvoid = !run.allWander && (!foodsNear || nearFood);
+        if (canBatchAvoid && escape === undefined) escape = ambient.packedAvoidance(true) ?? null;
+        if (canBatchAvoid && escape) allWander = packed.aimAvoidance(run.rank, ordered, index, run.end, nearFood, escape, aimSingle);
+        else {
+          allWander = true;
+          for (let k = index; k < run.end; k++) {
+            if (sameDirections && run.allWander && nearFood && !nearFood[ordered[k][3].slot]) continue;
+            if (!aimSingle(ordered[k], run.rank + k - index, false)) allWander = false;
+          }
         }
-        allWander = all;
       }
       start = index; rank = run.rank; count = run.end - index; flush();
       index = run.end - 1;
@@ -282,14 +384,16 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
       continue;
     }
     const sight = foodsNear && (!nearFood || swimmer?.slot === undefined || nearFood[swimmer.slot]) ? foodsNear : null;
-    const planned = freeIntents && now - f.lastFed >= CONFIG.hunger && swimmer?.intended;
+    const intended = freeIntents && swimmer?.intended;
+    const planned = intended && now - f.lastFed >= CONFIG.hunger ? intended : undefined;
     // Food and school points are fixed before movement. The next geometry probe needs the current grid.
     flush();
     if (ordinal === undefined && !pair && world.movingFish) f = world.movingFish(f);
     let trail = 4;
     if (!waiting) {
       const center = hull?.bounds || bounds(cells);
-      const direction = !sight && planned || chooseDirection(world, id, f, cells, pair, center, now, ambient, sight, canEat, planned);
+      const direction = sight && mealFor(id, f, cells, pair, center, sight, swimmer) ||
+        planned || swimWhenIdle(world, id, f, center, now, ambient, midpoint, idleDirection);
       const avoid = swimmer ? avoidance[swimmer.avoidanceSeed ??= hash('avoid:' + id + ':') & 3] : hash('avoid:' + id + ':' + phase) & 3;
       if (pair) for (const member of pair.members) grid.update(member, groups.get(member.id) || [], true);
       const legacy = slot === undefined ? { world, id, cells, scenery, foodPositions, turningObstacles, center } : null;
@@ -321,7 +425,7 @@ export function advanceSwimming(world, now, dt, grid, groups, ambient, captured,
   }
   flush();
   if (packed) {
-    packed.runs = order && schedule ? { order, groups: layout.groups, shapes: packed.shapes, schedule, next: schedule.next, phase, tick: now, list, byOrder } : undefined;
+    packed.runs = order && schedule ? { order, groups: layout.groups, shapes: packed.shapes, schedule, next: schedule.next, tick: now, list, byOrder } : undefined;
   }
   if (batch) world.completeSwimBatch(batch, travelDay, packed);
 }

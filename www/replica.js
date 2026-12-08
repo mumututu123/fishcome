@@ -15,6 +15,7 @@ import { validPopulation, validRocks, repairLocalMagma } from './population.js';
 import { validGhostCell } from './legends.js';
 import { ARCHIVE_FIELDS, assembleFragments, decodeArchive, mergeArchiveRecord, validArchiveState } from './archive.js';
 import { buildOriginSources, inspectFishOrigin } from './diagnostics.js';
+import { sameRecord } from './step-digest.js';
 
 // Verification can wait for signatures, archives and an open checkpoint. A
 // receipt only covers the exact records and local sources that were checked.
@@ -77,7 +78,7 @@ export async function verifyReplica(data, extra = {}, store, { current = {}, con
   for (const [id, op] of Object.entries(data.ops)) {
     if (op.genesis !== undefined) { if (id !== op.id || !validInitialOp(op, genesisSources)) throw new Error('初始鱼记录被修改或无效'); continue; }
     const known = current.ops?.[id] || await store?.get('ops', id);
-    if (known && JSON.stringify(known) === JSON.stringify(op)) continue;
+    if (known && (sameRecord(known, op) || JSON.stringify(known) === JSON.stringify(op))) continue;
     if (known && JSON.stringify(opBody(known)) !== JSON.stringify(opBody(op)) && !(op.kind === 'referral' && known.kind === 'referral')) throw new Error('已有消费记录不可覆盖');
     const { proof, ...clean } = op;
     if (id !== op.id || !proof || proof.kind !== 'op' || JSON.stringify(clean) !== JSON.stringify(proof.body) || proof.actor !== op.actor || !await verifyEnvelope(proof) || validateOperation(op, data.roots) || (op.kind === 'referral' && !await verifyReferral(op))) throw new Error('世界包含无效操作凭据');

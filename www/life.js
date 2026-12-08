@@ -1,15 +1,25 @@
-import { bounds, hash } from './engine.js';
-import { fishNeighbors, placeSchoolCenter, schoolBuckets } from './life-neighbors.js';
+import { bounds, CONFIG, hash } from './engine.js';
+import { fishNeighbors } from './life-neighbors.js';
 import { schoolMembership } from './fish-school.js';
-import { advanceBond, bondLimit, compareBondIntervals } from './bond-interval.js';
+import { hasActiveBreeding } from './breeding.js';
+import { advanceBond, bondLimit, bondSecondsAt, compareBondIntervals, familiarSeconds } from './bond-interval.js';
 import { WORLD_WIDTH, wrapX, deltaX, worldKey } from './geography.js';
 import { EVENTS, activeEvent, updateEvents, validEvent, eventSchedule, eventNarration, eventMotion } from './random-events.js';
 import { validLegendStory } from './legends.js';
+import { swimHeading } from './swim-kernel.js';
 
 // Ambient life has no player commands. All randomness is tied to world/fish IDs.
-export const LIFE = Object.freeze({ wanderPeriod: 12000, weatherPeriod: 180000, weatherDuration: 55000, familiar: 45, haunt: 45, reunion: 180000, storyLimit: 512, bondLimit, planktonLife: 75000 });
+export const LIFE = Object.freeze({ wanderPeriod: 12000, weatherPeriod: 180000, weatherDuration: 55000, familiar: familiarSeconds, haunt: 45, reunion: 180000, storyLimit: 512, bondLimit, planktonLife: 75000 });
+const followsFamiliar = now => now % 180000 < 45000;
 const TYPES = ['quiet', 'social', 'deep', 'curious'];
 const HABITS = { quiet: '喜欢独自慢慢游', social: '喜欢往热闹的地方凑', deep: '喜欢在海底附近闲逛', curious: '喜欢绕着造景探索' };
+const WEATHER_TYPES = ['calm', 'current', 'light', 'plankton'];
+const WEATHER_LABELS = {
+  calm: '海里风平浪静',
+  current: '一阵轻轻的水流',
+  light: '光带正在海里漫游',
+  plankton: '浮游食物路过这片海'
+};
 const KINDS = new Set(['arrive', 'meal', 'grass', 'friend', 'reunion', 'haunt', 'birth', 'depart', 'revisit', 'rediscover', 'ambient', 'captured', 'cthulhuDepart', 'atomicSurvivor', 'shipMeal', 'depressed', 'recovered']);
 function choose(a, b) {
   if (!a || a === b) return b;
@@ -27,15 +37,26 @@ export const pairKey = (a, b) => [a, b].sort().join('|');
 export function newLife(now) { return { at: now, bonds: {}, places: {}, haunts: {}, stories: {}, bloomThrough: {}, events: {}, eventThrough: {} }; }
 function state(world, now) { return world.data.life ||= newLife(now); }
 export function weatherAt(data, now = data.tick) {
-  const seed = data.terrain?.seed || Object.keys(data.roots).sort()[0], slot = Math.floor(now / LIFE.weatherPeriod), started = slot * LIFE.weatherPeriod;
-  const type = ['calm', 'current', 'light', 'plankton'][hash(`weather:${seed}:${slot}`) % 4], active = now >= started && now < started + LIFE.weatherDuration && type !== 'calm' && !(type === 'plankton' && started < data.roots[seed]);
-  return { seed, slot, started, type: active ? type : 'calm', active, direction: hash(`current:${seed}:${slot}`) % 2 ? 1 : -1, label: active ? { current: '一阵轻轻的水流', light: '光带正在海里漫游', plankton: '浮游食物路过这片海' }[type] : '海里风平浪静' };
+  const seed = data.terrain?.seed || Object.keys(data.roots).sort()[0];
+  const slot = Math.floor(now / LIFE.weatherPeriod);
+  const started = slot * LIFE.weatherPeriod;
+  const scheduledType = WEATHER_TYPES[hash(`weather:${seed}:${slot}`) % WEATHER_TYPES.length];
+  const rootStarted = scheduledType === 'plankton' ? data.roots[seed] : undefined;
+  const inSeason = now >= started && now < started + LIFE.weatherDuration;
+  const active = inSeason && scheduledType !== 'calm' &&
+    (scheduledType !== 'plankton' || slot >= 0 && Number.isFinite(rootStarted) && started >= rootStarted);
+  const type = active ? scheduledType : 'calm';
+  const direction = hash(`current:${seed}:${slot}`) % 2 ? 1 : -1;
+  return { seed, slot, started, type, active, direction, label: WEATHER_LABELS[type] };
 }
 export function planktonSource(data, seed, slot, index) {
-  const born = slot * LIFE.weatherPeriod, weather = weatherAt({ ...data, terrain: { seed } }, born);
-  if (!Number.isInteger(slot) || slot < 0 || !Number.isInteger(index) || index < 0 || index >= 10 || data.roots[seed] === undefined || born < data.roots[seed] || weather.type !== 'plankton') return null;
+  if (!Number.isInteger(slot) || slot < 0 || !Number.isInteger(index) || index < 0 || index >= 10) return null;
+  const weather = weatherAt({ roots: data.roots, terrain: { seed } }, slot * LIFE.weatherPeriod);
+  return weather.seed === seed && weather.type === 'plankton' ? planktonCell(seed, slot, index) : null;
+}
+function planktonCell(seed, slot, index) {
   const id = `plankton:${seed}:${slot}:${index}`, r = hash(id);
-  return { id, ch: '*', color: '#d8ebb1', x: r % 1000, y: 5 + Math.floor(r / 1000) % 24, born };
+  return { id, ch: '*', color: '#d8ebb1', x: r % 1000, y: 5 + Math.floor(r / 1000) % 24, born: slot * LIFE.weatherPeriod };
 }
 export function validPlankton(cell, roots) {
   const source = cell?.plankton, initial = source && planktonSource({ roots }, source.seed, source.slot, source.index);
@@ -69,12 +90,11 @@ export function withStoryBatch(world, work) {
       storyCount = Object.keys(stories).length;
     }
     const story = makeStory(kind, fish, at, extra), id = story.id;
-    // Distinct additions commute with keeping the first 512 ranked stories.
-    // A repeated ID must first see whether its previous story survived.
+    // Rank distinct additions together when the batch closes. A repeated ID
+    // must first see whether its previous story survived.
     if (stories[id]) retainStories();
     if (stories[id]) stories[id] = choose(stories[id], story);
     else { stories[id] = story; storyCount++; }
-    if (storyCount >= 2 * LIFE.storyLimit) retainStories();
   }
   world.activeStoryWriter = record;
   try {
@@ -88,14 +108,20 @@ export function withStoryBatch(world, work) {
     }
   }
 }
-function clearLine(a, b, blockedRows) {
+function clearLine(a, b, blockedRows, blockers) {
   const dx = deltaX(b.x, a.x), dy = b.y - a.y, steps = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)));
   for (let i = 1; i < steps; i++) {
-    const row = blockedRows[Math.round(a.y + dy * i / steps)];
+    const y = Math.round(a.y + dy * i / steps), row = blockedRows[y];
     if (!row) continue;
     const x = Math.round(a.x + dx * i / steps);
     const column = x < 0 ? x + WORLD_WIDTH : x >= WORLD_WIDTH ? x - WORLD_WIDTH : x;
-    if (row[column]) return false;
+    if (row[column]) {
+      if (blockers) {
+        const key = worldKey(column, y);
+        if (!blockers.has(key)) blockers.set(key, a.slot);
+      }
+      return false;
+    }
   }
   return true;
 }
@@ -186,36 +212,10 @@ export function indexSchoolBodies(world, layout) {
   if (previous?.groups === layout.groups && previous.roster === roster) return previous;
   return layout.school = schoolGeometry(world, layout, roster, previous);
 }
-export function lifeContext(world, now, scenery, groups, sharedLayout) {
-  const layout = sharedLayout || world.bodyLayout(groups);
-  // Only the simulation loop lends its workspace to the next tick. Public
-  // contexts requested by tools and the renderer retain their own positions.
-  const geometry = sharedLayout ? indexSchoolBodies(world, layout) : schoolGeometry(world, layout, world.fishValues());
-  const { points, ordered, maxRadius } = geometry;
-  const sortedNeighbors = new Map(), scenes = new Map();
-  const sceneryPoints = [], blockedRows = [], nearWalls = [], wallSectors = new Set();
-  // Sight extends twelve cells. Mark the surrounding ten-cell sectors once
-  // per obstacle so swimmers away from scenery need no wall search.
-  const sectorSize = 10, columns = WORLD_WIDTH / sectorSize;
-  for (const [key, { scene, cell }] of scenery) {
-    const sx = wrapX(scene.x + cell.x), sy = scene.y + cell.y;
-    if (world.data.ops[scene.id]?.kind === 'scene') sceneryPoints.push({ id: scene.id, x: sx, y: sy });
-    const col = Math.floor(sx / sectorSize), row = Math.floor(sy / sectorSize);
-    const sector = row * columns + col;
-    if (!wallSectors.has(sector)) {
-      wallSectors.add(sector);
-      for (let dy = -2; dy <= 2; dy++) {
-        const nearby = nearWalls[row + dy] ??= new Uint8Array(columns);
-        for (let dx = -2; dx <= 2; dx++) nearby[(col + dx + columns) % columns] = 1;
-      }
-    }
-    const comma = key.indexOf(','), x = Number(key.slice(0, comma)), y = Number(key.slice(comma + 1));
-    if (Number.isInteger(x) && Number.isInteger(y)) (blockedRows[y] ??= new Uint8Array(WORLD_WIDTH))[x] = 1;
-  }
-  const nearScenery = sceneryPoints.length ? indexPoints(sceneryPoints) : null;
-  const nearObstacle = geometry.obstacles ??= new Uint8Array(ordered.length);
-  const buckets = schoolBuckets(geometry);
-  const poses = world.currentSwimColumns?.(), data = poses?.grid.doubles, base = poses?.grid.poseOffset / 8;
+
+function readSchoolCenters(geometry, poses) {
+  const data = poses?.grid.doubles, base = poses?.grid.poseOffset / 8;
+  let halfGrid = true;
   for (const { fish, point: p, ordinal, localX, localY } of geometry.centers) {
     const row = poses?.index[ordinal];
     if (row) {
@@ -226,8 +226,173 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
       p.x = wrapX(fish.x + fish.facing * localX);
       p.y = fish.y + localY;
     }
-    placeSchoolCenter(buckets, p);
-    nearObstacle[p.slot] = nearWalls[Math.floor(p.y / sectorSize)]?.[Math.floor(p.x / sectorSize)] || 0;
+    halfGrid &&= Number.isInteger(2 * p.x) && Number.isInteger(2 * p.y);
+  }
+  return halfGrid;
+}
+
+const sectorSize = 10, sectorColumns = WORLD_WIDTH / sectorSize;
+function sightWalls(scenery) {
+  const blocked = [], sectors = [], marked = new Set();
+  // Sight extends twelve cells. Mark the surrounding ten-cell sectors once
+  // per obstacle so swimmers away from scenery need no wall search.
+  for (const key of scenery.keys()) {
+    const comma = key.indexOf(','), x = Number(key.slice(0, comma)), y = Number(key.slice(comma + 1));
+    const col = Math.floor(x / sectorSize), row = Math.floor(y / sectorSize);
+    const sector = row * sectorColumns + col;
+    if (!marked.has(sector)) {
+      marked.add(sector);
+      for (let dy = -2; dy <= 2; dy++) {
+        const nearby = sectors[row + dy] ??= new Uint8Array(sectorColumns);
+        for (let dx = -2; dx <= 2; dx++) nearby[(col + dx + sectorColumns) % sectorColumns] = 1;
+      }
+    }
+    if (Number.isInteger(x) && Number.isInteger(y)) (blocked[y] ??= new Uint8Array(WORLD_WIDTH))[x] = 1;
+  }
+  return { blocked, sectors };
+}
+function nearWall(p, sectors) {
+  return sectors[Math.floor(p.y / sectorSize)]?.[Math.floor(p.x / sectorSize)] || 0;
+}
+function keepsWalls(scenery, walls) {
+  for (const key of walls.keys()) if (!scenery.has(key)) return false;
+  return true;
+}
+function chooseSchools(world, ordered, neighbors, obstacles, breeding, onGroup, resume) {
+  const { sorted, schoolAvailability, packedSchools } = neighbors;
+  const available = schoolAvailability().fill(1);
+  if (breeding) for (const p of ordered) if (world.breedingState(p.id)) available[p.slot] = 0;
+  return (!onGroup && !obstacles?.includes(1) && packedSchools()) ||
+    schoolMembership(ordered, available, (point, free, out) => sorted(point, obstacles?.[point.slot], free, out), onGroup, resume);
+}
+
+function visitNeighborPairs(ordered, { visitPairPartners }, obstacles, visit) {
+  let remaining = LIFE.bondLimit;
+  for (const point of ordered) {
+    remaining -= visitPairPartners(point, remaining, obstacles, visit);
+    if (!remaining) break;
+  }
+}
+
+function visitPreparedPairs(pairs, visit) {
+  for (let i = 0; i < pairs.length; i += 3) visit(pairs[i].id, pairs[i + 1].id, pairs[i + 2]);
+}
+
+// The roster fixes both slot numbers. Retain names for repeated encounters.
+function bondKey(geometry, a, b) {
+  const pairNames = geometry.pairNames ??= new Map();
+  const slot = a.slot * geometry.ordered.length + b.slot;
+  let name = pairNames.get(slot);
+  if (name === undefined) {
+    if (pairNames.size >= LIFE.bondLimit * 2) pairNames.clear();
+    name = a.id + '|' + b.id;
+    pairNames.set(slot, name);
+  }
+  return name;
+}
+
+export function prepareDenseNeighbors(world, tick, initial = false) {
+  const previous = world.movingPopulation?.grid.layout, poses = world.currentSwimColumns?.();
+  const geometry = previous?.school;
+  if (!geometry || geometry.roster !== world.fishValues()) return;
+  if (initial) {
+    // Large admissions will need the packed index on their first step.
+    if (geometry.ordered.length < WORLD_WIDTH) return;
+    geometry.denseCrowd = true;
+  } else if (!geometry.crowdIndex || !poses) return;
+  const groups = world.fishGroups();
+  let layout = previous;
+  if (layout.groups !== groups) {
+    if (!world.bodyEdits?.(layout.groups, groups)?.sameOrder) return;
+    layout = world.bodyLayout(groups);
+    if (layout.school !== geometry) return;
+  }
+  if (geometry.groups !== layout.groups) {
+    // Eating changes a body without moving its row in the existing workspace.
+    if (layout.reshaped?.before !== geometry.groups) return;
+    indexSchoolBodies(world, layout);
+  }
+  const halfGrid = readSchoolCenters(geometry, poses);
+  let blocked, blockers;
+  const neighbors = fishNeighbors(geometry, (p, q) => clearLine(p, q, blocked, blockers), halfGrid), packed = neighbors.packedCrowd();
+  if (!packed) return;
+  let schools, sight, pairs, bonds;
+  const settled = world.data.tick;
+  const schoolElapsed = tick % 60000;
+  // The first step can pass without a request for the new formation.
+  const opening = schoolElapsed < 2 * CONFIG.step || Math.floor(tick / 60000) > Math.floor(settled / 60000);
+  const prepareSchools = schoolElapsed < 18000 && (opening || geometry.schoolsAt === settled) && !hasActiveBreeding(world.data);
+  const previousAt = world.data.life?.at, elapsed = tick - previousAt;
+  const preparePairs = geometry.orderedPairs && geometry.ordinalIds && elapsed >= 1000 && elapsed <= 2500;
+  const { ordered } = geometry;
+  if (preparePairs) {
+    // Prepare the observation from committed positions and the published bond
+    // table. The next step still decides whether these inputs are current.
+    pairs = [];
+    visitNeighborPairs(ordered, neighbors, [], (a, b) => pairs.push(a, b, bondKey(geometry, a, b)));
+    const spans = elapsed === 1000 && world.activeBondSpans?.(previousAt);
+    if (spans) {
+      bonds = observeOrderedBonds(visit => visitPreparedPairs(pairs, visit), spans.table, tick, previousAt, 1, spans);
+      if (followsFamiliar(tick)) {
+        const { active, head } = bonds;
+        bonds.familiar = familiarFishIds(head.filter(key => bondSecondsAt(active[key], tick) >= LIFE.familiar));
+      }
+    }
+  }
+  const scenery = world.sceneryMap();
+  if (scenery.size) {
+    const walls = sightWalls(scenery);
+    blocked = walls.blocked;
+    const obstacles = Uint8Array.from(ordered, point => nearWall(point, walls.sectors));
+    if (prepareSchools && obstacles.includes(1)) blockers = new Map();
+    sight = { scenery, blocked, obstacles, blockers };
+  }
+  if (prepareSchools) schools = chooseSchools(world, ordered, neighbors, sight?.obstacles, false);
+  geometry.prepared = { poses, revision: world.poseRevision?.(), groups: layout.groups, halfGrid, packed, tick, schools, sight, pairs, bonds };
+}
+
+export function familiarFishIds(keys) {
+  const ids = new Set();
+  // Older IDs may contain a pipe. Keep every possible split for the exact bond lookup.
+  for (const key of keys) for (let i = key.indexOf('|'); i >= 0; i = key.indexOf('|', i + 1)) {
+    ids.add(key.slice(0, i));
+    ids.add(key.slice(i + 1));
+  }
+  return ids;
+}
+
+export function lifeContext(world, now, scenery, groups, sharedLayout) {
+  const layout = sharedLayout || world.bodyLayout(groups);
+  // Only the simulation loop lends its workspace to the next tick. Public
+  // contexts requested by tools and the renderer retain their own positions.
+  const geometry = sharedLayout ? indexSchoolBodies(world, layout) : schoolGeometry(world, layout, world.fishValues());
+  const { points, ordered, maxRadius } = geometry;
+  const sortedNeighbors = new Map(), scenes = new Map();
+  const sceneryPoints = [];
+  for (const { scene, cell } of scenery.values()) {
+    if (world.data.ops[scene.id]?.kind === 'scene') {
+      sceneryPoints.push({ id: scene.id, x: wrapX(scene.x + cell.x), y: scene.y + cell.y });
+    }
+  }
+  const nearScenery = sceneryPoints.length ? indexPoints(sceneryPoints) : null;
+  const poses = world.currentSwimColumns?.(), ready = geometry.prepared;
+  const prepared = ready && ready.poses === poses && ready.groups === groups &&
+    ready.revision === world.poseRevision?.() ? ready : undefined;
+  geometry.prepared = undefined;
+  const schools = prepared?.tick === now && prepared.schools;
+  const sight = prepared?.sight;
+  // The movement pass may add sediment to scenery after this sight snapshot.
+  const checkedSight = sight?.scenery.size === scenery.size && keepsWalls(scenery, sight.scenery) && sight;
+  const { blocked: blockedRows, sectors } = checkedSight || sightWalls(scenery);
+  const nearObstacle = checkedSight?.obstacles ?? (geometry.obstacles ??= new Uint8Array(ordered.length));
+  let firstReopened = ordered.length;
+  if (schools && sight?.blockers && !checkedSight) for (const [key, leader] of sight.blockers) {
+    if (!scenery.has(key)) firstReopened = Math.min(firstReopened, leader);
+  }
+  const halfGrid = prepared?.halfGrid ?? readSchoolCenters(geometry, poses);
+  if (!scenery.size) nearObstacle.fill(0);
+  else if (!checkedSight || nearScenery) for (const p of points.values()) {
+    if (!checkedSight) nearObstacle[p.slot] = nearWall(p, sectors);
     if (!nearScenery || !nearObstacle[p.slot]) continue;
     const spots = nearScenery(p, 16);
     let closest, closestDistance = 16;
@@ -241,7 +406,7 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     if (closest) scenes.set(p.id, closest);
   }
   let spatial;
-  const neighborhood = () => spatial ??= fishNeighbors(geometry, (p, q) => clearLine(p, q, blockedRows));
+  const neighborhood = () => spatial ??= fishNeighbors(geometry, (p, q) => clearLine(p, q, blockedRows), halfGrid, prepared?.packed);
   if (!sharedLayout) neighborhood();
   const neighbors = {
     get(id) {
@@ -254,6 +419,11 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     },
     *[Symbol.iterator]() { for (const id of points.keys()) yield [id, this.get(id)]; }
   };
+  function closestNeighbor(p) {
+    if (!p) return;
+    const cached = sortedNeighbors.get(p.id);
+    return cached ? cached[0] : neighborhood().closest(p, nearObstacle[p.slot]);
+  }
   function crowdedNeighbor(p) {
     if (!p) return;
     const radius = Math.min(12, 2 + maxRadius + Math.max(p.halfWidth, p.halfHeight));
@@ -268,30 +438,52 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return geometry.leaders[p.slot];
   }
-  const makeSchool = () => {
-    const school = new Map();
-    if (now % 60000 >= 18000) return school;
-    const available = Uint8Array.from(ordered, p => !world.breedingState(p.id));
-    for (const p of ordered) {
-      if (!available[p.slot]) continue;
-      const companions = neighborhood().sorted(p, nearObstacle[p.slot], available);
-      if (companions.length < 2) continue;
-      const motion = leaderMotion(p);
-      school.set(p.id, motion); available[p.slot] = 0;
-      for (const q of companions) { school.set(q.id, motion); available[q.slot] = 0; }
+  function assignSchools(onGroup) {
+    if (!onGroup) geometry.schoolsAt = now;
+    const breeding = hasActiveBreeding(world.data);
+    if (!onGroup && !breeding && schools) {
+      if (checkedSight) return schools;
+      // Earlier choices still have the same available fish and line of sight.
+      let first = firstReopened;
+      if (nearObstacle.includes(1)) for (let member = 0; member < schools.length; member++) {
+        const leader = schools[member] - 1;
+        if (leader >= 0 && leader < first && leader !== member && nearObstacle[leader] &&
+            !clearLine(ordered[leader], ordered[member], blockedRows)) first = leader;
+      }
+      if (first === ordered.length) return schools;
+      return chooseSchools(world, ordered, neighborhood(), nearObstacle, false, undefined, { schools, first });
     }
+    return chooseSchools(world, ordered, neighborhood(), nearObstacle, breeding, onGroup);
+  }
+  const schoolOpen = now % 60000 < 18000;
+  let school, assignments;
+  function schoolMap() {
+    if (school) return school;
+    school = new Map();
+    if (schoolOpen) assignSchools((leader, companions) => {
+      const motion = leaderMotion(leader);
+      school.set(leader.id, motion);
+      for (const member of companions) school.set(member.id, motion);
+    });
     return school;
-  };
-  // Public callers retain a snapshot. In a step the school is consulted only
-  // after hunger, environmental events and collision avoidance have all passed.
-  let school = sharedLayout ? undefined : makeSchool();
-  let membership;
+  }
+  // Public callers retain a snapshot. The simulation resolves the leader's
+  // motion only when a fish actually follows that school.
+  if (!sharedLayout) schoolMap();
   function schoolFor(p) {
     if (school) return school.get(p.id);
-    if (now % 60000 >= 18000) return;
-    membership ??= schoolMembership(ordered, q => neighborhood().schoolSources(q, nearObstacle),
-      q => neighbors.get(q.id), q => !world.breedingState(q.id), leaderMotion, () => school ??= makeSchool());
-    return membership(p);
+    if (!schoolOpen) return;
+    const leader = (assignments ??= assignSchools())[p.slot];
+    if (leader) return leaderMotion(ordered[leader - 1]);
+  }
+  let familiarFish;
+  function knowsFish(id) {
+    if (!familiarFish) {
+      const bonds = world.data.life.bonds;
+      familiarFish = world.readFamiliarFish?.() ?? familiarFishIds(
+        world.familiarBondKeys?.() ?? Object.keys(bonds).filter(key => bonds[key]?.seconds >= LIFE.familiar));
+    }
+    return familiarFish.has(id);
   }
   const memories = new Map();
   for (const [id, home] of Object.entries(world.data.life?.haunts || {})) {
@@ -326,42 +518,55 @@ export function lifeContext(world, now, scenery, groups, sharedLayout) {
     }
     return ordered.sort((a, b) => a.first - b.first || a.distance - b.distance || a.partner - b.partner);
   }
+  function clearPreparedPairs(pairs) {
+    for (let i = 0; i < pairs.length; i += 3) {
+      const a = pairs[i], b = pairs[i + 1];
+      if (nearObstacle[a.slot] && nearObstacle[b.slot] && !visibleFrom(a, b) && !visibleFrom(b, a)) return false;
+    }
+    return true;
+  }
+  function visiblePreparedPairs() {
+    const pairs = prepared?.pairs;
+    // A blocked pair may make room for a later one beyond the cached limit.
+    return pairs && (!nearObstacle.includes(1) || clearPreparedPairs(pairs)) ? pairs : undefined;
+  }
   function visitBonds(visit) {
-    let remaining = LIFE.bondLimit;
-    const accept = (p, q) => visit(p.id, q.id, bondKey(p, q));
-    const { visitPairPartners } = neighborhood();
-    for (const p of ordered) {
-      remaining -= visitPairPartners(p, remaining, nearObstacle, accept);
-      if (!remaining) break;
-    }
+    const pairs = visiblePreparedPairs();
+    if (pairs) visitPreparedPairs(pairs, visit);
+    else visitNeighborPairs(ordered, neighborhood(), nearObstacle, (a, b) => visit(a.id, b.id, bondKey(geometry, a, b)));
   }
-  // The roster fixes both slot numbers. Reusing pair names avoids flattening
-  // and hashing two long IDs for every familiar encounter on every update.
-  const pairNames = geometry.pairNames ??= new Map();
-  function bondKey(a, b) {
-    const slot = a.slot * ordered.length + b.slot;
-    let name = pairNames.get(slot);
-    if (name === undefined) {
-      if (pairNames.size >= LIFE.bondLimit * 2) pairNames.clear();
-      name = a.id + '|' + b.id;
-      pairNames.set(slot, name);
-    }
-    return name;
+  const preparedBonds = spans => prepared?.tick === now && prepared.bonds?.spans === spans && visiblePreparedPairs() ? prepared.bonds : undefined;
+  function packedAvoidance(usesLayoutOrder = false) {
+    const event = context.event;
+    if (!sharedLayout || event?.kind === 'meeting' || event?.kind === 'parade' || hasActiveBreeding(world.data)) return;
+    const packed = neighborhood().packedCrowd();
+    if (!packed) return;
+    const { result, escapeDirections } = packed;
+    // No body was dropped, so the native order supplies the same slots.
+    const aligned = usesLayoutOrder && ordered.length === layout.ordered.length;
+    return (id, fish, rank) => {
+      if (fish.id !== id || now - fish.lastFed >= CONFIG.hunger) return;
+      let slot = rank;
+      if (!aligned) {
+        const ranked = ordered[rank];
+        slot = (ranked?.id === id ? ranked : points.get(id))?.slot;
+      }
+      const heading = escapeHeadings[escapeDirections[slot]];
+      if (heading !== undefined && (!nearObstacle[slot] || clearLine(ordered[slot], ordered[result[slot]], blockedRows))) return heading;
+    };
   }
-  return { points, neighbors, visitBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor, get school() { return school ??= makeSchool(); },
-    weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
+  const context = { points, neighbors, visitBonds, preparedBonds, visiblePair, orderEncounters, orderedPairs: geometry.orderedPairs, crowdedNeighbor, scenes, memories, schoolFor,
+    knowsFish: sharedLayout && knowsFish, closestNeighbor: sharedLayout && closestNeighbor, packedAvoidance,
+    get school() { return schoolMap(); }, weather: weatherAt(world.data, now), event: activeEvent(world.data, now) };
+  return context;
 }
 export function updateLife(world, now, context) {
   const life = state(world, now), elapsed = now - life.at;
   if (elapsed < 1000 && elapsed >= 0) return;
   return withStoryBatch(world, record => observeLife(world, now, context, life, elapsed, record));
 }
-function observeLife(world, now, context, life, elapsed, record) {
-  const dt = elapsed > 0 && elapsed <= 2500 ? Math.min(1, elapsed / 1000) : 0;
+function bondObserver(now, previousAt, dt, spans) {
   const encounters = new Map();
-  const previousAt = life.at;
-  const spans = elapsed === 1000 && context.orderedPairs && world.activeBondSpans?.(previousAt);
-  const previous = spans?.table ?? world.readBonds?.() ?? life.bonds;
   function near(a, b, key, old) {
     if (spans && old) {
       const seconds = old.seconds + (previousAt - old.at) / 1000;
@@ -376,15 +581,34 @@ function observeLife(world, now, context, life, elapsed, record) {
     if (dt > 0 && old?.seconds >= LIFE.familiar && now - old.lastNear >= LIFE.reunion) encounters.set(key, { kind: 'reunion', a, b });
     return { a, b, seconds, at: now, lastNear: now, run: old && now - old.lastNear <= 2500 ? Math.min(120, old.run + dt) : 0 };
   }
+  return { encounters, near };
+}
+
+function observeOrderedBonds(visit, previous, now, previousAt, dt, spans) {
+  const { encounters, near } = bondObserver(now, previousAt, dt, spans);
+  const active = Object.create(null), head = [];
+  visit((a, b, key) => {
+    active[key] = near(a, b, key, previous[key]);
+    head.push(key);
+  });
+  // Accumulate thousands of arbitrary keys directly in a dictionary, then
+  // expose the same ordinary object as the rest of the world data.
+  Object.setPrototypeOf(active, Object.prototype);
+  const intervals = spans && compareBondIntervals(spans.keys, head, now, active);
+  return { active, head, encounters, near, intervals, spans };
+}
+
+function observeLife(world, now, context, life, elapsed, record) {
+  const dt = elapsed > 0 && elapsed <= 2500 ? Math.min(1, elapsed / 1000) : 0;
+  const previousAt = life.at;
+  const spans = elapsed === 1000 && context.orderedPairs && world.activeBondSpans?.(previousAt);
+  const previous = spans?.table ?? world.readBonds?.() ?? life.bonds;
+  const ordered = context.orderedPairs && ((spans && context.preparedBonds?.(spans)) ||
+    observeOrderedBonds(context.visitBonds, previous, now, previousAt, dt, spans));
+  const { active = {}, head = [], encounters, near, intervals } = ordered || bondObserver(now, previousAt, dt, spans);
   const limit = LIFE.bondLimit;
-  const active = {}, head = [];
   let newKeys;
-  if (context.orderedPairs) {
-    context.visitBonds((a, b, key) => {
-      active[key] = near(a, b, key, previous[key]);
-      head.push(key);
-    });
-  } else {
+  if (!ordered) {
     newKeys = new Set();
     let cutoff;
     for (const [id, others] of context.neighbors) for (const other of others) {
@@ -406,13 +630,17 @@ function observeLife(world, now, context, life, elapsed, record) {
   // pair-key ranges disjoint. A previous row outside the cap can still cause
   // a reunion or participate in an event before it leaves the retained table.
   const tail = new Map(), inactive = [];
-  const intervals = spans && compareBondIntervals(spans.keys, head, now);
+  const full = head.length === limit;
   if (context.orderedPairs) for (const key of intervals ? intervals.removed : Object.keys(previous)) {
     if (!intervals && active[key]) continue;
     const old = previous[key];
-    if (head.length === limit && context.visiblePair(old.a, old.b)) {
-      tail.set(key, near(old.a, old.b, key, old));
-    } else if (head.length < limit || old.at >= now) inactive.push([key, spans ? advanceBond(old, previousAt) : old]);
+    if (full) {
+      const seconds = spans ? bondSecondsAt(old, previousAt) : old.seconds;
+      // An evicted pair that cannot become familiar has no event or story to record.
+      if (old.at < now && seconds + dt < LIFE.familiar) continue;
+      if (context.visiblePair(old.a, old.b)) { tail.set(key, near(old.a, old.b, key, old)); continue; }
+    }
+    if (head.length < limit || old.at >= now) inactive.push([key, spans ? advanceBond(old, previousAt) : old]);
   }
   if (encounters.size && context.orderedPairs) {
     for (const { story: { kind, a, b } } of context.orderEncounters(encounters.values())) record(world, kind, a, now, { other: b });
@@ -438,14 +666,21 @@ function observeLife(world, now, context, life, elapsed, record) {
     if (memory.exists) { delete home.displaced; home.away = home.visited = home.found = false; }
     home.at = now; world.dirty = true;
   }
-  updateEvents(world, now, context, dt > 0, record, key => {
-    const row = active[key] ?? tail.get(key);
-    if (row) return spans ? advanceBond(row, now) : row;
-    return spans && previous[key] ? advanceBond(previous[key], previousAt) : previous[key];
-  });
+  function* eventBondKeys() {
+    const secondsAt = (row, at) => spans ? bondSecondsAt(row, at) : row.seconds;
+    for (const key of context.orderedPairs ? head : Object.keys(active)) {
+      if (secondsAt(active[key], now) >= LIFE.familiar) yield key;
+    }
+    for (const key of spans?.keys ?? Object.keys(previous)) {
+      if (Object.hasOwn(active, key)) continue;
+      const current = tail.get(key);
+      if (secondsAt(current ?? previous[key], current ? now : previousAt) >= LIFE.familiar) yield key;
+    }
+  }
+  updateEvents(world, now, context, dt > 0, record, eventBondKeys);
   life.at = now;
   if (context.orderedPairs && !inactive.length) {
-    if (world.writeActiveBonds) world.writeActiveBonds(active, head, now, intervals?.patch);
+    if (world.writeActiveBonds) world.writeActiveBonds(active, head, now, intervals?.patch, ordered?.familiar);
     else life.bonds = active;
   } else {
     if (spans) for (const key of head) active[key] = advanceBond(active[key], now);
@@ -459,6 +694,7 @@ function observeLife(world, now, context, life, elapsed, record) {
 }
 const wandering = new WeakMap();
 const directions = Array.from({ length: 9 }, (_, i) => Object.freeze({ dx: i % 3 - 1, dy: Math.floor(i / 3) - 1 }));
+const escapeHeadings = directions.map(swimHeading);
 export function wanderDirection(prefix, phaseText) {
   return directions[hash(phaseText, prefix) % directions.length];
 }
@@ -477,10 +713,16 @@ export function swimPattern(fish, now) {
   }
   return pattern;
 }
-export function idleMotion(world, fish, now, context, center) {
-  if (now - fish.lastFed >= 86400000) {
+function writeDirection(direction, dx, dy) {
+  if (!direction) return { dx, dy };
+  direction.dx = dx;
+  direction.dy = dy;
+  return direction;
+}
+export function idleMotion(world, fish, now, context, center, direction) {
+  if (now - fish.lastFed >= CONFIG.hunger) {
     const { dx, dy } = swimPattern(fish, now);
-    return { dx, dy };
+    return writeDirection(direction, dx, dy);
   }
   const life = state(world, now);
   const breeding = world.breedingState(fish.id);
@@ -488,22 +730,33 @@ export function idleMotion(world, fish, now, context, center) {
   const body = context.points.get(fish.id), point = body || center;
   // Leave water between bodies before following friends or a school. Center
   // distance alone makes larger fish keep trying to swim into each other.
-  const gap = q => Math.max(Math.abs(deltaX(q.x, point.x)) - (point.halfWidth || 0) - (q.halfWidth || 0), Math.abs(q.y - point.y) - (point.halfHeight || 0) - (q.halfHeight || 0));
   const crowded = !breeding && context.crowdedNeighbor(body);
-  if (crowded) return { dx: Math.sign(deltaX(point.x, crowded.x)), dy: Math.sign(point.y - crowded.y) };
+  if (crowded) return writeDirection(direction, Math.sign(deltaX(point.x, crowded.x)), Math.sign(point.y - crowded.y));
   const school = body && (context.schoolFor ? context.schoolFor(body) : context.school.get(fish.id)); if (school) return school;
   let neighbors;
-  if (now % 180000 < 45000) for (const q of neighbors = context.neighbors.get(fish.id) || []) {
+  if (followsFamiliar(now) && (!context.knowsFish || context.knowsFish(fish.id))) for (const q of neighbors = context.neighbors.get(fish.id) || []) {
     const pair = fish.id < q.id ? fish.id + '|' + q.id : q.id + '|' + fish.id;
     if (!(life.bonds[pair]?.seconds >= LIFE.familiar)) continue;
     const motion = hash(`companion:${pair}:${Math.floor(now / 12000)}`);
-    return { dx: motion % 2 ? 1 : -1, dy: [0, 0, -1, 1][Math.floor(motion / 2) % 4] };
+    return writeDirection(direction, motion % 2 ? 1 : -1, [0, 0, -1, 1][Math.floor(motion / 2) % 4]);
   }
   const pattern = swimPattern(fish, now), { trait, phase } = pattern, spot = context.scenes.get(fish.id);
   let { dx, dy } = pattern;
-  if ((trait === 'quiet' || trait === 'social') && phase % 3 !== 0) neighbors ??= context.neighbors.get(fish.id) || [];
-  if (trait === 'quiet') { if (phase % 3 !== 0 && neighbors.length) { dx = -Math.sign(deltaX(neighbors[0].x, point.x)); dy = -Math.sign(neighbors[0].y - point.y); } else if (phase % 3 === 0) dx = dy = 0; }
-  if (trait === 'social' && phase % 3 !== 0 && neighbors.length && gap(neighbors[0]) > 4) { dx = Math.sign(deltaX(neighbors[0].x, point.x)); dy = Math.sign(neighbors[0].y - point.y); }
+  let closest;
+  if ((trait === 'quiet' || trait === 'social') && phase % 3 !== 0) {
+    if (neighbors) closest = neighbors[0];
+    else if (context.closestNeighbor) closest = context.closestNeighbor(body);
+    else closest = context.neighbors.get(fish.id)?.[0];
+  }
+  if (trait === 'quiet') {
+    if (closest) { dx = -Math.sign(deltaX(closest.x, point.x)); dy = -Math.sign(closest.y - point.y); }
+    else if (phase % 3 === 0) dx = dy = 0;
+  }
+  if (trait === 'social' && closest) {
+    const q = closest, x = deltaX(q.x, point.x), y = q.y - point.y;
+    const gap = Math.max(Math.abs(x) - (point.halfWidth || 0) - (q.halfWidth || 0), Math.abs(y) - (point.halfHeight || 0) - (q.halfHeight || 0));
+    if (gap > 4) { dx = Math.sign(x); dy = Math.sign(y); }
+  }
   if (trait === 'deep' && phase % 3 !== 0) dy = Math.sign(world.floorAt(point.x) - 10 - point.y);
   if (trait === 'curious' && spot && phase % 3 !== 0) { const near = distance(point, spot) <= 5; dx = near ? [1, 0, -1, 0][phase % 4] : Math.sign(deltaX(spot.x, point.x)); dy = near ? [0, 1, 0, -1][phase % 4] : Math.sign(spot.y - point.y); }
   const place = life.places[fish.id];
@@ -513,7 +766,15 @@ export function idleMotion(world, fish, now, context, center) {
   if (home?.displaced !== undefined && !home.visited && phase % 8 < 2) { dx = Math.sign(deltaX(home.x, point.x)); dy = Math.sign(home.y - point.y); }
   if (context.weather.type === 'current' && phase % 3 === 0) dx = context.weather.direction;
   if (context.weather.type === 'light' && phase % 3 === 0) dy = Math.sign(lightDepth(context.weather) - point.y);
-  return { dx, dy };
+  return writeDirection(direction, dx, dy);
+}
+export function* openPlanktonCells(world, weather, fish, occupied) {
+  if (weather.type !== 'plankton') return;
+  for (let index = 0; index < 10; index++) {
+    const initial = planktonCell(weather.seed, weather.slot, index);
+    if (!world.data.chars[initial.id] && world.waterAt(initial.x, initial.y) &&
+        !fish.has(initial.x, initial.y) && !occupied.has(worldKey(initial.x, initial.y))) yield [index, initial];
+  }
 }
 export function spawnPlankton(world, now) {
   const life = state(world, now), weather = weatherAt(world.data, now);
@@ -521,8 +782,7 @@ export function spawnPlankton(world, now) {
   life.bloomThrough[weather.seed] = weather.slot;
   const fish = world.movementGrid(world.fishGroups()), occupied = world.sceneryMap();
   for (const cell of world.charValues('food', 'seaweed')) occupied.set(worldKey(cell.x, cell.y), cell);
-  for (let index = 0; index < 10; index++) {
-    const initial = planktonSource(world.data, weather.seed, weather.slot, index); if (!initial || world.data.chars[initial.id] || !world.waterAt(initial.x, initial.y) || fish.get(initial.x, initial.y) || occupied.has(worldKey(initial.x, initial.y))) continue;
+  for (const [index, initial] of openPlanktonCells(world, weather, fish, occupied)) {
     world.data.chars[initial.id] = { ...initial, created: initial.born, payer: '', kind: 'food', entity: '', fall: 0, path: [], plankton: { seed: weather.seed, slot: weather.slot, index } }; world.dirty = true;
   }
 }

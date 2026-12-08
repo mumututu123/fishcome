@@ -1,18 +1,23 @@
 export const bondLimit = 4096;
+export const familiarSeconds = 45;
+
+export function bondSecondsAt(row, at) {
+  return row.at === at ? row.seconds : Math.min(3600, row.seconds + (at - row.at) / 1000);
+}
 
 // A row records the start of uninterrupted one-second observations. Only the
 // canonical writer can extend it. Pauses, time jumps and edits close the span.
 export function advanceBond(row, at) {
   if (row.at === at) return row;
   const seconds = (at - row.at) / 1000;
-  return { a: row.a, b: row.b, seconds: Math.min(3600, row.seconds + seconds),
+  return { a: row.a, b: row.b, seconds: bondSecondsAt(row, at),
     at, lastNear: at, run: Math.min(120, row.run + seconds) };
 }
 
 const bit = (bits, i) => bits[i >>> 3] & 1 << (i & 7);
 const mark = (bits, i) => { bits[i >>> 3] |= 1 << (i & 7); };
 
-export function compareBondIntervals(before, after, at) {
+export function compareBondIntervals(before, after, at, active) {
   const kept = new Uint8Array(Math.ceil(before.length / 8)), added = new Uint8Array(Math.ceil(after.length / 8));
   const removed = [], keys = [];
   let old = 0, next = 0;
@@ -21,7 +26,7 @@ export function compareBondIntervals(before, after, at) {
   while (old < before.length && next < after.length) {
     if (before[old] === after[next]) {
       mark(kept, old++); next++;
-    } else if (before[old].localeCompare(after[next]) < 0) {
+    } else if (!Object.hasOwn(active, before[old])) {
       removed.push(before[old++]);
     } else {
       mark(added, next); keys.push(after[next++]);
@@ -133,13 +138,14 @@ export class BondFrame {
     const index = this.names.indexOf(name);
     if (index >= 0) return advanceBond(this.rows[index], this.at);
   }
-  table() {
-    if (this.materialized) return this.materialized;
+  table({ detached = false } = {}) {
+    if (this.materialized) return detached ? structuredClone(this.materialized) : this.materialized;
     const table = {};
     for (let i = 0; i < this.names.length; i++) {
       const row = this.rows[i], record = advanceBond(row, this.at);
-      table[this.names[i]] = this.sharedRows && record === row ? { ...row } : record;
+      table[this.names[i]] = (detached || this.sharedRows) && record === row ? { ...row } : record;
     }
-    return this.materialized = table;
+    if (!detached) this.materialized = table;
+    return table;
   }
 }

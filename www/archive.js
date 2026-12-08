@@ -114,7 +114,11 @@ export function archivePlanAsync(data, now, { pressure = false, dependencies } =
 export function reachesArchiveThreshold(data, limit = ARCHIVE.threshold) {
   function* measure() {
     let bytes = 2, fields = 0, rows = 0;
-    const length = s => encoder.encode(s).length;
+    const buffer = new Uint8Array(8192);
+    const length = (text = '') => {
+      const { read, written } = encoder.encodeInto(text, buffer);
+      return read === text.length ? written : encoder.encode(text).length;
+    };
     for (const [field, value] of Object.entries(data)) {
       if (value === undefined) continue;
       bytes += length(json(field)) + 1 + (fields++ > 0 ? 1 : 0);

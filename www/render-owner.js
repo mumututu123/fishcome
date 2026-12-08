@@ -6,7 +6,10 @@ import { RenderInbox } from './render-inbox.js';
 import { SeaFrames } from './frame-rate.js';
 
 let world, painter, generation, dimensions, roster = [];
-const frames = new SeaFrames(paint, { readTick: () => world?.data.tick, step: CONFIG.step, canDraw: canPaint });
+const frames = new SeaFrames(paint, {
+  readTick: () => world?.data.tick, step: CONFIG.step, canDraw: canPaint,
+  stepIn: () => world?.data.tick + CONFIG.step - Date.now()
+});
 const paintedKeys = ['paintedCells', 'paintedFish', 'paintedFishOwners', 'paintedCoordinates'];
 const preparedFrames = Array.from({ length: 4 }, () => ({}));
 let slot = 0;
@@ -73,12 +76,21 @@ function updateView({ dimensions: received, ...view }) {
 }
 
 onmessage = ({ data }) => {
-  if (data.offer) { inbox.offer(data.offer); return; }
-  if (data.cancel !== undefined) { inbox.cancel(data.cancel); return; }
+  if (data.offer) {
+    if (data.offer.generation === generation) frames.waitForCommit(data.offer.id);
+    inbox.offer(data.offer);
+    return;
+  }
+  if (data.cancel !== undefined) {
+    inbox.cancel(data.cancel);
+    frames.clearCommit(data.cancel);
+    return;
+  }
   if (data.canvas) painter = new Renderer(data.canvas, data.view.dimensions);
   if (data.view) updateView(data.view);
   if (data.base) {
     generation = data.generation;
+    frames.rebase(data.base.tick);
     inbox.reset(generation);
     world = new World(data.base.tick, 'draw-owner', { populate: false });
     world.data = { ...world.data, ...data.base };

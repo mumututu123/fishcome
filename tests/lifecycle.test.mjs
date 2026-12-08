@@ -22,6 +22,17 @@ test('240小时内重开保留世界、作品和消费，不重新发放配额',
   assert.equal(restored.world.data.tick, now);
   assert.equal(checkpoint.world.tick, at);
 });
+test('启动接管独占存档时沿用原鱼群与鱼元，恢复结果和复制模式一致', () => {
+  const checkpoint = savedWorld(), now = at + 1000;
+  const copied = restoreCheckpoint(checkpoint, now);
+  const restored = restoreCheckpoint(checkpoint, now, { takeOwnership: true });
+  assert.equal(restored.world.data.fishes, checkpoint.world.fishes);
+  assert.equal(restored.world.data.chars, checkpoint.world.chars);
+  assert.notEqual(copied.world.data.fishes, checkpoint.world.fishes);
+  assert.notEqual(copied.world.data.chars, checkpoint.world.chars);
+  assert.deepEqual(restored.world.data, copied.world.data);
+  assert.equal(checkpoint.world.tick, at);
+});
 test('达到240小时及超过期限均湮灭，新世界余额20且不复活旧鱼', () => {
   const checkpoint = savedWorld();
   for (const now of [at + CONFIG.offlineLife, at + CONFIG.offlineLife + 1]) {

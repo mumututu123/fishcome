@@ -1,5 +1,10 @@
 const tables = new WeakMap();
 
+function committedSlot(table, id) {
+  const slot = tables.get(table)?.byId.get(id);
+  if (slot?.frame && Object.getOwnPropertyDescriptor(table, id)?.get === slot.read) return slot;
+}
+
 // Keep the ordinary enumerable dictionary at the page boundary. Each slot's
 // getter reads the last committed frame. A foreground write still replaces the
 // row, and a reference read before the next step keeps its earlier position.
@@ -24,8 +29,13 @@ export class SimulationRows {
   }
 
   static readForCheckpoint(table, id) {
-    const slot = tables.get(table)?.byId.get(id);
-    return slot?.frame && Object.getOwnPropertyDescriptor(table, id)?.get === slot.read ? slot.frame.readForCheckpoint(slot.index) : table[id];
+    const slot = committedSlot(table, id);
+    return slot ? slot.frame.readForCheckpoint(slot.index) : table[id];
+  }
+
+  static readPose(table, id, coordinates) {
+    const slot = committedSlot(table, id);
+    return slot ? slot.frame.readPose(slot.index, coordinates) : table[id];
   }
 
   static current(table) {
@@ -57,12 +67,16 @@ export class SimulationRows {
       if (prior && Object.getOwnPropertyDescriptor(table, id).get === prior.read) this.byId.set(id, prior);
       else this.add(table, id, table[id]);
     }
-    this.slots = knownFish.map(id => this.byId.get(id));
+    this.slots = knownFish.map((id, ordinal) => {
+      const slot = this.byId.get(id);
+      if (slot) slot.ordinal = ordinal;
+      return slot;
+    });
     tables.set(table, this);
   }
 
   add(table, id, value, ordinal) {
-    const slot = { value, frame: null, index: 0 };
+    const slot = { value, frame: null, index: 0, ordinal };
     slot.read = () => slot.frame ? slot.frame.recordAt(slot.index) : slot.value;
     Object.defineProperty(table, id, { configurable: true, enumerable: true, get: slot.read, set(value) {
       slot.value = value;
@@ -82,5 +96,15 @@ export class SimulationRows {
   at(id, ordinal) {
     const slot = ordinal === undefined ? this.byId.get(id) : this.slots[ordinal];
     return slot?.removed || !slot ? this.byId.get(id) : slot;
+  }
+
+  aligned(refs) {
+    const slots = this.slots;
+    if (refs.length !== slots.length) return;
+    for (let i = 0; i < refs.length; i++) {
+      const slot = slots[i];
+      if (refs[i] !== i || !slot || slot.removed) return;
+    }
+    return slots;
   }
 }

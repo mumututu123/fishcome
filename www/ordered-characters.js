@@ -4,6 +4,11 @@ import { digestJsonText } from './step-digest.js';
 const tables = { chars: new WeakMap(), ops: new WeakMap() };
 const size = 128;
 
+export function releaseCharacterProof(world) {
+  tables.chars.delete(world);
+  tables.ops.delete(world);
+}
+
 function finishMerge(cache) {
   const merge = cache.merge;
   if (!merge) return true;

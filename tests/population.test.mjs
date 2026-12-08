@@ -121,6 +121,88 @@ test('食肉鱼真实嘴部接触才捕食，30分钟个体冷却和10分钟全�
   advance(w, now + 3000); assert(w.data.fishes[blocked]); assert.equal(p.x, 500);
   assert(predatorCells(p).every(c => !w.fishMap().has(key(c.x, c.y))));
 });
+test('附近全是未成年的鱼时，捕食无需扫描其位置', () => {
+  const w = world(201);
+  for (const fish of w.fishValues()) fish.created = now - 1000;
+  w.data.population.predators[0] = { id: '0', x: 500, y: 60, facing: 1, created: born, lastBite: 0, cx: 0, cy: 0 };
+  const movementGrid = w.movementGrid.bind(w);
+  let scans = 0;
+  w.movementGrid = (...args) => {
+    const grid = movementGrid(...args);
+    const ownersNear = grid.ownersNear.bind(grid);
+    grid.ownersNear = (...query) => { scans++; return ownersNear(...query); };
+    return grid;
+  };
+  advance(w, now + 500);
+  assert.equal(scans, 0);
+  w.fishValues()[0].created = born;
+  advance(w, now + 1000);
+  assert(scans > 0, '成年鱼达到捕食条件时仍应查找附近目标');
+});
+test('鱼群年龄不变时不逐条检查，到期与名单更新后立即使用新的可捕食鱼', () => {
+  const w = world(201);
+  const resident = w.fishValues()[0];
+  let reads = 0;
+  for (const fish of w.fishValues()) fish.created = now;
+  Object.defineProperty(resident, 'created', { get() { reads++; return now; } });
+  const target = fish(w, 501, 60, undefined, now - POPULATION.juvenile + 1000);
+  let roster = Object.values(w.data.fishes);
+  w.stableFishRoster = () => roster;
+  const predator = w.data.population.predators[0] = { id: '0', x: 500, y: 60, facing: 1, created: born, lastBite: 0, cx: 0, cy: 0 };
+  advance(w, now + 500);
+  assert(reads > 0);
+  reads = 0;
+  advance(w, now + 750);
+  assert.equal(reads, 0, '成熟时间前不应重新读遍同一鱼群的年龄');
+  assert(w.data.fishes[target]);
+  advance(w, now + 400);
+  assert(reads > 0, '回退到原来判断之前的时刻要重新计算年龄');
+  assert(w.data.fishes[target]);
+
+  Object.assign(predator, { x: 500, y: 60, facing: 1, cx: 0, cy: 0 });
+  advance(w, now + 1000);
+  assert.equal(w.data.fishes[target], undefined);
+  assert.equal(w.data.population.huntAt, now + 1000);
+
+  const replacement = fish(w, 501, 60);
+  roster = Object.values(w.data.fishes);
+  Object.assign(predator, { x: 500, y: 60, facing: 1, lastBite: 0, cx: 0, cy: 0 });
+  w.data.population.huntAt = 0;
+  advance(w, now + 1500);
+  assert.equal(w.data.fishes[replacement], undefined);
+});
+test('旧存档的小数出生时间与小数结算时钟沿用减法的成熟边界', () => {
+  const w = world(201), target = fish(w, 501, 60);
+  w.data.fishes[target].created = 1 - 2 ** -31;
+  const due = w.data.fishes[target].created + POPULATION.juvenile;
+  const last = due - 2 ** -30;
+  assert(last < due && last - w.data.fishes[target].created === POPULATION.juvenile);
+  w.data.tick = w.data.population.at = last - 1000;
+  const roster = Object.values(w.data.fishes);
+  w.stableFishRoster = () => roster;
+  const predator = w.data.population.predators[0] = { id: '0', x: 500, y: 60, facing: 1, created: 0, lastBite: 0, cx: 0, cy: 0 };
+  advance(w, last - 500);
+  assert(w.data.fishes[target]);
+  Object.assign(predator, { x: 500, y: 60, facing: 1, cx: 0, cy: 0 });
+  advance(w, last);
+  assert.equal(w.data.fishes[target], undefined);
+});
+test('工作线程恢复同一条鱼的出生时间时立即更新可捕食名单', () => {
+  const w = world(201), target = fish(w, 501, 60, undefined, now);
+  for (const fish of w.fishValues()) fish.created = now;
+  w.data.population.predators[0] = { id: '0', x: 500, y: 60, facing: 1, created: born, lastBite: 0, cx: 0, cy: 0 };
+  const worker = new WorkerSimulation();
+  worker.receive({ kind: 'open', values: w.serialize(), tables: [], ambient: true });
+  worker.receive({ kind: 'ready' });
+  const step = () => worker.receive({ kind: 'step', base: worker.world.data.tick, names: [], foods: [] });
+  step();
+  const data = worker.world.data, tracked = { ...data.fishes[target], x: 501, y: 60, facing: 1, created: born };
+  Object.assign(data.population.predators[0], { x: 500, y: 60, facing: 1, cx: 0, cy: 0 });
+  worker.receive({ kind: 'restore', rows: [['fishes', target, tracked]] });
+  step();
+  assert.equal(data.fishes[target], undefined);
+  assert.equal(data.population.huntAt, now + 1000);
+});
 test('捕食保留同一鱼体的鱼元顺序，以及环绕和旧坐标的视距', () => {
   const base = world(201);
   for (const f of base.fishValues()) f.y -= 8;

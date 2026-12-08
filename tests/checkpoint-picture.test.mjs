@@ -2,8 +2,98 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONFIG, World } from '../www/engine.js';
 import { CheckpointPictures } from '../www/checkpoint-picture.js';
+import { Renderer } from '../www/renderer.js';
+import { applyResult } from '../www/simulation-client.js';
+import { SimulationRows } from '../www/simulation-rows.js';
 
 const makeWorld = id => new World(0, id, { populate: false, ambient: false });
+test('合影在独立线程按原次序绘制，回传图片后释放线程', async t => {
+  const calls = [], world = makeWorld('A');
+  world.data.fishes.fish = { x: 999, y: 21, facing: 1 };
+  world.data.chars.fish = { kind: 'fish', entity: 'fish', x: 1, y: 0, ch: '鱼', color: '#abcdef' };
+  world.data.chars.food = { kind: 'food', x: 8, y: 10, ch: '食', color: '#fedcba' };
+  const mocks = {
+    OffscreenCanvas: class {},
+    Worker: class {
+      postMessage(data) {
+        calls.push(data);
+        if (data.finish) queueMicrotask(() => this.onmessage({ data: { blob: new Blob(['photo']) } }));
+      }
+      terminate() { calls.push('closed'); }
+    },
+    document: { createElement() { throw new Error('合影绘制不可占用页面画布'); } },
+    FileReader: class {
+      readAsDataURL() { this.result = 'data:image/webp;base64,photo'; this.onload(); }
+    }
+  };
+  for (const [name, value] of Object.entries(mocks)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => { if (previous) Object.defineProperty(globalThis, name, previous); else delete globalThis[name]; });
+  }
+  const renderer = Object.create(Renderer.prototype);
+  assert.equal(await renderer.snapshotAsync(world), 'data:image/webp;base64,photo');
+  assert.deepEqual(calls[0].depths, Array.from({ length: CONFIG.width }, (_, x) => world.floorAt(x)));
+  assert.deepEqual(calls.slice(1, -2).flatMap(row => row.glyphs), ['鱼', '#abcdef', 0, 126, '食', '#fedcba', 48, 60]);
+  assert.deepEqual(calls.slice(-2), [{ finish: true }, 'closed']);
+});
+test('合影逐批读取已提交鱼位，无需展开整条记录', () => {
+  const world = makeWorld('A');
+  world.data.fishes.fish = { x: 1, y: 20, facing: 1 };
+  world.data.chars = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [String(i),
+    { kind: 'fish', entity: 'fish', x: 1, y: 0, ch: '鱼', color: '#abcdef' }]));
+  const commit = (tick, x, y, facing) => applyResult(world, { foodRevision: 0, patch: { values: { tick }, tables: {
+    fishes: { set: [0], remove: [], motion: Float64Array.of(x, y, facing, 0, 0) }
+  } } }, ['fish']).tables.fishes.frame;
+  const initial = commit(500, 999, 21, 1), glyphs = [];
+  const painting = Renderer.prototype.snapshotGlyphs(world, (...glyph) => glyphs.push(glyph));
+  assert.equal(painting.next().done, false);
+  assert.equal(glyphs.length, 255);
+  assert(glyphs.every(([, , x, y]) => x === 0 && y === 126));
+  assert.equal(initial.records, undefined, '合影只取鱼位列');
+  const next = commit(1000, 0, 22, -1);
+  SimulationRows.invalidate(world.data.fishes);
+  assert.equal(painting.next().done, true);
+  assert.deepEqual(glyphs.at(-1), ['鱼', '#abcdef', 5994, 132]);
+  assert.equal(next.records, undefined, '跨批读取新鱼位无需展开记录');
+
+  Object.defineProperty(world.data.fishes, 'fish', { value: { x: 5, y: 23, facing: 1 } });
+  glyphs.length = 0;
+  const replaced = Renderer.prototype.snapshotGlyphs(world, (...glyph) => glyphs.push(glyph));
+  assert.equal(replaced.next().done, false);
+  assert(glyphs.every(([, , x, y]) => x === 36 && y === 138));
+  world.data.fishes = { fish: { x: 7, y: 24, facing: 1 } };
+  assert.equal(replaced.next().done, true);
+  assert.deepEqual(glyphs.at(-1), ['鱼', '#abcdef', 48, 144]);
+});
+test('存档合影和字块使用适合读回的画布', async t => {
+  const contexts = [], output = [];
+  class Canvas {
+    getContext(type, options) {
+      if (this.context) return this.context;
+      contexts.push({ type, options });
+      return this.context = Object.fromEntries(
+        ['setTransform', 'fillRect', 'beginPath', 'moveTo', 'lineTo', 'stroke', 'fillText', 'drawImage'].map(name => [name, () => {}])
+      );
+    }
+    transferToImageBitmap() { return {}; }
+    async convertToBlob() { return new Blob(['photo'], { type: 'image/webp' }); }
+  }
+  for (const [name, value] of Object.entries({
+    OffscreenCanvas: Canvas, onmessage: null, postMessage: data => output.push(data)
+  })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+    t.after(() => { if (previous) Object.defineProperty(globalThis, name, previous); else delete globalThis[name]; });
+  }
+  await import('../www/snapshot-worker.js');
+  await globalThis.onmessage({ data: { depths: Array(CONFIG.width).fill(CONFIG.depth - 1) } });
+  await globalThis.onmessage({ data: { glyphs: ['鱼', '#abcdef', 0, 126] } });
+  await globalThis.onmessage({ data: { finish: true } });
+  assert.equal(output[0]?.blob?.type, 'image/webp');
+  assert.ok(contexts.every(({ type, options }) => type === '2d' && options?.willReadFrequently),
+    '合影和字块都应优先使用可读回的画布');
+});
 function gate() {
   let release;
   const promise = new Promise(resolve => { release = resolve; });

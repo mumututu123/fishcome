@@ -47,9 +47,9 @@ function presentPageCommit() {
   if (pageFrames.committed() && !renderClient.visible) queueMicrotask(pageFrames.presentCommitted);
 }
 subscribeSimulationChanges((target, patch, origin, merge) => {
-  const shownAt = performance.now();
-  renderClient.changed(target, patch, origin, merge, performance.timeOrigin + shownAt);
-  renderer.worldChanged(target, patch, origin, shownAt);
+  const startedAt = patch?.motionStartedAt ?? performance.timeOrigin + performance.now();
+  renderClient.changed(target, patch, origin, merge, startedAt);
+  renderer.worldChanged(target, patch, origin, startedAt - performance.timeOrigin);
   if (target === world && origin !== 'archive') {
     if (!patch) queueMicrotask(syncSeaView);
     presentPageCommit();
@@ -75,6 +75,7 @@ let lifeSince = Date.now(), returnVisit = false, lifeMessage = null;
 let myFishView = 'list', pedigreeFish = null, pedigreeKey = '';
 const fishDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 let lastHello = new Set(), lastMeter = Date.now(), lastSave = 0, lastPictureTime = 0, lastChat = 0, selfBeat = 0, lastLeader = '', status = '', started = false, lastRepair = 0;
+let checkpointWriteDelay;
 const worldBroadcast = new WorldBroadcast(subscribeSimulationChanges);
 const replicaSwims = new ReplicaSwims();
 const replicaRecovery = new ReplicaRecovery();
@@ -994,9 +995,15 @@ subscribeSimulationChanges((current, patch, origin, merge) => {
   if (origin !== 'archive') noteCheckpointChanges(current.data, patch, merge);
 });
 subscribeBeforeSimulationPatch((current, patch) => beforeCheckpointPatch(current.data, patch));
-async function saveInternal({ capture = false, mirrorLegacy = false, reconciledRevision, reusePicture = false, chat } = {}) {
+async function saveInternal({ capture = false, mirrorLegacy = false, reconciledRevision, reusePicture = false, chat, periodic = false } = {}) {
   if (replacingCheckpoint) throw new Error('正在更换存档');
   const changedPictureWorld = Symbol();
+  const deferredCheckpoint = Symbol();
+  const beforeCheckpointRead = periodic ? () => {
+    // The request can become ready much later than the maintenance timer.
+    // Reading its result deserializes the stored world metadata on this thread.
+    if (!document.hidden && checkpointWriteDelay()) throw deferredCheckpoint;
+  } : undefined;
   const task = (async () => {
     const generation = await saveGeneration;
     for (;;) {
@@ -1009,9 +1016,12 @@ async function saveInternal({ capture = false, mirrorLegacy = false, reconciledR
           if (chat && !chat.body.roots.some(root => Object.hasOwn(world.data.roots, root))) throw new Error('世界已更换，请重新发送');
           const checkpoint = { world: world.data, picture, at: Date.now(), lastOnlineAt };
           return [['identity', identity], ['histories', histories], ['known', known], ['checkpoint', checkpoint]];
-        }, { simulationChanges: true, captureCheckpoint: capture, mirrorLegacy, reconciledRevision, generation, chat });
+        }, { simulationChanges: true, captureCheckpoint: capture, mirrorLegacy, reconciledRevision, generation, chat, beforeCheckpointRead });
       } catch (error) {
-        if (error !== changedPictureWorld) throw error;
+        if (error === deferredCheckpoint) {
+          await new Promise(resolve => setTimeout(resolve, checkpointWriteDelay()));
+          if (replacingCheckpoint || updateFrozen) return;
+        } else if (error !== changedPictureWorld) throw error;
       }
     }
   })();
@@ -1020,7 +1030,7 @@ async function saveInternal({ capture = false, mirrorLegacy = false, reconciledR
 }
 async function save(options) { if (!started || updateFrozen || replacingCheckpoint) return; return saveReconciled(options); }
 function reportSaveError(error) { toast('本地保存失败：' + error.message); }
-async function saveReconciled({ mirrorLegacy = false, startup = false, chat, reusePicture = false } = {}) {
+async function saveReconciled({ mirrorLegacy = false, startup = false, chat, reusePicture = false, periodic = false } = {}) {
   if (!started && !startup) throw new Error('世界尚未启动，暂时无法交接进度');
   let revision;
   if (activeSavePromise) {
@@ -1028,7 +1038,7 @@ async function saveReconciled({ mirrorLegacy = false, startup = false, chat, reu
     catch (error) { if (error.name !== 'CheckpointConflictError') throw error; }
   }
   for (;;) {
-    try { return await saveInternal({ mirrorLegacy, reconciledRevision: revision, reusePicture, chat }); }
+    try { return await saveInternal({ mirrorLegacy, reconciledRevision: revision, reusePicture, chat, periodic }); }
     catch (error) { if (error.name !== 'CheckpointConflictError') throw error; }
     const saved = await readHandoffCheckpoint(), other = saved.identity, data = saved.checkpoint.world;
     if (saved.generation !== await saveGeneration) throw new Error('存档已在其他页面更换，请刷新后再试');
@@ -1101,7 +1111,8 @@ async function start() {
   const savedWorld = previous?.world;
   if (savedWorld) previous.world = await verifyLocalCheckpoint(savedWorld, await archiveStore.dependencies(savedWorld), archiveStore, { context: 'start', diagnostics });
   if (expires) previous.world.chats = await archiveStore.chats(Infinity, previous.world.chats, previous.world.archives);
-  const restored = restoreCheckpoint(previous, now);
+  // Startup read this checkpoint exclusively. Its live records can become the current world.
+  const restored = restoreCheckpoint(previous, now, { takeOwnership: true });
   world = restored.world; world.data.participants[identity.actor] = identity.nick; lastOnlineAt = now; lastMeter = now;
   if (restored.expired) { const card = previous.picture ? await endedCard(previous, restored.expiresAt) : null; priorCheckpoint = previous; archiveStore = newArchiveStore(); if (card) acceptHistory(card); }
   else {
@@ -1123,7 +1134,11 @@ async function start() {
   if (network.live().length) networkChange().catch(error => { status = error.message; });
   syncUpdateStatus(); refreshPeerUpdates().catch(() => {});
   reconnect().catch(() => {}); update();
-  startSimulationClock(() => world.data.tick, tick);
+  checkpointWriteDelay = startSimulationClock(() => world.data.tick, tick, {
+    requestFrame: callback => requestAnimationFrame(callback),
+    wakeChannel: typeof MessageChannel === 'function' ? new MessageChannel() : undefined,
+    visible: () => !document.hidden
+  });
   startSimulationClock(() => world.data.tick + CONFIG.step / 2, maintainWorld);
   setInterval(() => { network.presence(active().filter(m => m.id !== network.node).map(m => ({ id: m.id, url: m.url }))).catch(() => {}); if (network.connections.size < 6) { const candidate = active().filter(m => m.id !== network.node && !network.has(m.id)).sort((a, b) => hash(`${network.node}:${a.id}`) - hash(`${network.node}:${b.id}`))[0]; if (candidate) network.connect(candidate.url, candidate.id).catch(() => {}); } }, 6000);
   document.addEventListener('visibilitychange', async () => { if (!document.hidden) { lifeSince = identity.lifeSeenAt || Date.now(); returnVisit = Date.now() - lifeSince > 60000; lifeMessage = null; } await resumeAfterInactivity(); if (network.live().length) network.broadcast('beat', { member: member() }).catch(() => {}); save().catch(() => {}); });
@@ -1186,7 +1201,7 @@ async function maintainWorld() {
     selfBeat = now;
     network.broadcast('beat', { member: member(), ...replicaInventory.heartbeat(world.data, archiveStore, amLeader()) }).catch(() => {});
   }
-  if (!activeSavePromise && now - lastSave > 5000) { lastSave = now; save().catch(reportSaveError); }
+  if (!activeSavePromise && now - lastSave > 5000) { lastSave = now; save({ periodic: true }).catch(reportSaveError); }
   if (amLeader() && now - lastPictureTime > 30000) { lastPictureTime = now; takePicture().catch(() => {}); }
   update();
   archiveWorld(now).catch(() => {});

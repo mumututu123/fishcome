@@ -1,5 +1,7 @@
 import { worldTables } from './simulation-changes.js';
+import { checkpointLifeCut } from './simulation-delta.js';
 import { SimulationRows } from './simulation-rows.js';
+import { sameRecord } from './step-digest.js';
 import { PAGE_HEAD, compatibilityMark, mirrorOldVersion, preserveOldBranch } from './legacy-checkpoint.js';
 
 const FORMAT = 'tide-checkpoint-pages-1';
@@ -190,14 +192,6 @@ function* firstLargeChar(capture, source, ids) {
     if (!fitsDenseChar(lookup(capture, 'chars', source, id))) return id;
     if (++count % PAGE_SIZE === 0) yield;
   }
-}
-
-function sameRecord(a, b) {
-  if (Object.is(a, b)) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
-  if (!Array.isArray(a) && (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype)) return false;
-  const keys = Object.keys(a), other = Object.keys(b);
-  return keys.length === other.length && keys.every((key, n) => key === other[n] && sameRecord(a[key], b[key]));
 }
 
 function patchSavedPage(ids, previous, changes) {
@@ -404,9 +398,14 @@ export function beginCheckpoint(store, prior, checkpoint, options, done, fail) {
       sources.set(field, world[field]); world[field] = {};
     }
   }
+  // The save owns these rows. Cloning through the live getter would also
+  // expand the next step's compact bond basis and retain a second dictionary.
+  const lifeCut = checkpointLifeCut(world.life);
+  if (lifeCut) world.life = lifeCut.fields;
   // The sender publishes this row to its live world only after the transaction commits.
   if (options.chat) sources.set('chats', { ...data.chats, [options.chat.id]: options.chat });
   const head = { format: FORMAT, revision: crypto.randomUUID(), legacy: prior?.legacy, lengths: {}, checkpoint: structuredClone({ ...checkpoint, world }) };
+  if (lifeCut) head.checkpoint.world.life.bonds = lifeCut.bonds;
   let mirror = false;
   if (options.legacyBundle) {
     const old = options.legacyBundle.checkpoint;

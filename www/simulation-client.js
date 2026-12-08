@@ -7,23 +7,89 @@ export { subscribeSimulationChanges } from './simulation-changes.js';
 
 // The stored sea supplies the phase of the simulation clock. An independent
 // half-second interval can fire just before a step is due, then skip a whole turn.
-export function startSimulationClock(readTick, update) {
+export function startSimulationClock(readTick, update, { requestFrame, wakeChannel, visible = () => true } = {}) {
+  const displayInterval = Math.ceil(1000 / 60);
+  const clockCheckSlice = 0.125;
+  let frameWake, clockCheck, deadline, lastWake = -Infinity;
+  if (wakeChannel) wakeChannel.port1.onmessage = () => {
+    const run = clockCheck;
+    clockCheck = undefined;
+    run();
+  };
+  function postClockCheck(run) {
+    const pending = clockCheck;
+    clockCheck = run;
+    if (!pending) wakeChannel.port2.postMessage(0);
+  }
+  function observeFrame(wake) {
+    const pending = frameWake;
+    frameWake = wake;
+    if (!pending) requestFrame(() => {
+      const run = frameWake;
+      frameWake = undefined;
+      run();
+    });
+  }
   function schedule(now) {
     const phase = (now - readTick()) % CONFIG.step;
     const delay = phase < 0 ? -phase : CONFIG.step - phase;
-    const due = now + delay;
+    const due = deadline = now + delay;
+    let triggered = false;
     function wake() {
+      if (triggered) return;
       const at = Date.now(), remaining = due - at;
       if (remaining > 0 && remaining <= CONFIG.step) {
         setTimeout(wake, remaining);
         return;
       }
+      triggered = true;
+      lastWake = performance.now();
       schedule(at);
       update();
     }
     setTimeout(wake, delay);
+    if (requestFrame) {
+      let checking = false;
+      function checkDeadline() {
+        checking = false;
+        if (triggered || !visible()) return;
+        const remaining = due - Date.now();
+        if (remaining <= 0) wake();
+        else if (remaining <= displayInterval) {
+          checking = true;
+          // Use short tasks through the last display interval. An async timer
+          // can resume a full display pulse late if the final frame is skipped.
+          // Only the last wall-clock millisecond can expire within a short check.
+          if (remaining <= 1) {
+            const yieldAt = performance.now() + clockCheckSlice;
+            while (performance.now() < yieldAt) {
+              if (Date.now() >= due) { wake(); return; }
+            }
+          }
+          postClockCheck(checkDeadline);
+        }
+      }
+      function onFrame() {
+        if (triggered) return;
+        const remaining = due - Date.now();
+        if (remaining <= 0 || !wakeChannel && remaining <= 2) wake();
+        else if (wakeChannel && remaining <= displayInterval && !checking) checkDeadline();
+        if (!triggered) observeFrame(onFrame);
+      }
+      // A timer can be dispatched one interval late.
+      setTimeout(() => { if (!triggered) observeFrame(onFrame); }, Math.max(0, delay - 2 * displayInterval));
+      // The last display callback can also be skipped. Arm the same short
+      // polling window independently, without running it in a hidden tab.
+      if (wakeChannel) setTimeout(() => { if (!checking) checkDeadline(); }, Math.max(0, delay - displayInterval));
+    }
   }
   schedule(Date.now());
+  return () => {
+    const now = Date.now(), remaining = deadline - now;
+    const presentationWindow = 20;
+    if (remaining <= presentationWindow) return Math.max(0, remaining) + presentationWindow;
+    return Math.max(0, lastWake + presentationWindow - performance.now());
+  };
 }
 
 function* initialRows(world, missingCharacters) {
@@ -75,10 +141,11 @@ function characterPositions(table, pages) {
   return positions;
 }
 
-export function applyResult(world, { patch: delta, foodRevision, display }, knownFish, prepared) {
+export function applyResult(world, { patch: delta, foodRevision, display, motionStartedAt }, knownFish, prepared) {
   const patch = prepared ?? expandSimulationPatch(world.data, delta, knownFish, true);
   patch.workerChanges = delta;
   if (display) patch.display = display;
+  if (motionStartedAt !== undefined) patch.motionStartedAt = motionStartedAt;
   simulationWillApply(world, patch);
   for (const [field, changes] of Object.entries(patch.tables)) {
     const table = world.data[field] ||= {};
@@ -262,7 +329,7 @@ export class SimulationClient {
     worker.onerror = worker.onmessageerror = failed;
   }
   async loadWorld(world, valid, worker, characters, hashes, positions, rebase) {
-    const values = {}, tables = [];
+    const values = {}, tables = [], revision = worldRevision(world);
     for (const field of Object.keys(world.data)) {
       if (worldTables.has(field)) tables.push(field); else values[field] = world.data[field];
     }
@@ -288,12 +355,14 @@ export class SimulationClient {
     if (rows.length) await this.request({ kind: 'rows', rows });
     if (!valid() || this.worker !== worker) return false;
     await this.request({ kind: 'ready' });
-    if (!valid() || this.worker !== worker) return false;
+    if (this.worker !== worker) return false;
+    // All rows belonged to this cut before ready. A newer verified replica
+    // can rebase this worker, even though the old admission can no longer run.
     this.owner = world;
     this.generation = generation;
-    this.revision = worldRevision(world);
-    this.tick = world.data.tick;
-    return true;
+    this.revision = revision;
+    this.tick = values.tick;
+    return valid();
   }
   async followVerifiedReplica(world, priorTick, priorRevision, changes, stillFollower) {
     const base = world.data.tick, revision = worldRevision(world);
@@ -304,11 +373,12 @@ export class SimulationClient {
     let rebase;
     if (this.worker && this.owner === world && this.generation && this.tick === priorTick &&
         this.revision === priorRevision && revision === priorRevision + 1 && changes?.chars instanceof Set && !this.archiveChanges.length) {
-      // Foreground food preceded the merge. Both sources preserve insertion
-      // order, and the merge supplies every removed or normalized character.
-      const changed = new Set([...this.foods.keys(), ...changes.chars]);
-      const removed = [...changed].filter(id => !Object.hasOwn(world.data.chars, id));
-      rebase = { base: priorTick, generation: this.generation, changed, removed };
+      const chars = world.data.chars, changed = new Set([...this.foods.keys(), ...changes.chars]);
+      const removed = [...changed].filter(id => !Object.hasOwn(chars, id));
+      // Local food can arrive on either side of the merge. The merged table
+      // supplies their relative order when both sources changed characters.
+      const ordered = this.foods.size && changes.chars.size ? Object.keys(chars).filter(id => changed.has(id)) : changed;
+      rebase = { base: priorTick, generation: this.generation, changed: ordered, removed };
     }
     // A seed or an interrupted first load has no exact previous generation.
     // Keep its pages for the ordinary authenticated admission.
@@ -325,12 +395,14 @@ export class SimulationClient {
     this.foods.clear();
     const display = message.kind === 'step' && this.displayStep?.(world, this.knownFish);
     if (display) message.renderPort = display.port;
+    const motionStartedAt = message.kind === 'step' ? performance.timeOrigin + performance.now() : undefined;
     let result;
     try {
       result = await this.request(message);
       if (!result || !valid()) { this.close(); return null; }
       if (!this.foods.size) {
         if (result.renderCut) result.display = display;
+        result.motionStartedAt = motionStartedAt;
         applyResult(world, result, this.knownFish);
         return result;
       }

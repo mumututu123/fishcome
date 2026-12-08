@@ -152,9 +152,12 @@ async function writeEntries(source, options = {}) {
       }
       const head = store.get(PAGE_HEAD);
       head.onsuccess = () => {
-        if (head.result && !options.mirrorLegacy) verifyPrior(head.result, () => write(head.result));
+        try { options.beforeCheckpointRead?.(); }
+        catch (error) { abort(error); return; }
+        const current = head.result;
+        if (current && !options.mirrorLegacy) verifyPrior(current, () => write(current));
         else readOldBundle(store, bundle => {
-          const prior = head.result ?? bundle.checkpoint;
+          const prior = current ?? bundle.checkpoint;
           verifyPrior(prior, () => migrateOldMetadata(store, bundle, () => write(prior, bundle)));
         });
       };

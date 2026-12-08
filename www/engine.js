@@ -1,4 +1,5 @@
 import { hash } from './world-hash.js';
+import { sameRecord } from './step-digest.js';
 import { advanceSwimming, foodSight } from './swimming.js';
 import { BodyLayout, fitsHull, sweepsHull } from './motion-hull.js';
 import { MovementGrid, foreignOwner } from './movement-grid.js';
@@ -248,7 +249,7 @@ export function chooseClaim(a, b) {
   if (aa.length !== bb.length) return aa.length > bb.length ? a : b;
   if ((a.moveAt || 0) !== (b.moveAt || 0)) return (a.moveAt || 0) > (b.moveAt || 0) ? a : b;
   if ((a.editAt || 0) !== (b.editAt || 0)) return (a.editAt || 0) > (b.editAt || 0) ? a : b;
-  return ordinal(JSON.stringify(a), JSON.stringify(b)) >= 0 ? a : b;
+  return sameRecord(a, b) || ordinal(JSON.stringify(a), JSON.stringify(b)) >= 0 ? a : b;
 }
 function transition(c, next, record) { Object.assign(c, next); c.path.push({ ...record, target: next.entity || '', x: next.x, y: next.y }); }
 
@@ -401,9 +402,9 @@ export class World {
     for (const id in chars) if (occupies(chars[id])) return true;
     return false;
   }
-  sceneryMap(natural = true) {
+  sceneryMap(natural = true, sceneCells = this.charValues('scene')) {
     const map = new Map();
-    for (const c of this.charValues('scene')) indexSceneCell(map, this.data.scenes, c);
+    for (const c of sceneCells) indexSceneCell(map, this.data.scenes, c);
     return natural ? populationScenery(this.data, map) : map;
   }
   fishMap(groups = this.fishGroups()) { const map = new Map(); for (const [id, cells] of groups) { const f = this.data.fishes[id]; if (f) for (const c of cells) { const p = cellPosition(f, c); map.set(key(p.x, p.y), id); } } return map; }
@@ -616,10 +617,10 @@ export class World {
     if (op.kind === 'fish' && op.genesis === undefined) recordStory(this, 'arrive', op.id, op.t);
     this.dirty = true; return { ok: true };
   }
-  step(now, swims) {
-    return withStoryBatch(this, () => this.#advanceEcology(now, swims));
+  step(now, swims, { swimOrdinals = false } = {}) {
+    return withStoryBatch(this, () => this.#advanceEcology(now, swims, swimOrdinals));
   }
-  #advanceEcology(now, swims) {
+  #advanceEcology(now, swims, swimOrdinals) {
     this.initializeTracking(now);
     // Only an unchanged body can replay its confirmed path from the preceding frame.
     const changedBodies = swims && capturedFishIds(this.data, this.data.tick), paths = [];
@@ -643,7 +644,11 @@ export class World {
     populationScenery(this.data, scenery);
     const fishOccupancy = this.movementGrid(groups), captured = capturedFishIds(this.data, now);
     this.applyMealClaims(latestMeals);
-    const canEat = id => !!this.data.fishes[id] && !captured.has(id) && feedingStatus(this.data.fishes[id], now).canEat;
+    const canEat = id => {
+      if (captured.has(id)) return false;
+      const fish = this.readFish(id);
+      return !!fish && feedingStatus(fish, now).canEat;
+    };
     const ambient = this.ambient ? lifeContext(this, now, scenery, groups, fishOccupancy.layout) : null; if (ambient) updateLife(this, now, ambient);
     for (const c of looseFood) if (freshPlankton(c) && now - c.born >= LIFE.planktonLife) { transition(c, { kind: 'burn', entity: '' }, { id: `dissolve:${c.id}`, t: c.born + LIFE.planktonLife, reason: 'dissolve' }); this.dirty = true; }
     const foods = looseFood.filter(c => c.kind === 'food').sort((a, b) => a.born - b.born || a.id.localeCompare(b.id));
@@ -710,7 +715,7 @@ export class World {
     fishOccupancy.prepareMovement(this.data, scenery, foodPositions, seaweed);
     const layout = fishOccupancy.layout;
     advanceSwimming(this, now, dt, fishOccupancy, groups, ambient, captured, waitingToEat, foodsNear, canEat,
-      scenery, foodPositions, turningObstacles, edible, magma, magmaVictims, swims, paths);
+      scenery, foodPositions, turningObstacles, edible, magma, magmaVictims, swims, paths, swimOrdinals);
     this.retainMovementGrid(groups, fishOccupancy);
     let bodyChanged = magmaVictims.size > 0;
     for (const id of magmaVictims) killFish(this, id, now, 'magma', changeCell, groups);
@@ -743,6 +748,11 @@ export class World {
     }
     normalizeBreeding(this, now);
     updateContacts(this, now, bodyChanged ? this.fishGroups() : groups, scenery, captured, bodyChanged ? undefined : fishOccupancy);
+    // A body edit must also suppress paths using that fish's shared ordinal.
+    if (swimOrdinals && changedBodies?.size) for (const id of [...changedBodies]) {
+      const ordinal = this.swimOrdinal?.(id);
+      if (ordinal !== undefined) changedBodies.add(ordinal);
+    }
     paths.forEach((ids, direction) => {
       const stable = changedBodies.size ? ids.filter(id => !changedBodies.has(id)) : ids;
       if (stable.length) swims[direction] = stable;
@@ -846,7 +856,9 @@ export class World {
     if (cellIndex && (cellIndex.table !== this.data.chars || cellIndex.tick !== this.data.tick || cellIndex.mealRevision !== this.archives?.mealRevision ||
         Object.values(other.breeding || {}).some(record => record.status === 'born') ||
         Object.values(archived.breeding || {}).some(record => record.status === 'born'))) cellIndex = undefined;
-    for (const [id, c] of Object.entries(other.chars)) {
+    for (const id in other.chars) {
+      if (!Object.hasOwn(other.chars, id)) continue;
+      const c = other.chars[id];
       const live = this.data.chars[id], cold = archived.chars?.[id], previous = live || cold;
       const old = previous && reconcilePath(previous), next = reconcilePath(c);
       const chosen = old ? chooseClaim(old, next) : next;
@@ -855,12 +867,18 @@ export class World {
       // A newly visible older row or a new array-index key may change iteration order.
       if (changedChars && (live?.kind === 'burn' && chosen.kind !== 'burn' ||
         !live && String(Number(id) >>> 0) === id && Number(id) < 0xffffffff)) changedChars = undefined;
-      this.data.chars[id] = clone(chosen);
-      const grace = [old?.ecoGraceAt, c.ecoGraceAt].filter(Number.isFinite);
-      if (grace.length) this.data.chars[id].ecoGraceAt = Math.min(...grace);
-      // A complete hello includes rows already won by our validated replica.
-      // The new row is detached as usual, while the worker can retain its copy.
-      if (!joining || chosen !== live || live.ecoGraceAt !== this.data.chars[id].ecoGraceAt) changedChars?.add(id);
+      const localGrace = old?.ecoGraceAt, remoteGrace = c.ecoGraceAt;
+      const grace = Number.isFinite(localGrace) && Number.isFinite(remoteGrace)
+        ? Math.min(localGrace, remoteGrace) : Number.isFinite(localGrace) ? localGrace : remoteGrace;
+      const hasGrace = Number.isFinite(grace);
+      const changed = chosen !== live || hasGrace && !Object.is(chosen.ecoGraceAt, grace);
+      // A complete hello can include tens of thousands of locally owned rows.
+      // Detach only a new winner or a record that needs the earlier grace time.
+      if (changed) {
+        const record = this.data.chars[id] = clone(chosen);
+        if (hasGrace) record.ecoGraceAt = grace;
+      }
+      if (!joining || changed) changedChars?.add(id);
     }
     if (competingBirths.size) for (const [id, c] of Object.entries(this.data.chars)) if (!Object.hasOwn(other.chars, id)) {
       const next = reconcilePath(c);
@@ -879,7 +897,9 @@ export class World {
         if (!Object.hasOwn(incomingRows, id)) continue;
         const incoming = incomingRows[id];
         const obj = type === 'fishes' && id.startsWith('born:') ? canonicalBirthFish(incoming, birthOf(id)) : incoming, old = table[id];
-        if (!old || (obj.posAt || 0) > (old.posAt || 0) || ((obj.posAt || 0) === (old.posAt || 0) && JSON.stringify(obj).localeCompare(JSON.stringify(old)) > 0)) {
+        const at = obj.posAt || 0, previousAt = old?.posAt || 0;
+        if (!old || at > previousAt || at === previousAt &&
+          !sameRecord(obj, old) && JSON.stringify(obj).localeCompare(JSON.stringify(old)) > 0) {
           if (changes && (!old || old.x !== obj.x || old.y !== obj.y || old.facing !== obj.facing)) changes[type].add(id);
           if (winners) winners[id] = obj;
           else table[id] = detachReplicaRecord(obj);

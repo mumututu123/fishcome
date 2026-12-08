@@ -14,8 +14,10 @@ test('空归档保持后台模拟，有记录时继续归档和整理', async t 
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  let workers = 0;
-  page.on('worker', () => workers++);
+  const simulations = [];
+  page.on('worker', worker => {
+    if (new URL(worker.url()).pathname === '/simulation-worker.js') simulations.push(worker);
+  });
   await context.route(origin + '/**', async route => {
     const { pathname } = new URL(route.request().url());
     if (pathname === '/fixture') return route.fulfill({ contentType: 'text/html', body: '<title>fixture</title>' });
@@ -26,7 +28,7 @@ test('空归档保持后台模拟，有记录时继续归档和整理', async t 
     if (pathname !== '/app.js') return route.fulfill({ path: asset });
     const fixture = `
       window.archiveFixture = () => ({
-        world, archiveStore,
+        world, archiveStore, takePicture,
         async observeReplica() {
           const peer = { node: 'archive-reader' }, packets = [];
           network.live = network.replicaPeers = () => [peer];
@@ -77,7 +79,12 @@ test('空归档保持后台模拟，有记录时继续归档和整理', async t 
   await page.waitForFunction(() => window.tide);
   const initialTick = await page.evaluate(() => archiveFixture().world.data.tick);
   await page.waitForFunction(tick => archiveFixture().world.data.tick > tick, initialTick);
-  const workersBefore = workers;
+  const simulationsBefore = simulations.length, running = simulations.at(-1);
+  assert(running, '第一步应由后台模拟线程提交');
+  const assertSameSimulation = message => {
+    assert.equal(simulations.length, simulationsBefore, message);
+    assert(page.workers().includes(running), message);
+  };
   const { archiveTick, archiveId, savedArchive } = await page.evaluate(async () => {
     const { world, archiveStore, earn, scan } = archiveFixture();
     const { ARCHIVE, ARCHIVE_FIELDS, encodeArchive } = await import('./archive.js');
@@ -96,7 +103,7 @@ test('空归档保持后台模拟，有记录时继续归档和整理', async t 
     return { archiveTick: world.data.tick, archiveId: op.id, savedArchive: saved.world.archives.chunks[manifest.id] };
   });
   await page.waitForFunction(tick => archiveFixture().world.data.tick > tick, archiveTick);
-  assert.equal(workers, workersBefore, '空归档后应继续使用正在推进模拟的线程');
+  assertSameSimulation('空归档后应继续使用正在推进模拟的线程');
   assert.equal(savedArchive, undefined, '空归档不应额外写入存档');
 
   const compacted = await page.evaluate(async id => {
@@ -110,10 +117,10 @@ test('空归档保持后台模拟，有记录时继续归档和整理', async t 
   }, archiveId);
   assert.deepEqual(compacted, { live: false, saved: false, chunks: 1 });
   await page.waitForFunction(tick => archiveFixture().world.data.tick > tick, await page.evaluate(() => archiveFixture().world.data.tick));
-  assert.equal(workers, workersBefore, '清理已有归档的热副本应保留模拟线程');
+  assertSameSimulation('清理已有归档的热副本应保留模拟线程');
 
   await page.evaluate(async () => {
-    const { world, earn, scan, holdArchiveSave, observeReplica } = archiveFixture();
+    const { world, earn, scan, holdArchiveSave, observeReplica, takePicture } = archiveFixture();
     const { ARCHIVE } = await import('./archive.js');
     const op = await earn(2, Date.now() - 2 * ARCHIVE.period);
     world.data.ops[op.id] = op;
@@ -122,6 +129,8 @@ test('空归档保持后台模拟，有记录时继续归档和整理', async t 
     window.finishArchive = { scan: scan(), release, id: op.id };
     await saving;
     window.positionsAtSave = Object.values(world.data.fishes).map(f => [f.id, f.x, f.y]);
+    // A snapshot can start a second worker during the same archive save.
+    await takePicture();
   });
   await page.waitForFunction(() => positionsAtSave.some(([id, x, y]) => {
     const fish = archiveFixture().world.data.fishes[id];
@@ -140,7 +149,7 @@ test('空归档保持后台模拟，有记录时继续归档和整理', async t 
       initial: archivePackets[0].delta, delivered: archivePackets.find(packet => packet.chunks.includes(chunk))?.delta };
   });
   assert.deepEqual(archived, { live: false, saved: false, chunks: 2, stored: true, initial: false, delivered: true });
-  assert.equal(workers, workersBefore, '写入非空归档期间继续使用同一模拟线程');
+  assertSameSimulation('写入非空归档期间继续使用同一模拟线程');
   await page.evaluate(async () => {
     const { world, earn, holdArchiveSave, receive } = archiveFixture();
     const { ARCHIVE_FIELDS, encodeArchive } = await import('./archive.js');
