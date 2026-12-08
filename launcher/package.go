@@ -186,6 +186,7 @@ func (app *launcher) buildPackageTemplate(exePath string, exeSize, exeMod int64,
 		entry.SetMode(mode)
 		return archive.CreateHeader(entry)
 	}
+	copyBuf := make([]byte, 32*1024)
 	writeFile := func(name, filename string, mode fs.FileMode) error {
 		input, err := os.Open(filename)
 		if err != nil {
@@ -196,7 +197,7 @@ func (app *launcher) buildPackageTemplate(exePath string, exeSize, exeMod int64,
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(output, input)
+		_, err = io.CopyBuffer(output, input, copyBuf)
 		return err
 	}
 
@@ -246,7 +247,7 @@ func (app *launcher) buildPackageTemplate(exePath string, exeSize, exeMod int64,
 
 func (app *launcher) writeDownloadPackageWithTemplate(w io.Writer, tmpl *packageTemplate, invite string) error {
 	archive := zip.NewWriter(w)
-	joinHeader := &zip.FileHeader{Name: "join.json", Method: zip.Deflate}
+	joinHeader := &zip.FileHeader{Name: "join.json", Method: zip.Store}
 	joinHeader.SetMode(0600)
 	join, err := archive.CreateHeader(joinHeader)
 	if err != nil {

@@ -8,6 +8,7 @@ import { SeaFrames } from './frame-rate.js';
 import { setupFrameRateControls } from './frame-rate-controls.js';
 import { Creator } from './creator.js';
 import { CHAT_FLOOR, orderedChats } from './chat.js';
+import { mountLocalAIPanel } from './ai-panel.js';
 import { DAY, shanghaiDay } from './fish-status.js';
 import { defaultFishName, displayFishName } from './fish-profile.js';
 import { SeaViewStore } from './ui/store.js';
@@ -549,6 +550,7 @@ async function start() {
   $('myUrl').value = meta.url;
   $('downloadPackage').href = '/download.zip?invite=' + encodeURIComponent(meta.url);
   creator = new Creator(placement, balance, size => defaultFishName(identity.nick, viewStore.getMyFishes(world, identity.actor).length + 1, size));
+  $('connect').disabled = false;
   window.tide = {
     get profileId() { return profileId; },
     get world() { return { data: world.serialize(), counts: world.counts() }; },
@@ -1123,12 +1125,54 @@ $('importBackup').onchange = async event => {
 $('help').onclick = () => $('helpDialog').showModal(); $('closeHelp').onclick = () => $('helpDialog').close(); $('closeHistory').onclick = () => $('historyDialog').close();
 $('collapseChat').onclick = () => { document.querySelector('.chat').classList.toggle('collapsed'); $('collapseChat').textContent = document.querySelector('.chat').classList.contains('collapsed') ? '+' : '−'; };
 $('loadEarlierChat').onclick = async () => { chatLimit += 80; try { olderChats = await archiveStore.chats(chatLimit, world.data.chats, world.data.archives); renderChat(true); } catch (error) { toast('旧聊天读取失败：' + error.message); } };
+let sendingChat = false;
+async function sendChatText(text, draftToClear) {
+  if (sendingChat || !identity?.nick || !text || text.length > 160) return false;
+  if (updateFrozen || replacingCheckpoint) { toast('正在更新或恢复进度，请稍候'); return false; }
+  if (Date.now() - lastChat < 1500) { toast('发言太快了，请稍后再试'); return false; }
+  sendingChat = true;
+  try {
+    await trackCommand(feed.sendCommand('chat', { text, nick: displayNick(identity.nick) }));
+    lastChat = Date.now();
+    const input = $('chatInput');
+    if (draftToClear !== undefined && input.value === draftToClear) input.value = '';
+    return true;
+  } catch (error) {
+    recordError('chat', error);
+    toast('聊天保存或发送失败：' + error.message);
+    return false;
+  } finally {
+    sendingChat = false;
+  }
+}
 $('chatForm').onsubmit = async e => {
-  e.preventDefault(); if (updateFrozen || replacingCheckpoint) { toast('正在更新或恢复进度，请稍候'); return; } const text = $('chatInput').value.trim(); if (!identity?.nick || !text || text.length > 160 || Date.now() - lastChat < 1500) return;
-  lastChat = Date.now();
-  try { await trackCommand(feed.sendCommand('chat', { text, nick: displayNick(identity.nick) })); $('chatInput').value = ''; }
-  catch (error) { recordError('chat', error); toast('聊天保存或发送失败：' + error.message); }
+  e.preventDefault();
+  const draft = $('chatInput').value;
+  await sendChatText(draft.trim(), draft);
 };
+mountLocalAIPanel({
+  getMeta: () => meta,
+  getPeerHints: () => [...new Set([meta?.joinUrl, ...known].filter(Boolean))].slice(0, 12),
+  getRecentChats: async () => {
+    if (!world) return [];
+    let records = { ...olderChats, ...world.data.chats };
+    if (Object.keys(records).length < 10 && archiveStore?.ids?.chats?.size > 0) {
+      try {
+        records = await archiveStore.chats(10, world.data.chats, world.data.archives);
+      } catch { /* Fall back to in-memory chats if archive read fails. */ }
+    }
+    return orderedChats(records).slice(-10).map(message => ({
+      nick: authorNick(message.actor, message.body?.nick),
+      text: message.body?.text || '',
+    }));
+  },
+  getDraftText: () => $('chatInput').value,
+  onSendReply: (reply, { draftAtClick = '' } = {}) => {
+    const text = reply.trim().slice(0, 160).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+    return sendChatText(text, draftAtClick.trim() ? draftAtClick : undefined);
+  },
+  onToast: toast,
+});
 $('closeInspector').onclick = stopObserving;
 $('moveScene').onclick = () => { if (!selected) return; mode = { kind: 'sceneMove', scene: selected.id, cells: viewStore.getSceneCells(world, selected.id) }; $('modeBanner').textContent = '选择造景的新位置 · 不返还或消耗现有鱼元 · Esc 取消'; $('modeBanner').hidden = false; };
 $('rotateScene').onclick = () => selected && submit({ kind: 'sceneRotate', scene: selected.id, cost: 0 });
