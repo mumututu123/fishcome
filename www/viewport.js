@@ -1,5 +1,4 @@
 import { WORLD_WIDTH, wrapX } from './geography.js';
-import { SimulationRows } from './simulation-rows.js';
 
 const side = 32;
 const columns = Math.ceil(WORLD_WIDTH / side);
@@ -261,17 +260,10 @@ export class ViewportCells {
     else if (wraps) { visit(first, columns - 1); visit(0, last); }
     else visit(first, last);
     const x1 = first * side, x2 = Math.min(WORLD_WIDTH, (last + 1) * side), y1 = upper * side, y2 = (lower + 1) * side;
-    const { fishes } = this.data, rows = SimulationRows.current(fishes), coordinates = {};
-    if (!this.fishGroups || this.fishRows !== rows) {
-      this.fishGroups = [...this.owners.fish.values()];
-      for (const group of this.fishGroups) group.slot = rows?.at(group.id);
-      this.fishRows = rows;
-    }
+    const { fishes } = this.data;
+    this.fishGroups ??= [...this.owners.fish.values()];
     for (const group of this.fishGroups) {
-      let slot = group.slot;
-      if (rows && (!slot || slot.removed)) slot = group.slot = rows.at(group.id);
-      const frame = slot?.frame;
-      const pose = frame ? frame.readPose(slot.index, coordinates) : slot ? slot.value : fishes[group.id];
+      const pose = fishes[group.id];
       if (pose?.x === undefined) continue;
       const { x, y, facing } = pose;
       const bounds = group.bounds ??= bodyBounds(group);

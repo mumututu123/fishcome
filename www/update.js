@@ -4,6 +4,7 @@ import { rulesCompatible } from './rules.js';
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 export const DEFAULT_ASSET_SUFFIX = 'windows';
+export const OFFICIAL_GITHUB_REPO = 'mumututu123/fishcome';
 
 export function normalizeAssetSuffix(assetSuffix) {
   if (typeof assetSuffix !== 'string' || !assetSuffix.trim()) return DEFAULT_ASSET_SUFFIX;
@@ -108,7 +109,7 @@ export function classifyPeerCompatibility(localVersion, peerStatus, localAssetSu
   };
 }
 
-export function parseGithubReleaseInput(input, expectedAssetSuffix = DEFAULT_ASSET_SUFFIX) {
+export function parseGithubReleaseInput(input, expectedAssetSuffix = DEFAULT_ASSET_SUFFIX, allowedRepo = OFFICIAL_GITHUB_REPO) {
   if (typeof input !== 'string' || !input.trim()) throw new Error('请粘贴 GitHub Release 链接');
   const targetSuffix = normalizeAssetSuffix(expectedAssetSuffix);
   let url;
@@ -126,12 +127,18 @@ export function parseGithubReleaseInput(input, expectedAssetSuffix = DEFAULT_ASS
     }
   }
   const cleanPath = url.pathname.replace(/\/+$/, '');
+  const assertRepo = (owner, repo) => {
+    if (!isLocalTest && allowedRepo && `${owner}/${repo}`.toLowerCase() !== allowedRepo.toLowerCase()) {
+      throw new Error('仅支持官方仓库的 GitHub Release 链接');
+    }
+  };
   const tagMatch = /^\/([^/]+)\/([^/]+)\/releases\/tag\/([vV]([^/]+))$/.exec(cleanPath);
   if (tagMatch) {
     const [, owner, repo, tag, version] = tagMatch;
     if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
       throw new Error('GitHub Release 链接格式无效');
     }
+    assertRepo(owner, repo);
     if (!parseSemver(version) || version.includes('+')) throw new Error('发行版链接中的版本号无效');
     const downloadUrl = `${url.origin}/${owner}/${repo}/releases/download/${tag}/fishcome-${version}-${targetSuffix}.zip`;
     return { kind: 'tag', owner, repo, tag, version, assetSuffix: targetSuffix, downloadUrl, sourceLabel: `${url.origin}${cleanPath}` };
@@ -142,6 +149,7 @@ export function parseGithubReleaseInput(input, expectedAssetSuffix = DEFAULT_ASS
     if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
       throw new Error('GitHub Release 链接格式无效');
     }
+    assertRepo(owner, repo);
     if (!parseSemver(fileVersion) || fileVersion.includes('+') || tagVersion !== fileVersion) {
       throw new Error('发布包链接中的标签版本与文件名版本不一致或无效');
     }
@@ -154,13 +162,13 @@ export function parseGithubReleaseInput(input, expectedAssetSuffix = DEFAULT_ASS
   throw new Error('请粘贴具体的 GitHub Release 页面链接（/releases/tag/vX.Y.Z）或本平台便携包直链');
 }
 
-export function detectUpdateSource(input, expectedAssetSuffix = DEFAULT_ASSET_SUFFIX) {
+export function detectUpdateSource(input, expectedAssetSuffix = DEFAULT_ASSET_SUFFIX, allowedRepo = OFFICIAL_GITHUB_REPO) {
   if (typeof input !== 'string' || !input.trim()) {
     throw new Error('请粘贴同事的邀请码或 GitHub Release 链接');
   }
   const trimmed = input.trim();
   if (/^https?:\/\//i.test(trimmed)) {
-    const parsed = parseGithubReleaseInput(trimmed, expectedAssetSuffix);
+    const parsed = parseGithubReleaseInput(trimmed, expectedAssetSuffix, allowedRepo);
     return { kind: 'github', input: parsed.sourceLabel, parsed };
   }
   return { kind: 'peer', input: trimmed };

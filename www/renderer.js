@@ -1,34 +1,19 @@
-import { CONFIG, cellPosition, EYES, MONUMENT } from './engine.js';
+import { WORLD_WIDTH, WORLD_DEPTH, WORLD_STEP, FOOD_LIFE, EYES, MONUMENT_WIDTH } from './world-constants.js';
+import { cellPosition, observationCamera, swimPose } from './render/view-adapter.js';
 import { wrapX, deltaX, nearX, worldKey } from './geography.js';
 import { bubbleState, bubbleGlyph, BUBBLE_COLOR } from './bubbles.js';
-import { weatherAt, lightDepth } from './life.js';
+import { weatherAt, lightDepth, activeLegend, legendGeometry, echoCells, predatorCells } from './ambient-view.js';
 import { weedAlpha } from './ecology.js';
-import { echoCells, friendSignals, greetingStories } from './easter-eggs.js';
+import { friendSignals, greetingStories } from './easter-eggs.js';
 import { activeEvent, eventPosition } from './random-events.js';
 import { eventGlyphs } from './random-event-visuals.js';
-import { activeLegend, legendGeometry } from './legends.js';
-import { predatorCells, illnessOf, POPULATION } from './population.js';
+import { illnessOf, POPULATION } from './population.js';
 import { ViewportCells } from './viewport.js';
 import { FishSprites, finishSprite, fishRuns, spriteCanvas } from './fish-sprites.js';
-import { SimulationRows } from './simulation-rows.js';
 const FONT = "'Microsoft YaHei',Consolas,monospace";
 
-function swimPose(out, fish, direction, progress) {
-  const dx = direction % 3 - 1, dy = Math.floor(direction / 3) - 1;
-  const along = progress * (Math.abs(dx) + Math.abs(dy));
-  out.x = fish.x - dx * (1 - Math.min(1, along));
-  out.y = fish.y - dy * (1 - Math.max(0, along - Math.abs(dx)));
-  out.facing = fish.facing;
-  return out;
-}
-
-export function observationCamera(fish, body, camera, rect, width, height, size) {
-  const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
-  return { x: nearX(fish.x + fish.facing * (body.minX + body.maxX) / 2, camera.x) + (width / 2 - x) / size,
-    y: fish.y + (body.minY + body.maxY) / 2 + (height / 2 - y) / size };
-}
-
-export { MONUMENT } from './engine.js';
+export { observationCamera };
+export { MONUMENT } from './world-constants.js';
 export class Renderer {
   scene3d = null;
   frameRate = null;
@@ -36,16 +21,19 @@ export class Renderer {
     this.canvas = canvas;
     // Both sea views cover every pixel each frame. Let the browser present
     // this surface directly when the graphics driver supports it.
-    this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.ctx = canvas?.getContext('2d', { alpha: false, desynchronized: true });
     this.camera = { x: 380, y: 23 }; this.scale = 1; this.cell = 18;
     this.pointer = { x: 0, y: 0 }; this.preview = null; this.selected = null; this.world = null;
-    this.resize(dimensions);
-    if (!dimensions) window.addEventListener('resize', () => this.resize());
+    if (canvas) this.resize(dimensions);
+    if (canvas && !dimensions) {
+      this.onResize = () => this.resize();
+      window.addEventListener('resize', this.onResize);
+    }
   }
   resize(dimensions = { width: innerWidth, height: innerHeight, dpr: Math.min(2, devicePixelRatio || 1) }) { this.width = dimensions.width; this.height = dimensions.height; this.dpr = dimensions.dpr; this.canvas.width = this.width * this.dpr; this.canvas.height = this.height * this.dpr; this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); }
   point(x, y) { const s = this.cell * this.scale; return { x: wrapX(Math.floor(this.camera.x + (x - this.width / 2) / s)), y: Math.floor(this.camera.y + (y - this.height / 2) / s) }; }
   screen(x, y) { const s = this.cell * this.scale; return { x: (nearX(x, this.camera.x) - this.camera.x) * s + this.width / 2, y: (y - this.camera.y) * s + this.height / 2 }; }
-  seaweedScreen(cell) { const progress = Math.max(0, Math.min(1, (Date.now() - (cell.swayAt || 0)) / CONFIG.step)), x = Number.isFinite(cell.swayFromX) ? cell.swayFromX + deltaX(cell.x, cell.swayFromX) * progress : cell.x; return this.screen(x, cell.y); }
+  seaweedScreen(cell) { const progress = Math.max(0, Math.min(1, (Date.now() - (cell.swayAt || 0)) / WORLD_STEP)), x = Number.isFinite(cell.swayFromX) ? cell.swayFromX + deltaX(cell.x, cell.swayFromX) * progress : cell.x; return this.screen(x, cell.y); }
   zoom(value) { this.scale = Math.min(2, Math.max(.4, value)); }
   glyph(ctx, ch, color, x, y, size, alpha = 1, glow = false) {
     this.glyphs ||= new Map();
@@ -76,7 +64,7 @@ export class Renderer {
   background(ctx, w, h, cam, size, world = this.world) {
     ctx.fillStyle = '#04121f'; ctx.fillRect(0, 0, w, h);
     const top = -cam.y * size + h / 2;
-    for (let row = 0; row < CONFIG.depth; row += 3) { const d = row / CONFIG.depth, r = Math.round(26 - d * 23), g = Math.round(79 - d * 61), b = Math.round(108 - d * 74); ctx.fillStyle = `rgb(${r},${g},${b})`; ctx.fillRect(0, top + row * size, w, 3 * size + 1); }
+    for (let row = 0; row < WORLD_DEPTH; row += 3) { const d = row / WORLD_DEPTH, r = Math.round(26 - d * 23), g = Math.round(79 - d * 61), b = Math.round(108 - d * 74); ctx.fillStyle = `rgb(${r},${g},${b})`; ctx.fillRect(0, top + row * size, w, 3 * size + 1); }
     ctx.fillStyle = '#6dbfc54d'; ctx.fillRect(0, top, w, Math.max(1, size / 7));
     ctx.fillStyle = '#6dbfc510'; ctx.fillRect(0, top, w, size);
     ctx.strokeStyle = '#b8eeee05'; ctx.lineWidth = 1; for (let y = Math.max(0, Math.floor(top)); y < h; y += size) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
@@ -97,7 +85,7 @@ export class Renderer {
       this.swims = null;
       return;
     }
-    if (!patch.workerChanges && patch.tables?.chars) this.fishRuns = this.characters = undefined;
+    if (patch.tables?.chars) this.fishRuns = this.characters = undefined;
     if (Object.hasOwn(patch.values || {}, 'tick')) this.presentSwims(world, patch.swims, startedAt);
     if (this.viewport?.data === world.data && !this.indexInvalid) {
       this.viewport.update(patch.tables || {});
@@ -145,7 +133,7 @@ export class Renderer {
     return swimPose(pose, fish, direction, progress);
   }
   swimProgress(now) {
-    return this.frameRate === null ? 1 : Math.max(0, (now - this.swimStart) / CONFIG.step);
+    return this.frameRate === null ? 1 : Math.max(0, (now - this.swimStart) / WORLD_STEP);
   }
   cellIndex(world) {
     if (this.cachedWorld !== world) {
@@ -201,13 +189,12 @@ export class Renderer {
     if (occasion?.kind === 'whale') this.drawEvent(world, occasion, Date.now(), size, visible);
     for (const c of characters) if (c.kind === 'scene') { const s = world.data.scenes[c.entity]; if (!s) continue; const p = { x: s.x + c.x, y: s.y + c.y }; if (!visible(p)) continue; this.paintedCells.set(worldKey(p.x, p.y), { id: c.id, entity: c.entity }); const pixel = this.screen(p.x, p.y), selected = this.selected === c.entity && (!c.chat || this.selectedCell === c.id), echo = this.echoes.has(c.id); paint.glyph(ctx, c.ch, echo ? '#d7efe1' : c.color, pixel.x, pixel.y, size, selected ? 1 : echo ? .8 + .2 * Math.sin(Date.now() / 450) : .85, echo, c.kind); if (selected) { ctx.strokeStyle = '#b7f7de55'; ctx.strokeRect(pixel.x, pixel.y, size, size); } }
     this.scene3d?.drawFishLinks?.(this, world, characters, size, visible);
-    const batchFish = !this.scene3d && this.dpr === 1 && Number.isInteger(size) && right - left < CONFIG.width / 2;
+    const batchFish = !this.scene3d && this.dpr > 0 && typeof ctx.drawImage === 'function' && right - left < WORLD_WIDTH / 2;
     const camera = this.camera, horizontalRange = (right - left) / 2;
-    const fishes = world.data.fishes, rows = SimulationRows.current(fishes);
+    const fishes = world.data.fishes;
     const coordinatesOnly = { x: 0, y: 0, facing: 1 }, progress = this.swimProgress(now);
     const drawFish = (run, observed) => {
-      const slot = rows?.at(run.id), frame = slot?.frame;
-      const fish = frame ? frame.readPose(slot.index, coordinatesOnly) : slot ? slot.value : fishes[run.id];
+      const fish = fishes[run.id];
       if (!fish) return;
       const direction = this.swims?.get(run.id);
       const pose = direction === undefined || progress >= 1 ? fish : swimPose(coordinatesOnly, fish, direction, progress);
@@ -229,7 +216,7 @@ export class Renderer {
           if (stamp) {
             const first = run.cells[0];
             ctx.drawImage(stamp.image, pixelX + (first.x - cell.x) * pose.facing * size + stamp.left,
-              pixelY + (first.y - cell.y) * size + stamp.top);
+              pixelY + (first.y - cell.y) * size + stamp.top, stamp.drawWidth, stamp.drawHeight);
           }
         }
         if (stamp) continue;
@@ -241,10 +228,10 @@ export class Renderer {
     for (const run of this.fishRuns) if (run.id !== this.observedFish) drawFish(run, false);
     if (this.observedFish) for (const run of this.fishRuns) if (run.id === this.observedFish) drawFish(run, true);
     paintedFish.length = owners.length = painted;
-    for (const c of characters) if ((c.kind === 'food' || c.kind === 'seaweed') && visible(c)) { const pixel = c.kind === 'seaweed' ? this.seaweedScreen(c) : this.screen(c.x, c.y); paint.glyph(ctx, c.ch, c.color, pixel.x, pixel.y, size, c.kind === 'seaweed' ? weedAlpha(c, world.data.ecology, Date.now()) : 1, false, c.kind); if (c.kind === 'food' && world.data.tick - c.born >= CONFIG.foodLife) { ctx.strokeStyle = '#84a2b355'; ctx.strokeRect(pixel.x + size * .2, pixel.y + size * .2, size * .6, size * .6); } }
+    for (const c of characters) if ((c.kind === 'food' || c.kind === 'seaweed') && visible(c)) { const pixel = c.kind === 'seaweed' ? this.seaweedScreen(c) : this.screen(c.x, c.y); paint.glyph(ctx, c.ch, c.color, pixel.x, pixel.y, size, c.kind === 'seaweed' ? weedAlpha(c, world.data.ecology, Date.now()) : 1, false, c.kind); if (c.kind === 'food' && world.data.tick - c.born >= FOOD_LIFE) { ctx.strokeStyle = '#84a2b355'; ctx.strokeRect(pixel.x + size * .2, pixel.y + size * .2, size * .6, size * .6); } }
     const bubbleNow = Date.now();
     const sick = new Set();
-    for (const c of characters) if (c.kind === 'fish' && !sick.has(c.entity) && illnessOf(world.data, c.entity)) {
+    for (const c of characters) if (c.kind === 'fish' && !sick.has(c.entity) && (world.sickFishIds?.has(c.entity) ?? illnessOf(world.data, c.entity))) {
       sick.add(c.entity); const f = this.fishPose(world, c.entity); if (!f) continue;
       const p = cellPosition(f, c), pixel = this.screen(p.x, p.y - 1.2);
       if (visible(p)) this.glyph(ctx, '郁', '#c1a0d8', pixel.x, pixel.y, size, .9);
@@ -327,7 +314,7 @@ export class Renderer {
     const { paintedLeft, paintedTop, paintedSize, paintedFish, paintedCoordinates, paintedFishOwners, paintedCells } = paintedFrame;
     const p = { x: wrapX(Math.floor(paintedLeft + x / paintedSize)), y: Math.floor(paintedTop + y / paintedSize) };
     const monument = this.world.monument;
-    if (p.x >= monument.x && p.x < monument.x + 8 && p.y >= monument.y && p.y < monument.y + 5) return { kind: 'monument' };
+    if (p.x >= monument.x && p.x < monument.x + MONUMENT_WIDTH && p.y >= monument.y && p.y < monument.y + monument.rows.length) return { kind: 'monument' };
     // Select the last painted frame, including while the next index is building.
     for (let i = (paintedFish?.length || 0) - 1; i >= 0; i--) {
       const left = paintedCoordinates[i * 2], top = paintedCoordinates[i * 2 + 1];
@@ -340,9 +327,20 @@ export class Renderer {
     if (live?.kind === 'scene' && live.entity === painted.entity && this.world.data.scenes[live.entity]) return { kind: 'scene', id: live.entity, cell: live.id };
     return this.eventHit(x, y);
   }
+  dispose() {
+    if (this.onResize) window.removeEventListener('resize', this.onResize);
+    this.onResize = null;
+    if (this.cachedWorld) delete this.cachedWorld.surfaceCandidates;
+    for (const sprite of this.glyphs?.values() || []) sprite.close?.();
+    this.glyphs?.clear();
+    for (const stamp of this.fishSprites?.images.values() || []) stamp.image?.close?.();
+    this.fishSprites = this.scene3d = this.viewport = this.cachedWorld = this.world = null;
+    this.fishRuns = this.characters = this.swims = this.frameFish = null;
+    this.paintedFish = this.paintedFishOwners = this.paintedCoordinates = this.paintedCells = null;
+  }
   *paintSnapshot(world, canvas) {
-    const size = Math.min(6, 6000 / CONFIG.width);
-    canvas.width = Math.ceil(CONFIG.width * size); canvas.height = Math.ceil(CONFIG.depth * size); const ctx = canvas.getContext('2d'); this.background(ctx, canvas.width, canvas.height, { x: CONFIG.width / 2, y: CONFIG.depth / 2 }, size, world);
+    const size = Math.min(6, 6000 / WORLD_WIDTH);
+    canvas.width = Math.ceil(WORLD_WIDTH * size); canvas.height = Math.ceil(WORLD_DEPTH * size); const ctx = canvas.getContext('2d'); this.background(ctx, canvas.width, canvas.height, { x: WORLD_WIDTH / 2, y: WORLD_DEPTH / 2 }, size, world);
     const legend = activeLegend(world.data, world.data.tick); if (legend) for (const c of legendGeometry(world.data, legend, world.data.tick, world.sceneryMap())) if (legend.kind === 'ship' || world.waterAt(c.x, c.y)) this.glyph(ctx, c.ch, c.role === 'beam' ? '#a8e5ff' : '#91b3a4', c.x * size, c.y * size, size);
     let visited = 0;
     for (const c of Object.values(world.data.rocks || {})) { if (++visited % 256 === 0) yield; this.glyph(ctx, '岩', '#7c838b', c.x * size, c.y * size, size); }
