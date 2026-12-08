@@ -1,0 +1,452 @@
+package mesh
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestDedupTwoGenerationsNeverEvictEarly(t *testing.T) {
+	now := time.Unix(1000, 0)
+	cache := NewDedupCache(120*time.Second, func() time.Time { return now })
+	if cache.Seen("first") || !cache.Seen("first") {
+		t.Fatal("first observation was not recorded")
+	}
+	now = now.Add(119 * time.Second)
+	if cache.Seen("late") {
+		t.Fatal("new ID treated as duplicate")
+	}
+	now = now.Add(time.Second)
+	if !cache.Seen("first") || !cache.Seen("late") {
+		t.Fatal("rotation evicted a live ID")
+	}
+	now = now.Add(119 * time.Second)
+	if !cache.Seen("late") {
+		t.Fatal("late ID evicted within TTL")
+	}
+	now = now.Add(time.Second)
+	if cache.Seen("first") || cache.Seen("late") {
+		t.Fatal("expired IDs retained beyond two generations")
+	}
+	now = now.Add(360 * time.Second)
+	if cache.Seen("late") {
+		t.Fatal("idle rotations retained an expired ID")
+	}
+}
+
+func TestElectionIgnoresOfflineAndExpiresLeader(t *testing.T) {
+	start := time.Unix(1000, 0)
+	e := NewElection(3 * time.Second)
+	e.Observe(Heartbeat{NodeID: "a", Online: false, LeaseEpoch: 1, At: start})
+	e.Observe(Heartbeat{NodeID: "b", Online: true, LeaseEpoch: 1, At: start})
+	e.Observe(Heartbeat{NodeID: "c", Online: true, LeaseEpoch: 1, At: start})
+	if got := e.Leader(start); got != "b" {
+		t.Fatalf("leader = %q want b", got)
+	}
+	e.Observe(Heartbeat{NodeID: "c", Online: true, LeaseEpoch: 1, At: start.Add(2 * time.Second)})
+	if got := e.Leader(start.Add(3 * time.Second)); got != "c" {
+		t.Fatalf("leader after expiry = %q want c", got)
+	}
+	e.Observe(Heartbeat{NodeID: "b", Online: true, LeaseEpoch: 1, At: start})
+	if got := e.Leader(start.Add(3 * time.Second)); got != "c" {
+		t.Fatalf("stale relay revived b: %q", got)
+	}
+}
+
+func connectNodes(t *testing.T, a, b *Node) {
+	t.Helper()
+	x, y := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- b.Attach(ctx, NewConn(y)) }()
+	if err := a.Attach(ctx, NewConn(x)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func eventually(t *testing.T, timeout time.Duration, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if check() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !check() {
+		t.Fatal("condition did not become true")
+	}
+}
+
+func TestGossipPullRepairFillsGapInOrder(t *testing.T) {
+	a := NewNode(Config{ID: "a"})
+	defer a.Close()
+	delivered := make(chan uint64, 4)
+	b := NewNode(Config{ID: "b", OnDelta: func(d Delta) { delivered <- d.Seq }})
+	defer b.Close()
+	if err := a.BroadcastDelta("one", 1, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.BroadcastDelta("two", 2, []byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	connectNodes(t, a, b)
+	if err := a.BroadcastDelta("three", 3, []byte("third")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, time.Second, func() bool { return b.LastSequence() == 3 })
+	for want := uint64(1); want <= 3; want++ {
+		select {
+		case got := <-delivered:
+			if got != want {
+				t.Fatalf("consumer received sequence %d, want %d", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("consumer never received sequence %d", want)
+		}
+	}
+	var got []string
+	for _, d := range b.History(1, 3) {
+		got = append(got, string(d.Payload))
+	}
+	if want := []string{"first", "second", "third"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("repair history = %v want %v", got, want)
+	}
+	if err := a.BroadcastDelta("two", 2, []byte("duplicate")); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b.History(2, 2)[0].Payload); got != "second" {
+		t.Fatalf("duplicate replaced history: %q", got)
+	}
+	select {
+	case seq := <-delivered:
+		t.Fatalf("duplicate delivered to consumer: %d", seq)
+	default:
+	}
+}
+
+func TestGossipHistoryIsBoundedToRecentSequences(t *testing.T) {
+	n := NewNode(Config{ID: "a"})
+	defer n.Close()
+	for seq := uint64(1); seq <= 300; seq++ {
+		if err := n.BroadcastDelta(fmt.Sprintf("id-%d", seq), seq, []byte("delta")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history := n.History(1, 300)
+	if len(history) != HistorySize || history[0].Seq != 45 || history[len(history)-1].Seq != 300 {
+		t.Fatalf("invalid bounded history: %d entries", len(history))
+	}
+}
+
+func TestGossipReplenishSkipsFullPeer(t *testing.T) {
+	contacted := make(chan string, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := NewNode(Config{
+		ID: "a", MinDegree: 1, MaxDegree: 2, HeartbeatInterval: 20 * time.Millisecond,
+		Dial: func(_ context.Context, p PeerInfo) (*Conn, error) {
+			contacted <- p.ID
+			cancel()
+			return nil, context.Canceled
+		},
+	})
+	defer n.Close()
+	n.Discover(PeerInfo{ID: "full", Addr: "full", Degree: 2, At: time.Now()})
+	n.Discover(PeerInfo{ID: "free", Addr: "free", Degree: 1, At: time.Now()})
+	select {
+	case id := <-contacted:
+		if id != "free" {
+			t.Fatalf("dialed %s, want free", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("did not replenish")
+	}
+	<-ctx.Done()
+}
+
+func TestGossipOnlineLeaseFailoverAcrossMesh(t *testing.T) {
+	cfg := func(id string, online bool) Config {
+		return Config{ID: id, Online: online, LeaseTTL: 180 * time.Millisecond, HeartbeatInterval: 20 * time.Millisecond}
+	}
+	a, b, c, d := NewNode(cfg("a", false)), NewNode(cfg("b", true)), NewNode(cfg("c", true)), NewNode(cfg("d", true))
+	defer a.Close()
+	defer b.Close()
+	defer c.Close()
+	defer d.Close()
+	connectNodes(t, a, b)
+	connectNodes(t, b, c)
+	connectNodes(t, c, d)
+	eventually(t, time.Second, func() bool { return a.Leader() == "b" && b.Leader() == "b" && c.Leader() == "b" && d.Leader() == "b" })
+	b.Close()
+	eventually(t, 300*time.Millisecond, func() bool { return c.Leader() == "c" && d.Leader() == "c" })
+	if a.IsLeader() {
+		t.Fatal("offline daemon claimed leadership")
+	}
+}
+
+func TestGossipSlowDiscoveryDoesNotExpireOnlineLeader(t *testing.T) {
+	cfg := Config{ID: "a", Online: true, LeaseTTL: 120 * time.Millisecond, HeartbeatInterval: 40 * time.Millisecond,
+		Dial: func(ctx context.Context, _ PeerInfo) (*Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	a := NewNode(cfg)
+	defer a.Close()
+	b := NewNode(Config{ID: "b", Online: true, LeaseTTL: cfg.LeaseTTL, HeartbeatInterval: cfg.HeartbeatInterval})
+	defer b.Close()
+	connectNodes(t, a, b)
+	eventually(t, time.Second, func() bool { return b.Leader() == "a" })
+	// At least six unreachable advertised peers keep the dialer busy for
+	// longer than a lease. Heartbeats must not share its blocking loop.
+	for _, id := range []string{"c", "d", "e", "f", "g", "h", "i", "j"} {
+		a.Discover(PeerInfo{ID: id, Addr: id, At: time.Now()})
+	}
+	until := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(until) {
+		if b.Leader() != "a" {
+			t.Fatal("a slow dial caused the online leader to expire")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestGossipRejectsConnectionWhenRemoteFull(t *testing.T) {
+	a := NewNode(Config{ID: "a", MinDegree: 1, MaxDegree: 1})
+	defer a.Close()
+	b := NewNode(Config{ID: "b"})
+	defer b.Close()
+	c := NewNode(Config{ID: "c"})
+	defer c.Close()
+	connectNodes(t, a, b)
+	x, y := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- a.Attach(ctx, NewConn(x)) }()
+	err := c.Attach(ctx, NewConn(y))
+	if remoteErr := <-result; remoteErr == nil || err == nil {
+		t.Fatalf("one side accepted an over-capacity connection: c=%v a=%v", err, remoteErr)
+	}
+	if a.Degree() != 1 || c.Degree() != 0 {
+		t.Fatal("rejected connection occupied a degree slot")
+	}
+}
+
+func TestGossipHelloAloneDoesNotAdmitPeer(t *testing.T) {
+	n := NewNode(Config{ID: "a"})
+	defer n.Close()
+	a, b := net.Pipe()
+	peer := NewConn(b)
+	defer func() { peer.Close(); peer.Wait() }()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- n.Attach(ctx, NewConn(a)) }()
+	f, err := peer.Read()
+	if err != nil || f.Kind != KindHello {
+		t.Fatalf("did not receive hello: %v", err)
+	}
+	if !peer.TrySend(jsonFrame(KindHello, PeerInfo{ID: "b", At: time.Now()})) {
+		t.Fatal("failed to send hello")
+	}
+	// A remote peer can report its identity and still reject admission.
+	// No usable connection should be returned before the remote accepts it.
+	select {
+	case err := <-result:
+		t.Fatalf("attach returned before admission: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	peer.Close()
+	if err := <-result; err == nil {
+		t.Fatal("rejected hello was treated as accepted")
+	}
+	if n.Degree() != 0 {
+		t.Fatal("rejected handshake occupied an active slot")
+	}
+}
+
+func TestGossipLeaderLeaseDoesNotRequireSynchronizedClocks(t *testing.T) {
+	const ttl = 150 * time.Millisecond
+	a := NewNode(Config{ID: "a", Online: true, LeaseTTL: ttl,
+		Now: func() time.Time { return time.Now().Add(time.Minute) }})
+	defer a.Close()
+	b := NewNode(Config{ID: "b", Online: true, LeaseTTL: ttl})
+	defer b.Close()
+	connectNodes(t, a, b)
+	eventually(t, 400*time.Millisecond, func() bool { return a.Leader() == "a" && b.Leader() == "a" })
+	a.Close()
+	eventually(t, 200*time.Millisecond, func() bool { return b.Leader() == "b" })
+}
+
+func TestGossipSilentConnectionReleasesDegreeSlot(t *testing.T) {
+	n := NewNode(Config{ID: "a", Online: true, LeaseTTL: 100 * time.Millisecond, HeartbeatInterval: 20 * time.Millisecond})
+	defer n.Close()
+	a, b := net.Pipe()
+	remote := NewConn(b)
+	defer func() { remote.Close(); remote.Wait() }()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- n.Attach(ctx, NewConn(a)) }()
+	if _, err := remote.Read(); err != nil {
+		t.Fatal(err)
+	}
+	remote.TrySend(jsonFrame(KindHello, PeerInfo{ID: "b", At: time.Now()}))
+	if f, err := remote.Read(); err != nil || f.Kind != KindAck {
+		t.Fatalf("admission: %+v %v", f, err)
+	}
+	remote.TrySend(Frame{Kind: KindAck})
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if n.Degree() != 1 {
+		t.Fatal("connection not established")
+	}
+	// The other end stays connected but stops transmitting. The vacant mesh
+	// slot must be released without waiting for the OS TCP keepalive timeout.
+	eventually(t, 300*time.Millisecond, func() bool { return n.Degree() == 0 })
+}
+
+func TestGossipLateJoinPastHistoryWindowDoesNotStall(t *testing.T) {
+	for _, resync := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resync=%v", resync), func(t *testing.T) {
+			a := NewNode(Config{ID: "a"})
+			defer a.Close()
+			delivered := make(chan uint64, 4)
+			requests := make(chan [2]uint64, 4)
+			cfg := Config{ID: "b", OnDelta: func(d Delta) { delivered <- d.Seq }}
+			if resync {
+				cfg.OnResync = func(expected, available uint64) { requests <- [2]uint64{expected, available} }
+			}
+			b := NewNode(cfg)
+			defer b.Close()
+			for seq := uint64(1); seq <= HistorySize; seq++ {
+				if err := a.BroadcastDelta(fmt.Sprint(seq), seq, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			connectNodes(t, a, b)
+			for seq := uint64(HistorySize + 1); seq <= HistorySize+2; seq++ {
+				if err := a.BroadcastDelta(fmt.Sprint(seq), seq, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if resync {
+				select {
+				case request := <-requests:
+					if request != [2]uint64{1, HistorySize + 1} {
+						t.Fatalf("resync=%v", request)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("missing resync notification")
+				}
+			} else {
+				eventually(t, time.Second, func() bool {
+					pending, exp, avail := b.NeedsResync()
+					return pending && exp == 1 && avail >= HistorySize+1
+				})
+			}
+			eventually(t, time.Second, func() bool { return len(b.History(HistorySize+1, HistorySize+2)) == 2 })
+			if b.LastSequence() != 0 {
+				t.Fatal("advanced before snapshot")
+			}
+			b.ResetSequence(HistorySize)
+			if pending, _, _ := b.NeedsResync(); pending {
+				t.Fatal("resync still pending after ResetSequence")
+			}
+			for want := uint64(HistorySize + 1); want <= HistorySize+2; want++ {
+				select {
+				case got := <-delivered:
+					if got != want {
+						t.Fatalf("delivered %d want %d", got, want)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("late join stalled")
+				}
+			}
+			select {
+			case req := <-requests:
+				t.Fatalf("duplicate resync %v", req)
+			default:
+			}
+		})
+	}
+}
+
+func TestGossipDiscoveryUsesReceiverClock(t *testing.T) {
+	now := time.Unix(1000, 0)
+	n := NewNode(Config{ID: "a", Now: func() time.Time { return now }, HeartbeatInterval: time.Hour})
+	defer n.Close()
+	old := PeerInfo{ID: "b", Addr: "b", At: now.Add(-time.Hour)}
+	n.Discover(old)
+	if got, ok := n.candidate(); !ok || got.ID != "b" {
+		t.Fatalf("skewed peer unavailable: %v %v", got, ok)
+	}
+	now = now.Add(2 * LeaseTTL)
+	n.Discover(old)
+	if _, ok := n.candidate(); ok {
+		t.Fatal("duplicate advertisement renewed lease")
+	}
+	old.At = old.At.Add(time.Second)
+	n.Discover(old)
+	if _, ok := n.candidate(); !ok {
+		t.Fatal("new advertisement did not renew lease")
+	}
+}
+
+func TestGossipPrunesExpiredMembership(t *testing.T) {
+	now := time.Unix(1000, 0)
+	n := NewNode(Config{ID: "a", Now: func() time.Time { return now }, HeartbeatInterval: time.Hour})
+	defer n.Close()
+	for i := 0; i < 100; i++ {
+		id := fmt.Sprint(i)
+		n.Discover(PeerInfo{ID: id, Addr: id, At: now.Add(time.Hour)})
+		n.election.observeAt(Heartbeat{NodeID: id, Online: true, At: now.Add(time.Hour)}, now)
+	}
+	now = now.Add(4*LeaseTTL + 2*DedupTTL)
+	n.Discover(PeerInfo{ID: "live", Addr: "live", At: now.Add(-time.Hour)})
+	n.election.observeAt(Heartbeat{NodeID: "live", Online: true, At: now.Add(-time.Hour)}, now)
+	n.pruneKnown(now)
+	n.election.Prune(now)
+	if len(n.known) != 1 || len(n.election.beats) != 1 {
+		t.Fatalf("unpruned known=%d beats=%d", len(n.known), len(n.election.beats))
+	}
+}
+
+func TestGossipHavePullsFromOtherAdvertiserIfFirstDisconnects(t *testing.T) {
+	a := NewNode(Config{ID: "a", HeartbeatInterval: time.Second})
+	defer a.Close()
+	b := NewNode(Config{ID: "b", HeartbeatInterval: time.Second})
+	defer b.Close()
+	c := NewNode(Config{ID: "c", HeartbeatInterval: time.Second})
+	defer c.Close()
+	connectNodes(t, a, c)
+	connectNodes(t, b, c)
+	// Store the delta at the backup responder without delivering it
+	// before the HAVE announcements.
+	wire, err := encodeDelta("have", 1, []byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := decodeDelta(wire)
+	b.seqMu.Lock()
+	b.history[1] = historyEntry{delta: d, wire: wire}
+	b.highSeq = 1
+	b.seqMu.Unlock()
+	c.mu.Lock()
+	first, second := c.peers["a"], c.peers["b"]
+	c.mu.Unlock()
+	c.receiveHave(first, wire[:10+len(d.ID)])
+	c.receiveHave(second, wire[:10+len(d.ID)])
+	a.Close()
+	eventually(t, 500*time.Millisecond, func() bool { return c.LastSequence() == 1 })
+}
