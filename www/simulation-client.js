@@ -59,10 +59,12 @@ export function startSimulationClock(readTick, update, { requestFrame, wakeChann
           checking = true;
           // Use short tasks through the last display interval. An async timer
           // can resume a full display pulse late if the final frame is skipped.
-          // Only the last wall-clock millisecond can expire within this slice.
-          const yieldAt = performance.now() + clockCheckSlice;
-          while (performance.now() < yieldAt) {
-            if (remaining <= 1 && Date.now() >= due) { wake(); return; }
+          // Only the last wall-clock millisecond can expire within a short check.
+          if (remaining <= 1) {
+            const yieldAt = performance.now() + clockCheckSlice;
+            while (performance.now() < yieldAt) {
+              if (Date.now() >= due) { wake(); return; }
+            }
           }
           postClockCheck(checkDeadline);
         }

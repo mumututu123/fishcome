@@ -327,7 +327,7 @@ test('同一条唤醒消息内读到到期时刻，不再往页面排一条消�
   assert.deepEqual(updates, [1500]);
 });
 
-test('最后一毫秒之前，每条唤醒消息只读一次系统时钟', t => {
+test('最后一毫秒之前，唤醒任务只读取一次到期时间就交回页面', t => {
   let now = 1000, elapsed = 0, wallReads = 0, messages = 0;
   const timers = [], updates = [], port1 = {};
   t.mock.method(Date, 'now', () => { wallReads++; return now; });
@@ -342,8 +342,10 @@ test('最后一毫秒之前，每条唤醒消息只读一次系统时钟', t => 
   assert.equal(messages, 1);
   now = 1498;
   wallReads = 0;
+  const beforeCheck = elapsed;
   port1.onmessage();
   assert.equal(wallReads, 1);
+  assert.equal(elapsed, beforeCheck, '最后一毫秒前无需读取高精度时钟或占住页面');
   assert.equal(messages, 2);
   assert.deepEqual(updates, []);
 
