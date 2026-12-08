@@ -62,6 +62,17 @@ export class SeaFrames {
     this.refresh();
   }
 
+  rebase(tick) {
+    this.clearCommit();
+    this.reservedAfterTick = undefined;
+    this.freshStep = false;
+    if (tick < this.settledTick) {
+      this.settledTick = tick;
+      this.resume = undefined;
+      this.sampleTick = undefined;
+    }
+  }
+
   waitForCommit(id, now = performance.now()) {
     if (!(this.rate * this.step > 1000) || 1000 / this.rate <= presentationBudget) return;
     // Let the new positions use the due frame. Keep the previous positions

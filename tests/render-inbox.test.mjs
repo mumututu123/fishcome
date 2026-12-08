@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RenderInbox } from '../www/render-inbox.js';
 import { RenderClient } from '../www/render-client.js';
+import { Renderer } from '../www/renderer.js';
 import { renderBase, renderEdits, renderMerge } from '../www/render-view.js';
 import { friendSignals, hasFriendSecret } from '../www/easter-eggs.js';
 import { expandSimulationPatch } from '../www/simulation-delta.js';
@@ -106,6 +107,36 @@ function inbox() {
   }
   return { queue, applied, prepared, offer };
 }
+
+test('独立画布换到较早的世界时，首个新鱼位仍可使用当前个人帧', async t => {
+  let now = 0, frame;
+  const drawn = [];
+  const globals = { onmessage: undefined, postMessage() {}, requestAnimationFrame(callback) { frame = callback; return 1; } };
+  for (const [key, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    t.after(() => { if (previous) Object.defineProperty(globalThis, key, previous); else delete globalThis[key]; });
+  }
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Renderer.prototype, 'draw', function (world) {
+    this.cellIndex(world).advance(Infinity);
+    drawn.push([world.data.tick, now]);
+  });
+  await import('../www/render-owner.js');
+  const send = data => globalThis.onmessage({ data });
+  const canvas = { getContext: () => ({ setTransform() {} }) };
+  send({ canvas, view: { dimensions: { width: 100, height: 100, dpr: 1 }, frameRate: 30 }, generation: 1, base: { tick: 5000 } });
+  frame(now);
+  now = 6;
+  send({ generation: 2, base: { tick: 500 } });
+  assert.deepEqual(drawn, [[5000, 0]], '切换基准本身仍等待正常画帧');
+  send({ generation: 2, changes: { values: { tick: 1000 }, tables: {} }, startedAt: performance.timeOrigin + now });
+  await Promise.resolve();
+  assert.deepEqual(drawn, [[5000, 0], [1000, 6]]);
+  now = 1000 / 30;
+  frame(now);
+  assert.deepEqual(drawn, [[5000, 0], [1000, 6]], '提前呈现的新鱼位占用本次个人帧');
+});
 
 test('a prepared step remains private until its ordered page permission', () => {
   const { queue, applied, prepared, offer } = inbox();

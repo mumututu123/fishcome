@@ -90,7 +90,7 @@ onmessage = ({ data }) => {
   if (data.view) updateView(data.view);
   if (data.base) {
     generation = data.generation;
-    frames.clearCommit();
+    frames.rebase(data.base.tick);
     inbox.reset(generation);
     world = new World(data.base.tick, 'draw-owner', { populate: false });
     world.data = { ...world.data, ...data.base };
