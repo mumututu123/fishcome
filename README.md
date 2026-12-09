@@ -173,20 +173,32 @@
 
 构建需要 Go 1.25 或更高版本（零 CGO，`CGO_ENABLED=0`）。运行 `./build.ps1` 默认按当前系统构建（Windows 在 PowerShell 下生成 `dist/鱼来/鱼来.exe` 与 `fishcome-VERSION-windows.zip`，Linux 使用 `pwsh` 生成 `dist/鱼来/fishcome` 与 `fishcome-VERSION-linux-amd64.zip`），也可通过 `-TargetOS windows` 或 `-TargetOS linux` 指定目标系统。
 
-合并请求由 `Check` 工作流验证。正式发包由 `Release` 工作流处理。两者共用 Windows 和 Linux 的发行包验收步骤（Linux CI 强制执行 `CGO_ENABLED=1 go test -race ./...`）。将工作流和构建脚本提交、推送到 master 后，在要发布的提交上创建并推送版本标签，例如：
+自动化验证分为三层：
+
+- **Check（`PR Gate`）**：合并请求快检。仅修改白名单内的文档时走快速通道，仍检查 `README.md` 与 `验证记录.md` 是否存在。代码变更在 Windows 和 Linux 上运行 `npm test`、Go 短模式测试（`-short`，Linux 加 `-race`）、打包与热更新验收（Windows 另含历史 C# 启动器直升），以及全部 10 组浏览器端到端测试（含 `browser-webgl2.cjs --mode=functional`、`browser-fish-capacity.cjs 120 5` 和 `browser-creator-beads.cjs`）。
+- **Release（`release-gate` → `publish`）**：正式发版。原生版本（`native`）在 Windows 和 Linux 上运行全量 Go 测试（Linux 含 `-race`，另以非竞态模式运行 `TestMeshScale(200|500)`）、全部 10 组全量浏览器测试（WebGL2 416 帧采样、容量测试 `1000 10`），以及打包与热更新验收。支持可选 Ed25519 签名（`require-signing: 'false'`）。历史 C#（`legacy-csharp`）标签仅验证 Windows 包；历史 Go（`legacy-go`）标签保留全量 Go 与打包验收，不强制执行当时尚不存在的原生浏览器测试，两者均可重新发布。
+- **Deep Check**：仅手动触发（`workflow_dispatch`），在两种系统上运行全量 Go、浏览器及打包热更新验证，另在 Linux 上显式安装 Firefox，并以 `TIDE_REQUIRE_FIREFOX=1` 强制通过冒烟测试。
+
+将工作流和构建脚本提交、推送到 master 后，在要发布的提交上创建并推送版本标签，例如：
 
 ```powershell
 git tag v0.1.1
 git push origin v0.1.1
 ```
 
-两条工作流都在 Windows 和 Linux 上运行前端契约与渲染单元测试（`npm test`）与 `go test ./...`、编译启动器，再解压 ZIP 实际启动程序、校验所有网页资源，并用 Chromium 检查首次注册、弹窗、造鱼、下载名称、刷新恢复、双启动器原生联机与热更新流程（Windows 另含历史 C# 启动器直升热更新验收）。正式发行在验收全部通过后才上传发行包。用户按系统下载 Release 附件（Windows 为 `fishcome-VERSION-windows.zip`，完整解压后双击根目录「鱼来.exe」；Linux x64 为 `fishcome-VERSION-linux-amd64.zip`，完整解压后运行根目录「./fishcome」）；包内只包含程序和必需的 `www`（若配置了发行密钥则附带签名文件 `www/release.sig`），不含源码、测试或验证文档。用户手册可在 Release 说明中打开。ZIP 使用英文名称避免 GitHub 删除中文文件名前缀；发布说明与下载链接直接使用实际附件名称。更新时可通过游戏内热更新升级，或先退出旧启动器再运行新包，浏览器仍从原本的固定本地地址 `http://127.0.0.1:39241` 自动接续原身份与原生本地存档。
+发行包验收会解压 ZIP 实际启动程序、校验所有网页资源，并用 Chromium 检查首次注册、弹窗、造鱼、下载名称、刷新恢复、双启动器原生联机与热更新流程。正式发行仅上传已通过验收的发行包。用户按系统下载 Release 附件（Windows 为 `fishcome-VERSION-windows.zip`，完整解压后双击根目录「鱼来.exe」；Linux x64 为 `fishcome-VERSION-linux-amd64.zip`，完整解压后运行根目录「./fishcome」）；包内只包含程序和必需的 `www`（若配置了发行密钥则附带签名文件 `www/release.sig`），不含源码、测试或验证文档。用户手册可在 Release 说明中打开。ZIP 使用英文名称避免 GitHub 删除中文文件名前缀；发布说明与下载链接直接使用实际附件名称。更新时可通过游戏内热更新升级，或先退出旧启动器再运行新包，浏览器仍从原本的固定本地地址 `http://127.0.0.1:39241` 自动接续原身份与原生本地存档。
 
 也可在 GitHub 的 Actions → Release → Run workflow 中选择分支（通常为 master），填写版本标签直接发布，例如 `v0.1.1`。标签不存在时，工作流构建本次所选分支的提交，测试与打包通过后才自动创建标签和 Release，不用事先手工打标签。标签已存在时，工作流构建其对应的原提交；重复执行更新同名 ZIP 附件，不移动原标签。大小写 `v`／`V` 都支持，推荐使用小写。
 
 带后缀的版本（如 `v0.2.0-beta.1`）会发布为预发行版。发布使用 GitHub 自动提供的令牌，无需另配个人令牌。日常推送 master 不自动发布。修复工作流后请从 Run workflow 创建一次新运行；旧运行的 Re-run jobs 仍会使用旧版工作流。
 
-本地浏览器发布验证需先运行 `npm ci` 和 `npx playwright install chromium`；测试使用 Playwright 自带的 Chromium。可单独运行 `node --test tests/release-cleanup.test.cjs` 验证热更新后的测试进程清理，Windows 需要 `pwsh`。两条工作流也把清理测试单独列为一步。CI 会固定当前工作流的构建、验证工具，再切换发行标签代码；旧标签的旧验证脚本不会绕过新版检查。
+本地浏览器和发布验证需先运行 `npm ci` 和 `npx playwright install chromium`；测试默认使用 Playwright 自带的 Chromium。可单独运行 `node --test tests/release-cleanup.test.cjs` 验证热更新后的测试进程清理。Linux 需要 `pwsh`，Windows 统一验证入口使用 Windows PowerShell。CI 会固定当前工作流的构建、验证工具，再切换发行标签代码；旧标签的旧验证脚本不会绕过新版检查。
+
+本地验证提供三个独立入口：
+
+- `npm run verify:quick`：运行前端单测、进程清理、发版流程和打包单测，以及 Go 短模式测试。
+- `npm run verify:full`：运行前端、脚本与打包单测及全量 Go 测试，一次预编译启动器并执行全部 10 组功能模式浏览器测试。使用 `npm run verify:full -- --perf` 可运行完整 WebGL2 性能采样和千鱼容量测试。
+- `npm run verify:release`：重新构建并验证当前系统的发行包，运行热更新测试（Windows 含 C# 直升）；不替代 `verify:full` 或跨系统构建检查。完成后还需手动检查桌面托盘，并对正在运行的启动器执行 `node tests/served-ui.cjs`。
 
 本地可用 `./build.ps1 -Version 0.1.1 -OutputDirectory ./dist/release`（默认当前系统，可用 `-TargetOS windows` 或 `-TargetOS linux` 指定）构建，再用 `./scripts/test-release.ps1 -ArchivePath ./dist/fishcome-0.1.1-windows.zip` 或 `./scripts/test-release.ps1 -ArchivePath ./dist/fishcome-0.1.1-linux-amd64.zip` 在对应系统检查解压后的发行包（Windows 可用 PowerShell，Linux 使用 `pwsh`）。每次打包从独立的新目录收集文件，已有输出目录中的旧文件不会混进 ZIP。
 
@@ -198,7 +210,7 @@ Windows 默认构建时，如果已有 `dist/潮生` 兼容目录，构建会同
 - 前端渲染、协议解码与界面契约单元测试：`npm test`
 - 本机 50 → 200 → 500 组网、5,006 鱼模拟与多进程启动器集群故障切主一键验收：`powershell -ExecutionPolicy Bypass -File ./scripts/lan-scale-verify.ps1 -Mode local`
 - 真实办公内网多机分级探活与包下载验收：`powershell -ExecutionPolicy Bypass -File ./scripts/lan-scale-verify.ps1 -Mode lan -Peers http://10.x.x.1:39241,http://10.x.x.2:39241`
-- 原生 Playwright 浏览器回归（需先安装 Playwright Chromium，也可用 `TIDE_TEST_MODULES` 指向已有包）：`node tests/browser-smoke.cjs`、`node tests/browser-webgl2.cjs`、`node tests/browser-frame-rate.cjs`、`node tests/browser-migrate-native.cjs`、`node tests/browser-save.cjs`、`node tests/browser-diagnostics.cjs`、`node tests/browser-startup-reconnect.cjs`、`node tests/browser-archive-continuity.cjs`、`node tests/browser-fish-capacity.cjs 1000 10`（`TIDE_SKIP_FIREFOX=1` 可跳过 Firefox）。
+- 原生 Playwright 浏览器回归（也可用 `TIDE_TEST_MODULES` 指向已有包）：`node tests/browser-smoke.cjs`、`node tests/browser-webgl2.cjs`、`node tests/browser-frame-rate.cjs`、`node tests/browser-migrate-native.cjs`、`node tests/browser-save.cjs`、`node tests/browser-diagnostics.cjs`、`node tests/browser-startup-reconnect.cjs`、`node tests/browser-archive-continuity.cjs`、`node tests/browser-fish-capacity.cjs 1000 10`、`node tests/browser-creator-beads.cjs`（`TIDE_SKIP_FIREFOX=1` 可跳过 Firefox）。
 
 完整产品规格与 V2 可选增强池见 [鱼来世界开发规格.md](鱼来世界开发规格.md)；测试覆盖与已退役旧脚本映射见 [tasks/test-coverage-map.md](tasks/test-coverage-map.md)。
 
