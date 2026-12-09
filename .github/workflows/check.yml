@@ -1,35 +1,69 @@
 name: Check
 
 on:
-  pull_request:
+  pull_request: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.classify.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Classify PR changes
+        id: classify
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CHANGED_FILES_COUNT: ${{ github.event.pull_request.changed_files }}
+        run: |
+          ./scripts/ci-gate.ps1 -Action classify-pr -Repository $env:GITHUB_REPOSITORY -PullNumber ([int]$env:PULL_NUMBER) -ExpectedHeadSha $env:EXPECTED_HEAD_SHA -ChangedFilesCount ([int]$env:CHANGED_FILES_COUNT) -RepositoryPath . >> $env:GITHUB_OUTPUT
+
   release-selection:
+    needs: changes
+    if: needs.changes.outputs.mode == 'code'
     name: Test release selection
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 1
           persist-credentials: false
       - run: ./tests/release-workflow.ps1
         shell: pwsh
 
   verify:
+    needs: changes
+    if: needs.changes.outputs.mode == 'code'
     name: Verify (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
         target: [windows, linux]
     runs-on: ${{ matrix.target == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
-    timeout-minutes: 35
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
           path: tools
+          fetch-depth: 1
           persist-credentials: false
 
       - uses: ./tools/.github/actions/verify-package
@@ -37,6 +71,17 @@ jobs:
           source-ref: ${{ github.sha }}
           version: 0.0.0-ci
           target: ${{ matrix.target }}
+          go-short: 'true'
+
+      - name: Build shared browser test launcher
+        shell: pwsh
+        working-directory: source
+        run: |
+          $env:CGO_ENABLED = '0'
+          $launcher = Join-Path $env:RUNNER_TEMP $(if ($IsWindows) { 'fishcome-test-launcher.exe' } else { 'fishcome-test-launcher' })
+          go build -o $launcher ./launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Browser test launcher build failed' }
+          "TIDE_TEST_LAUNCHER=$launcher" >> $env:GITHUB_ENV
       - name: Verify migration from browser to native storage
         working-directory: source
         run: node tests/browser-migrate-native.cjs
@@ -48,7 +93,7 @@ jobs:
         run: node tests/browser-frame-rate.cjs
       - name: Verify WebGL2 and CPU fallback rendering in Chromium
         working-directory: source
-        run: node tests/browser-webgl2.cjs
+        run: node tests/browser-webgl2.cjs --mode=functional
       - name: Verify diagnostics and backup recovery in Chromium
         working-directory: source
         run: node tests/browser-diagnostics.cjs
@@ -60,9 +105,32 @@ jobs:
         run: node tests/browser-archive-continuity.cjs
       - name: Verify feeding, camera input and background steps in Chromium
         working-directory: source
-        run: node tests/browser-fish-capacity.cjs 1000 10
+        run: node tests/browser-fish-capacity.cjs 120 5
+      - name: Verify creator beads in Chromium
+        working-directory: source
+        run: node tests/browser-creator-beads.cjs
       - name: Verify native multi-node browser smoke in Chromium
         working-directory: source
         env:
           TIDE_SKIP_FIREFOX: '1'
         run: node tests/browser-smoke.cjs
+
+  pr-gate:
+    name: PR Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [changes, release-selection, verify]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check PR gate
+        shell: pwsh
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PR_MODE: ${{ needs.changes.outputs.mode }}
+          REL_SEL_RESULT: ${{ needs.release-selection.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: ./scripts/ci-gate.ps1 -Action pr-gate -ChangesResult $env:CHANGES_RESULT -Mode $env:PR_MODE -ReleaseSelectionResult $env:REL_SEL_RESULT -VerifyResult $env:VERIFY_RESULT

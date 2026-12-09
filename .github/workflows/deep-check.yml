@@ -1,0 +1,182 @@
+name: Deep Check
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  go-test-full:
+    name: Go & unit tests (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows, linux]
+    runs-on: ${{ matrix.target == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            scripts/packaging/go.sum
+      - name: Test hot-update process cleanup
+        run: node --test tests/release-cleanup.test.cjs
+      - name: Test release selection
+        run: ./tests/release-workflow.ps1
+      - name: Install JavaScript dependencies
+        run: npm ci
+      - name: Test game rules
+        run: npm test
+      - name: Check Go code
+        env:
+          RELEASE_TARGET: ${{ matrix.target }}
+        run: |
+          if ($env:RELEASE_TARGET -eq 'linux') {
+            $env:CGO_ENABLED = '1'
+            go test -race -timeout 20m ./...
+            if ($LASTEXITCODE -ne 0) { throw 'Go race tests failed' }
+            $env:CGO_ENABLED = '0'
+            go test -count=1 ./internal/mesh -run '^TestMeshScale(200|500)$'
+            if ($LASTEXITCODE -ne 0) { throw 'Go mesh scale tests failed' }
+          } else {
+            go test -p 1 -count=1 -timeout 20m ./...
+            if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
+          }
+          go -C scripts/packaging test ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging tests failed' }
+
+  package-verify:
+    name: Verify package (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows, linux]
+    runs-on: ${{ matrix.target == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: tools
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./tools/.github/actions/verify-package
+        with:
+          source-ref: ${{ github.sha }}
+          version: 0.0.0-deep
+          target: ${{ matrix.target }}
+          skip-unit-tests: 'true'
+
+  browser-e2e-full:
+    name: Browser E2E (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows, linux]
+    runs-on: ${{ matrix.target == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.mod
+            go.sum
+      - name: Install JavaScript dependencies
+        run: npm ci
+      - name: Install Chromium
+        run: |
+          $options = @()
+          if ($IsLinux) { $options += '--with-deps' }
+          npx playwright install chromium @options
+      - name: Build shared browser test launcher
+        run: |
+          $env:CGO_ENABLED = '0'
+          $launcher = Join-Path $env:RUNNER_TEMP $(if ($IsWindows) { 'fishcome-test-launcher.exe' } else { 'fishcome-test-launcher' })
+          go build -o $launcher ./launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Browser test launcher build failed' }
+          "TIDE_TEST_LAUNCHER=$launcher" >> $env:GITHUB_ENV
+      - name: Verify migration from browser to native storage
+        run: node tests/browser-migrate-native.cjs
+      - name: Verify browser checkpoint saves
+        run: node tests/browser-save.cjs
+      - name: Verify sea frame rate and camera controls
+        run: node tests/browser-frame-rate.cjs
+      - name: Verify WebGL2 and CPU fallback rendering in Chromium
+        run: node tests/browser-webgl2.cjs
+      - name: Verify diagnostics and backup recovery in Chromium
+        run: node tests/browser-diagnostics.cjs
+      - name: Verify startup and quiet reconnection in Chromium
+        run: node tests/browser-startup-reconnect.cjs
+      - name: Verify archive maintenance keeps background simulation running
+        run: node tests/browser-archive-continuity.cjs
+      - name: Verify feeding, camera input and background steps in Chromium
+        run: node tests/browser-fish-capacity.cjs 1000 10
+      - name: Verify creator beads in Chromium
+        run: node tests/browser-creator-beads.cjs
+      - name: Verify native multi-node browser smoke in Chromium
+        env:
+          TIDE_SKIP_FIREFOX: '1'
+        run: node tests/browser-smoke.cjs
+
+  firefox-smoke:
+    name: Firefox smoke (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.mod
+            go.sum
+      - name: Install JavaScript dependencies
+        run: npm ci
+      - name: Install Chromium and Firefox
+        run: npx playwright install --with-deps chromium firefox
+      - name: Build shared browser test launcher
+        run: |
+          $env:CGO_ENABLED = '0'
+          $launcher = Join-Path $env:RUNNER_TEMP $(if ($IsWindows) { 'fishcome-test-launcher.exe' } else { 'fishcome-test-launcher' })
+          go build -o $launcher ./launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Browser test launcher build failed' }
+          "TIDE_TEST_LAUNCHER=$launcher" >> $env:GITHUB_ENV
+      - name: Verify native multi-node browser smoke in Firefox
+        env:
+          TIDE_REQUIRE_FIREFOX: '1'
+        run: node tests/browser-smoke.cjs
