@@ -32,9 +32,39 @@ async function connect(page) { await page.locator('#connect').click(); await pag
 async function control(context, action) { const page = await context.newPage(); await page.goto(origin + '/welcome.html'); const result = await page.evaluate(action); await page.close(); return result; }
 async function expire(context) { await control(context, async () => { const { get, set } = await import('./storage.js'), checkpoint = await get('checkpoint'); checkpoint.lastOnlineAt = Date.now() - 240 * 3600000; await set('checkpoint', checkpoint); }); }
 async function count(page) { return page.evaluate(() => Object.keys(tide.world.data.chats).length); }
+async function checkPlacementModes() {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  try {
+    const page = await open(context, '投放测试'), banner = page.locator('#modeBanner');
+    const foodCount = () => page.evaluate(() => Object.values(tide.world.data.ops).filter(op => op.kind === 'food' && op.actor === tide.identity.actor).length);
+    const start = await foodCount();
+    await page.locator('#feed').click(); await page.locator('#placeFood').click();
+    assert(await banner.isVisible());
+    await page.mouse.click(650, 243);
+    assert(await banner.isVisible(), '投食后仍应保持投食模式');
+    await page.mouse.click(730, 243);
+    await page.waitForFunction(start => Object.values(tide.world.data.ops).filter(op => op.kind === 'food' && op.actor === tide.identity.actor).length === start + 2, start);
+    assert(await banner.isVisible(), '连续投食后仍应保持投食模式');
+    await page.keyboard.press('Escape'); assert.equal(await banner.isVisible(), false, 'Esc 应退出投食模式');
+    await page.locator('#feed').click(); await page.locator('#placeFood').click();
+    await page.mouse.click(730, 243, { button: 'right' }); assert.equal(await banner.isVisible(), false, '右键应退出投食模式');
+    for (const [kind, tool, size, x, y] of [['fish', '#makeFish', 15, 600, 370], ['scene', '#makeScene', 20, 950, 580]]) {
+      await page.locator(tool).click(); const grid = await page.locator('#gridCanvas').boundingBox();
+      await page.locator('#glyphInput').fill('oo'); await page.locator('#prepareBeads').click();
+      for (const column of [Math.floor(size / 2) + .5, Math.floor(size / 2) + 1.5]) {
+        await page.locator('[data-bead-id]').first().click();
+        await page.mouse.click(grid.x + column * grid.width / size, grid.y + (Math.floor(size / 2) + .5) * grid.height / size);
+      }
+      await page.locator('#placeDrawing').click(); assert(await banner.isVisible());
+      await page.mouse.click(x, y); assert.equal(await banner.isVisible(), false, `${kind} 投放后应退出投放模式`);
+      await page.waitForFunction(kind => Object.values(tide.world.data.ops).some(op => op.kind === kind && op.actor === tide.identity.actor), kind);
+    }
+  } finally { await context.close(); }
+}
 async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ executablePath: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', headless: true, timeout: 30000 });
+  await checkPlacementModes();
   const aContext = await browser.newContext({ viewport: { width: 1440, height: 900 } }), bContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   let a = await open(aContext, '聊天甲'), b;
   await a.locator('#makeFish').click(); const grid = await a.locator('#gridCanvas').boundingBox();
@@ -80,9 +110,16 @@ async function main() {
   await a.mouse.click(711, 675); await a.locator('#historyCards details summary').first().click();
   await a.waitForFunction(() => document.querySelector('.archivedChat')?.textContent.includes('海底🐟'));
   assert.equal(await a.locator('.archivedChat script').count(), 0); await a.locator('#closeHistory').click();
-  const points = await a.evaluate(() => Object.values(tide.world.data.chars).filter(cell => cell.chat && !(cell.x >= 610 && cell.x < 618 && cell.y >= Math.min(...tide.world.data.terrain.depths.slice(610, 618)) - 5)).map(cell => ({ id: cell.id, x: innerWidth / 2 + (cell.x - tide.view.camera.x + .5) * 18 * tide.view.scale, y: innerHeight / 2 + (cell.y - tide.view.camera.y + .5) * 18 * tide.view.scale })).filter(p => p.x > 350 && p.x < innerWidth - 100 && p.y > 180 && p.y < innerHeight - 110));
+  const points = await a.evaluate(() => Object.values(tide.world.data.chars).filter(cell => cell.chat && !(cell.x >= 610 && cell.x < 618 && cell.y >= Math.min(...tide.world.data.terrain.depths.slice(610, 618)) - 5)).map(cell => ({ id: cell.id, x: innerWidth / 2 + (cell.x - tide.view.camera.x + .5) * 18 * tide.view.scale, y: innerHeight / 2 + (cell.y - tide.view.camera.y + .5) * 18 * tide.view.scale })).filter(p => p.x > 350 && p.x < innerWidth - 100 && p.y > 180 && p.y < innerHeight - 110 && document.elementFromPoint(p.x, p.y)?.id === 'sea'));
   assert(points.length, '视口内没有可点击的聊天沉积'); let selectedMemory = false;
-  for (const point of points.slice(0, 20)) { await a.mouse.click(point.x, point.y); selectedMemory = await a.evaluate(id => tide.view.selected?.kind === 'scene' && tide.view.selected.cell === id, point.id); if (selectedMemory) break; }
+  for (const point of points.slice(0, 20)) {
+    if (!await a.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id === 'sea', point)) continue;
+    await a.mouse.click(point.x, point.y);
+    // A worker replies to canvas hit tests asynchronously; a click is not the reply.
+    try { await a.waitForFunction(id => tide.view.selected?.kind === 'scene' && tide.view.selected.cell === id, point.id, { timeout: 1000 }); selectedMemory = true; }
+    catch (error) { if (error.name !== 'TimeoutError') throw error; }
+    if (selectedMemory) break;
+  }
   assert(selectedMemory, '没有选中聊天沉积'); assert.equal(await a.locator('#sceneActions').isVisible(), false); assert((await a.locator('#objectFootnote').textContent()).includes('不能编辑'));
   await a.close(); await b.close(); await pause(300); a = await open(aContext); assert.equal(await a.evaluate(() => Object.values(tide.world.data.chars).filter(cell => cell.chat).length), expected);
   await a.locator('#connect').click(); const downloadPromise = a.waitForEvent('download'); await a.locator('#backup').click(); const download = await downloadPromise, backupBytes = fs.readFileSync(await download.path());

@@ -1,0 +1,697 @@
+{
+  "sha": "ccabcc652cb6912eab9159c4a495ef8365dee402",
+  "gitDirty": true,
+  "recordedAt": "2026-12-08T21:08:50.521021+00:00",
+  "environment": {
+    "host": "Windows amd64",
+    "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor",
+    "goToolchain": "go1.27.4",
+    "goMod": "1.25.0",
+    "node": "v25.2.0",
+    "webglRenderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+  },
+  "fish": 5006,
+  "segments": {
+    "fullStepGo": {
+      "test": "TestFullStep5000Latency",
+      "samples": 100,
+      "medianMs": 1.00285,
+      "p99Ms": 2.5049,
+      "medianGateMsExclusive": 1.5,
+      "p99GateMsExclusive": 3,
+      "status": "pass"
+    },
+    "swimGo": {
+      "benchmark": "BenchmarkSwim5000",
+      "iterations": 2677,
+      "msPerOp": 0.401672,
+      "bytesPerOp": 0,
+      "allocsPerOp": 0
+    },
+    "fcd1": {
+      "test": "TestStepDelta5006SizeAndLatency",
+      "compressedBytes": 11077,
+      "rawBytes": 69169,
+      "fish": 5006,
+      "encodeMs": 204.5376,
+      "maxCompressedBytes": 15000,
+      "status": "pass"
+    },
+    "fcp1Go": {
+      "test": "TestPoseFrame",
+      "encodeAndDecodeMedianUs": 175.15,
+      "gateUsExclusive": 1000,
+      "status": "pass"
+    },
+    "fcp1Frontend": {
+      "test": "tests/binary-feed.test.mjs",
+      "decodeMedianMs": 0.313,
+      "gateMsExclusive": 2,
+      "status": "pass"
+    },
+    "webgl2": {
+      "test": "tests/browser-webgl2.cjs",
+      "static2d": [
+        {
+          "fish": 5006,
+          "chars": 45054,
+          "width": 1920,
+          "height": 1080,
+          "dpr": 1.5,
+          "scale": 1,
+          "samples": 50,
+          "p50Ms": 0.6000000089406967,
+          "p95Ms": 0.7999999970197678,
+          "maxMs": 1.0999999940395355,
+          "meanMs": 0.6140000006556511,
+          "maxDrawCalls": 2,
+          "glyphs": 4316,
+          "atlasPages": 1
+        },
+        {
+          "fish": 5006,
+          "chars": 45054,
+          "width": 1920,
+          "height": 1080,
+          "dpr": 1.5,
+          "scale": 0.4,
+          "samples": 50,
+          "p50Ms": 1,
+          "p95Ms": 1.4000000059604645,
+          "maxMs": 1.800000011920929,
+          "meanMs": 1.0960000002384185,
+          "maxDrawCalls": 2,
+          "glyphs": 12504,
+          "atlasPages": 1
+        },
+        {
+          "fish": 5006,
+          "chars": 45054,
+          "width": 1920,
+          "height": 1080,
+          "dpr": 2,
+          "scale": 0.4,
+          "samples": 50,
+          "p50Ms": 1.2999999970197678,
+          "p95Ms": 1.5,
+          "maxMs": 1.699999988079071,
+          "meanMs": 1.2960000002384187,
+          "maxDrawCalls": 2,
+          "glyphs": 12504,
+          "atlasPages": 1
+        }
+      ],
+      "interpolated3d": {
+        "name": "5006 fish 3D interpolated submission at 1080p and DPR 1.5",
+        "pass": true,
+        "fish": 5006,
+        "width": 1920,
+        "height": 1080,
+        "dpr": 1.5,
+        "scale": 0.4,
+        "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+        "submit": {
+          "samples": 50,
+          "p50Ms": 1.2999999970197678,
+          "p95Ms": 1.6000000089406967,
+          "maxMs": 1.800000011920929,
+          "meanMs": 1.3300000008940698
+        },
+        "gpuCompleted": {
+          "samples": 50,
+          "p50Ms": 1.2999999970197678,
+          "p95Ms": 1.6000000089406967,
+          "maxMs": 1.800000011920929,
+          "meanMs": 1.3380000007152557
+        },
+        "finishWait": {
+          "samples": 50,
+          "p50Ms": 0,
+          "p95Ms": 0.09999999403953552,
+          "maxMs": 0.10000000894069672,
+          "meanMs": 0.007999999821186066
+        },
+        "maxDrawCalls": 18,
+        "glyphs": 12234
+      },
+      "dynamicHistoricalReplay": [
+        {
+          "fish": 5006,
+          "initialChars": 42545,
+          "finalChars": 42545,
+          "width": 1920,
+          "height": 1080,
+          "camera": {
+            "x": 60,
+            "y": 24
+          },
+          "cell": 18,
+          "dpr": 1.5,
+          "scale": 0.4,
+          "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+          "steadyInterpolated": {
+            "swimPaths": 911,
+            "visibleGlyphs": 11826,
+            "drawCalls": 2,
+            "cacheExtractionMs": {
+              "samples": 32,
+              "p50Ms": 0.3999999910593033,
+              "p95Ms": 0.7000000029802322,
+              "maxMs": 0.9000000059604645,
+              "meanMs": 0.39062500232830644
+            },
+            "drawSubmitMs": {
+              "samples": 32,
+              "p50Ms": 1.199999988079071,
+              "p95Ms": 1.7999999970197678,
+              "maxMs": 1.800000011920929,
+              "meanMs": 1.2062499998137355
+            },
+            "frameSubmitMs": {
+              "samples": 32,
+              "p50Ms": 1.5,
+              "p95Ms": 2.5,
+              "maxMs": 2.7000000029802322,
+              "meanMs": 1.596875002142042
+            },
+            "finishWaitMs": {
+              "samples": 32,
+              "p50Ms": 0,
+              "p95Ms": 0,
+              "maxMs": 0.10000000894069672,
+              "meanMs": 0.0031250002793967724
+            },
+            "gpuCompletedMs": {
+              "samples": 32,
+              "p50Ms": 1.5,
+              "p95Ms": 2.5,
+              "maxMs": 2.7000000029802322,
+              "meanMs": 1.6000000024214387
+            }
+          },
+          "poseReplayFrames": {
+            "revisions": 9,
+            "swimPaths": [
+              1780,
+              1496,
+              1480,
+              1454,
+              1513,
+              1357,
+              1513,
+              1475
+            ],
+            "visibleGlyphs": [
+              11824,
+              11828,
+              11808,
+              11809,
+              11810,
+              11810,
+              11828,
+              11829
+            ],
+            "poseReplayApplyMs": {
+              "samples": 8,
+              "p50Ms": 1.2000000029802322,
+              "p95Ms": 1.5999999940395355,
+              "maxMs": 1.5999999940395355,
+              "meanMs": 1.287499999627471
+            },
+            "swimMapPreparationMs": {
+              "samples": 8,
+              "p50Ms": 0.10000000894069672,
+              "p95Ms": 0.20000000298023224,
+              "maxMs": 0.20000000298023224,
+              "meanMs": 0.15000000037252903
+            },
+            "revisionRebuildMs": {
+              "samples": 8,
+              "p50Ms": 11.599999994039536,
+              "p95Ms": 13.700000002980232,
+              "maxMs": 13.700000002980232,
+              "meanMs": 11.674999998882413
+            },
+            "drawSubmitMs": {
+              "samples": 8,
+              "p50Ms": 1,
+              "p95Ms": 1.2000000029802322,
+              "maxMs": 1.2000000029802322,
+              "meanMs": 0.9875000007450581
+            },
+            "frameSubmitMs": {
+              "samples": 8,
+              "p50Ms": 12.599999994039536,
+              "p95Ms": 14.799999997019768,
+              "maxMs": 14.799999997019768,
+              "meanMs": 12.662499999627471
+            },
+            "finishWaitMs": {
+              "samples": 8,
+              "p50Ms": 0,
+              "p95Ms": 0,
+              "maxMs": 0,
+              "meanMs": 0
+            },
+            "gpuCompletedMs": {
+              "samples": 8,
+              "p50Ms": 12.599999994039536,
+              "p95Ms": 14.799999997019768,
+              "maxMs": 14.799999997019768,
+              "meanMs": 12.662499999627471
+            },
+            "totalReplayToGpuCompletedMs": {
+              "samples": 8,
+              "p50Ms": 14.299999997019768,
+              "p95Ms": 16.399999991059303,
+              "maxMs": 16.399999991059303,
+              "meanMs": 14.099999999627471
+            }
+          }
+        },
+        {
+          "fish": 5006,
+          "initialChars": 42545,
+          "finalChars": 42545,
+          "width": 1920,
+          "height": 1080,
+          "camera": {
+            "x": 60,
+            "y": 24
+          },
+          "cell": 18,
+          "dpr": 2,
+          "scale": 0.4,
+          "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+          "steadyInterpolated": {
+            "swimPaths": 911,
+            "visibleGlyphs": 11826,
+            "drawCalls": 2,
+            "cacheExtractionMs": {
+              "samples": 32,
+              "p50Ms": 0.20000000298023224,
+              "p95Ms": 0.5,
+              "maxMs": 0.5999999940395355,
+              "meanMs": 0.24687500158324838
+            },
+            "drawSubmitMs": {
+              "samples": 32,
+              "p50Ms": 2,
+              "p95Ms": 2.2000000029802322,
+              "maxMs": 4.5,
+              "meanMs": 1.824999999254942
+            },
+            "frameSubmitMs": {
+              "samples": 32,
+              "p50Ms": 2.1000000089406967,
+              "p95Ms": 2.4000000059604645,
+              "maxMs": 4.9000000059604645,
+              "meanMs": 2.0718750008381903
+            },
+            "finishWaitMs": {
+              "samples": 32,
+              "p50Ms": 0,
+              "p95Ms": 0,
+              "maxMs": 0.09999999403953552,
+              "meanMs": 0.003124999813735485
+            },
+            "gpuCompletedMs": {
+              "samples": 32,
+              "p50Ms": 2.1000000089406967,
+              "p95Ms": 2.4000000059604645,
+              "maxMs": 4.9000000059604645,
+              "meanMs": 2.075000000651926
+            }
+          },
+          "poseReplayFrames": {
+            "revisions": 9,
+            "swimPaths": [
+              1780,
+              1496,
+              1480,
+              1454,
+              1513,
+              1357,
+              1513,
+              1475
+            ],
+            "visibleGlyphs": [
+              11824,
+              11828,
+              11808,
+              11809,
+              11810,
+              11810,
+              11828,
+              11829
+            ],
+            "poseReplayApplyMs": {
+              "samples": 8,
+              "p50Ms": 0.7999999970197678,
+              "p95Ms": 9.699999988079071,
+              "maxMs": 9.699999988079071,
+              "meanMs": 1.849999999627471
+            },
+            "swimMapPreparationMs": {
+              "samples": 8,
+              "p50Ms": 0.09999999403953552,
+              "p95Ms": 0.10000000894069672,
+              "maxMs": 0.10000000894069672,
+              "meanMs": 0.06249999813735485
+            },
+            "revisionRebuildMs": {
+              "samples": 8,
+              "p50Ms": 12.600000008940697,
+              "p95Ms": 13.600000008940697,
+              "maxMs": 13.600000008940697,
+              "meanMs": 12.412500005215406
+            },
+            "drawSubmitMs": {
+              "samples": 8,
+              "p50Ms": 0.8999999910593033,
+              "p95Ms": 3.2999999970197678,
+              "maxMs": 3.2999999970197678,
+              "meanMs": 1.2749999947845936
+            },
+            "frameSubmitMs": {
+              "samples": 8,
+              "p50Ms": 13.700000002980232,
+              "p95Ms": 15.600000008940697,
+              "maxMs": 15.600000008940697,
+              "meanMs": 13.6875
+            },
+            "finishWaitMs": {
+              "samples": 8,
+              "p50Ms": 0,
+              "p95Ms": 0.10000000894069672,
+              "maxMs": 0.10000000894069672,
+              "meanMs": 0.03750000149011612
+            },
+            "gpuCompletedMs": {
+              "samples": 8,
+              "p50Ms": 13.799999997019768,
+              "p95Ms": 15.600000008940697,
+              "maxMs": 15.600000008940697,
+              "meanMs": 13.725000001490116
+            },
+            "totalReplayToGpuCompletedMs": {
+              "samples": 8,
+              "p50Ms": 14.799999997019768,
+              "p95Ms": 20.799999997019768,
+              "maxMs": 20.799999997019768,
+              "meanMs": 15.637499999254942
+            }
+          }
+        }
+      ],
+      "notes": "Static warm-cache timings are synchronous extraction + WebGL2 draw submission only. Dynamic frames report synchronous submit, gl.finish() wait, and elapsed time through GPU completion separately; historical pose frames also report frozen pose application, swim map preparation and revision rebuild; Go step timing is measured separately. No metric includes compositor presentation.",
+      "staticGateMsExclusive": 2,
+      "resultCount": 15,
+      "passed": 15
+    }
+  },
+  "comparisonM0Pre": {
+    "path": "tasks/baseline-m0-pre.json",
+    "sha": "ccabcc652cb6912eab9159c4a495ef8365dee402",
+    "recordedAt": "2026-12-08T06:48:10.119Z",
+    "fish": 2000,
+    "chars": 18000,
+    "mode": "quick",
+    "segments": {
+      "simDirectNode": {
+        "samples": 8,
+        "p50Ms": 36.64,
+        "p95Ms": 43.34,
+        "p99Ms": 43.34,
+        "maxMs": 43.34
+      },
+      "simHourCrossingMs": 80.65,
+      "simWorkerChromium": {
+        "samples": 8,
+        "p50Ms": 4.3,
+        "p95Ms": 9.5,
+        "p99Ms": 9.5,
+        "maxMs": 9.5
+      },
+      "encodeGzipOnly": {
+        "fullJsonBytes": 7500423,
+        "fullGzipBytes": 231909,
+        "fullEncodeMs": 94.29,
+        "deltaJsonBytes": 1663410,
+        "deltaGzipBytes": 64409,
+        "deltaEncodeMs": 39.71
+      },
+      "renderCpu2dDpr15": {
+        "samples": 6,
+        "p50Ms": 1.7,
+        "p95Ms": 4,
+        "p99Ms": 4,
+        "maxMs": 4
+      },
+      "renderCpu3dDpr15": {
+        "samples": 5,
+        "p50Ms": 54.1,
+        "p95Ms": 55,
+        "p99Ms": 55,
+        "maxMs": 55
+      },
+      "rafFrameIntervalMs": {
+        "samples": 6,
+        "p50Ms": 16.6,
+        "p95Ms": 16.7,
+        "p99Ms": 16.7,
+        "maxMs": 16.7
+      }
+    },
+    "comparability": "M0 pre is a 2,000-fish synthetic quick run of the JS/WASM engine and CPU renderer. M3 is a 5,006-fish Go/native protocol and WebGL2 run; workload, codec, rendering backend, percentile sample counts and metric definitions differ. Compare nominal measurements side by side; no like-for-like speedup claim."
+  },
+  "release": {
+    "wwwFilesBeforeCleanup": 97,
+    "wwwFilesAfterCleanup": 62,
+    "removedWwwFiles": 35,
+    "preCleanupZipNote": "Sizes of the ZIPs already present in dist before the cleanup. They were not rebuilt from the pre-cleanup source in this task, so package deltas can include a differing prior executable. Both final ZIPs were rebuilt and CRC-checked; Windows was launched and browser-tested, Linux was cross-built and inspected, not executed on this Windows host.",
+    "packages": {
+      "windows": {
+        "file": "fishcome-0.1.1-windows.zip",
+        "preCleanupExistingZipBytes": 5225434,
+        "postCleanupZipBytes": 5034941,
+        "changeBytes": -190493,
+        "wwwFiles": 62,
+        "wwwUncompressedBytes": 567492,
+        "legacyStubBytes": {
+          "www/network.js": 31,
+          "www/storage.js": 31
+        },
+        "zipCRC": "pass",
+        "GOOS": "windows",
+        "GOARCH": "amd64",
+        "CGO_ENABLED": 0
+      },
+      "linux-amd64": {
+        "file": "fishcome-0.1.1-linux-amd64.zip",
+        "preCleanupExistingZipBytes": 4919266,
+        "postCleanupZipBytes": 5740660,
+        "changeBytes": 821394,
+        "wwwFiles": 62,
+        "wwwUncompressedBytes": 567492,
+        "legacyStubBytes": {
+          "www/network.js": 31,
+          "www/storage.js": 31
+        },
+        "zipCRC": "pass",
+        "GOOS": "linux",
+        "GOARCH": "amd64",
+        "CGO_ENABLED": 0
+      }
+    }
+  },
+  "historicalShadow": {
+    "source": "Actual scripts/shadow-export.mjs output before removing the legacy engine. Deterministic gzip (level 9, mtime 0); full replay is consecutive JSON values, not a JSON array.",
+    "sourceWorktreeDirty": true,
+    "fullScenarioSteps": 100,
+    "denseScenarioSteps": 100,
+    "checkpointDifferences": 0,
+    "files": {
+      "shadow-breeding.json.gz": {
+        "gzipBytes": 5407,
+        "gzipMtime": 0,
+        "sha256": "b8dbbcce3eede188d3744797e198c44727b609e530ef5a11cbd30e5f7f97cbeb"
+      },
+      "shadow-ecology.json.gz": {
+        "gzipBytes": 124418,
+        "gzipMtime": 0,
+        "sha256": "e7173385a2634ed14e6e459087313277cf4b1a2b9e95011e71b5d0b9b8238c72"
+      },
+      "shadow-feeding.json.gz": {
+        "gzipBytes": 4657,
+        "gzipMtime": 0,
+        "sha256": "5e745854fff250a340807b3a638be6b7f44ed855031b0ca22c80e72d82bc348e"
+      },
+      "shadow-full.json.gz": {
+        "gzipBytes": 48992721,
+        "gzipMtime": 0,
+        "sha256": "7ea21e05a42a42e33bc62661d69b4875ad8549bbbc011d39b537eec4ca998bcf"
+      },
+      "shadow-life.json.gz": {
+        "gzipBytes": 145578,
+        "gzipMtime": 0,
+        "sha256": "95b41497a617952da4e5f0f00d9293fef6a20153bca8bd57747dd7ddfb68ba59"
+      },
+      "shadow-population.json.gz": {
+        "gzipBytes": 167525,
+        "gzipMtime": 0,
+        "sha256": "e9b1428090647fd434eacacf4f38ef4431abf608dc2e94f507c2afc77d4b6b06"
+      },
+      "shadow-swim.json.gz": {
+        "gzipBytes": 10872,
+        "gzipMtime": 0,
+        "sha256": "5ea13e9cb7f88afe1ba0f09faddb727ac2e6d65a3968127ede5a49ae59602bb9"
+      }
+    }
+  },
+  "verification": [
+    {
+      "command": "go test -p 1 ./internal/... ./launcher/...",
+      "exitCode": 0,
+      "result": "6 packages: crypto, mesh, profile, sim, store, launcher"
+    },
+    {
+      "command": "npm.cmd test",
+      "exitCode": 0,
+      "result": "251 passed; 0 failed; 0 skipped"
+    },
+    {
+      "command": "powershell -ExecutionPolicy Bypass -File ./build.ps1",
+      "exitCode": 0,
+      "result": "Windows amd64, CGO_ENABLED=0"
+    },
+    {
+      "command": "powershell -ExecutionPolicy Bypass -File ./build.ps1 -TargetOS linux -OutputDirectory ./dist/release-linux -ArchiveDirectory ./dist",
+      "exitCode": 0,
+      "result": "Linux amd64, CGO_ENABLED=0"
+    },
+    {
+      "command": "powershell -ExecutionPolicy Bypass -File ./scripts/test-release.ps1 -ArchivePath ./dist/fishcome-0.1.1-windows.zip",
+      "exitCode": 0,
+      "result": "Extracted package startup, native two-node merge/chat, creation/billing, reload, portable ZIP"
+    },
+    {
+      "command": "node tests/hot-update-legacy-windows.cjs",
+      "exitCode": 0,
+      "result": "Historical C# launcher upgraded in place; fish, quota, invite preserved"
+    },
+    {
+      "command": "node tests/hot-update-launcher.cjs",
+      "exitCode": 0,
+      "result": "LAN, transaction, join bytes, host guard, rollback, prerelease"
+    },
+    {
+      "command": "node tests/hot-update.cjs",
+      "exitCode": 0,
+      "result": "Browser upgrade, automatic reload, data and join preservation, replacement failure rollback"
+    },
+    {
+      "command": "node tests/browser-migrate-native.cjs",
+      "exitCode": 0,
+      "result": "Interrupted retry, tamper rejection, exact state/gzip bytes, idempotent, original IndexedDB intact"
+    },
+    {
+      "command": "node tests/browser-webgl2.cjs",
+      "exitCode": 0,
+      "result": "15/15 renderer regressions plus live application verification; static timing gates passed"
+    },
+    {
+      "command": "$env:TIDE_SKIP_FIREFOX='1'; node tests/browser-smoke.cjs",
+      "exitCode": 0,
+      "result": "Chromium passed ten native flows, no errors; Firefox skipped by configuration"
+    },
+    {
+      "command": "node tests/browser-frame-rate.cjs",
+      "exitCode": 0,
+      "result": "WebGL2/CPU in 2D/3D at 2/30/60 FPS; camera/follow/visibility and desktop/mobile controls passed"
+    }
+  ],
+  "frameRateMeasuredFps": {
+    "webgl2_2d": [
+      2.0,
+      30.0,
+      61.1
+    ],
+    "webgl2_3d": [
+      2.0,
+      32.0,
+      59.8
+    ],
+    "cpu_2d": [
+      2.0,
+      32.0,
+      60.3
+    ],
+    "cpu_3d": [
+      2.0,
+      32.0,
+      61.6
+    ]
+  },
+  "earlierRuns": {
+    "shadowLatencyMedianMs": 1.50275,
+    "shadowLatencyP99Ms": 2.516,
+    "note": "Early frozen replay had zero differences, but its latency gate narrowly failed. Full package test subsequently passed twice with unchanged thresholds.",
+    "webgl2Static2d": [
+      {
+        "fish": 5006,
+        "chars": 45054,
+        "width": 1920,
+        "height": 1080,
+        "dpr": 1.5,
+        "scale": 1,
+        "samples": 50,
+        "p50Ms": 0.5,
+        "p95Ms": 0.7999999970197678,
+        "maxMs": 0.7999999970197678,
+        "meanMs": 0.5639999988675117,
+        "maxDrawCalls": 2,
+        "glyphs": 4316,
+        "atlasPages": 1
+      },
+      {
+        "fish": 5006,
+        "chars": 45054,
+        "width": 1920,
+        "height": 1080,
+        "dpr": 1.5,
+        "scale": 0.4,
+        "samples": 50,
+        "p50Ms": 1.300000011920929,
+        "p95Ms": 2,
+        "maxMs": 2.2000000029802322,
+        "meanMs": 1.4100000008940696,
+        "maxDrawCalls": 2,
+        "glyphs": 12504,
+        "atlasPages": 1
+      },
+      {
+        "fish": 5006,
+        "chars": 45054,
+        "width": 1920,
+        "height": 1080,
+        "dpr": 2,
+        "scale": 0.4,
+        "samples": 50,
+        "p50Ms": 1.7999999970197678,
+        "p95Ms": 2.300000011920929,
+        "maxMs": 2.5999999940395355,
+        "meanMs": 1.8699999997019767,
+        "maxDrawCalls": 2,
+        "glyphs": 12504,
+        "atlasPages": 1
+      }
+    ],
+    "webgl2FailedCases": [
+      "5006 fish at DPR 1.5, zoom 0.4",
+      "5006 fish at DPR 2, zoom 0.4"
+    ],
+    "webgl2Note": "First run loaded the large frozen replay before static measurements. Second run deferred that independent dynamic fixture until after static gates; static fish/body workload, sample counts and thresholds were unchanged."
+  },
+  "notRun": "Linux native execution/race CI and Firefox smoke are outside the requested local verification commands. The coverage map records remaining native automatic archive eviction, orphan-pruning and checkpoint-picture gaps; historical browser/benchmark programs requiring retired modules belong to their old checkout."
+}

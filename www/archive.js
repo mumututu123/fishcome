@@ -1,6 +1,5 @@
 import { chooseReferral } from './referral.js';
 import { mergeTravel } from './fish-status.js';
-import { simulationWillApply, simulationApplied, subscribeSimulationChanges } from './simulation-changes.js';
 
 export const ARCHIVE = Object.freeze({ age: 7 * 86400000, period: 86400000, threshold: 8 * 1024 * 1024, chunkSize: 256 * 1024, maxChunk: 1024 * 1024, fragmentSize: 384 * 1024, maxRecord: 32 * 1024 * 1024 });
 const compactableFields = ['ops', 'chars', 'breeding', 'travel', 'chats'];
@@ -59,23 +58,6 @@ function finish(iterator) {
   return result.value;
 }
 export function archiveDependencies(data) { return finish(scanArchiveDependencies(data)); }
-// Planning, comparison with durable rows and removal may see the same live
-// world. Share its dependencies only for the lifetime of this archive.
-export function observeArchiveDependencies(world) {
-  let retained, revision = 0;
-  const close = subscribeSimulationChanges(target => {
-    if (target === world) { retained = undefined; revision++; }
-  });
-  const read = () => retained ??= archiveDependencies(world.data);
-  function* scan() {
-    if (retained) return retained;
-    const before = revision, keep = yield* scanArchiveDependencies(world.data);
-    // An edit during a yielded traversal invalidates its cut. The synchronous
-    // read also bounds completion when inputs keep arriving.
-    return before === revision ? retained = keep : read();
-  }
-  return { read, scan, close };
-}
 function* archiveCandidates(data, now, pressure, dependencies) {
   const cutoff = now - (pressure ? ARCHIVE.period : ARCHIVE.age);
   const records = Object.fromEntries(ARCHIVE_FIELDS.map(field => [field, {}]));
@@ -114,11 +96,7 @@ export function archivePlanAsync(data, now, { pressure = false, dependencies } =
 export function reachesArchiveThreshold(data, limit = ARCHIVE.threshold) {
   function* measure() {
     let bytes = 2, fields = 0, rows = 0;
-    const buffer = new Uint8Array(8192);
-    const length = (text = '') => {
-      const { read, written } = encoder.encodeInto(text, buffer);
-      return read === text.length ? written : encoder.encode(text).length;
-    };
+    const length = s => encoder.encode(s).length;
     for (const [field, value] of Object.entries(data)) {
       if (value === undefined) continue;
       bytes += length(json(field)) + 1 + (fields++ > 0 ? 1 : 0);
@@ -148,6 +126,14 @@ function description(raw, id, size) {
   const result = { id, version: 1, rawSize: size, counts: Object.fromEntries(Object.keys(raw.records).map(f => [f, Object.keys(raw.records[f]).length])), chatMin: times.length ? Math.min(...times) : null, chatMax: times.length ? Math.max(...times) : null };
   if (raw.fragment) { const { data, ...fragment } = raw.fragment; result.fragment = fragment; if (!fragment.index) result.counts[fragment.field] = 1; } return result;
 }
+// Native manifests may order map members differently from the compressed
+// browser records. Every field and value must still agree with the content.
+function matchesManifest(expected, actual) {
+  if (expected === actual) return true;
+  return !!expected && !!actual && typeof expected === 'object' && typeof actual === 'object' && !Array.isArray(actual) &&
+    Object.keys(expected).length === Object.keys(actual).length &&
+    Object.keys(expected).every(key => Object.hasOwn(actual, key) && matchesManifest(expected[key], actual[key]));
+}
 export async function encodeArchive(records, roots, fragment) {
   const referenced = new Set(); for (const op of Object.values(records.ops || {})) { for (const root of op.roots || []) referenced.add(root); if (op.genesis) referenced.add(op.genesis); }
   for (const cell of Object.values(records.chars || {})) { if (cell.wild?.origin) referenced.add(cell.wild.origin); if (cell.plankton?.seed) referenced.add(cell.plankton.seed); if (cell.ghost?.seed) referenced.add(cell.ghost.seed); for (const e of cell.path || []) if (e.reason === 'legendBurn') referenced.add(e.seed); }
@@ -165,7 +151,7 @@ export async function decodeArchive(encoded, manifest) {
   if (size !== manifest.rawSize || await archiveHash(bytes) !== manifest.id) throw new Error('归档内容哈希不符');
   const raw = JSON.parse(decoder.decode(bytes)); if (raw.version !== 1 || !raw.roots || !raw.records || ARCHIVE_FIELDS.slice(0, 5).some(f => !raw.records[f]) || Object.keys(raw.records).some(f => !ARCHIVE_FIELDS.includes(f) || !raw.records[f] || typeof raw.records[f] !== 'object' || Array.isArray(raw.records[f]))) throw new Error('归档内容无效');
   if (raw.fragment) { const f = raw.fragment; if (!ARCHIVE_FIELDS.includes(f.field) || typeof f.id !== 'string' || f.id.length > 512 || !/^[0-9a-f]{64}$/.test(f.hash) || !Number.isInteger(f.index) || !Number.isInteger(f.total) || f.index < 0 || f.index >= f.total || f.total > Math.ceil(ARCHIVE.maxRecord / ARCHIVE.fragmentSize) || unbase64(f.data).length > ARCHIVE.fragmentSize) throw new Error('归档分片无效'); }
-  if (!same(description(raw, manifest.id, size), manifest)) throw new Error('归档目录与内容不符'); for (const field of ARCHIVE_FIELDS) raw.records[field] ||= {}; return raw;
+  if (!matchesManifest(description(raw, manifest.id, size), manifest)) throw new Error('归档目录与内容不符'); for (const field of ARCHIVE_FIELDS) raw.records[field] ||= {}; return raw;
 }
 export async function archiveChunks(records, roots) {
   const chunks = []; let batch = Object.fromEntries(ARCHIVE_FIELDS.map(f => [f, {}])), bytes = 0;
@@ -397,14 +383,10 @@ export async function prepareCompaction(world, store, dependencies) {
     }
     const fields = Object.entries(removed);
     if (!fields.length) return;
-    const patch = { values: {}, tables: Object.fromEntries(fields.map(([field, ids]) =>
-      [field, { set: [], remove: ids, addedCount: 0, removedCount: ids.length }])) };
-    simulationWillApply(world, patch);
     for (const [field, ids] of fields) {
       for (const id of ids) delete world.data[field][id];
     }
-    world.dirty = true; world.foodRevision++;
-    simulationApplied(world, patch);
+    world.dirty = true;
     return removed;
   };
 }

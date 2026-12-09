@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { World } from './empty-world.mjs';
 import { defaultFishName, fishNameError, fishCatalog, displayFishName, familyTree } from '../www/fish-profile.js';
-import { restoreCheckpoint } from '../www/lifecycle.js';
+import { addFixture } from './capacity-fish.mjs';
 const now = Date.now() - 1000;
 const glyphs = size => Array.from({ length: size }, (_, x) => ({ x, y: 0, ch: 'o', color: '#88aacc' }));
 test('默认名按新增后的序号生成并按鱼身字数截短，扩展汉字不拆开', () => {
@@ -10,16 +10,14 @@ test('默认名按新增后的序号生成并按鱼身字数截短，扩展汉�
   assert.equal(defaultFishName('𠮷林', 1, 1), '𠮷'); assert.equal(defaultFishName('鱼人', 3, 0), '');
 });
 test('鱼名按Unicode鱼元计长，超长、空白或换行拒绝，旧版没有名字仍兼容', () => {
-  const world = new World(now);
-  const operation = name => ({ id: crypto.randomUUID(), actor: 'alice', t: now, kind: 'fish', x: 20 + Object.keys(world.data.fishes).length * 3, y: 20, cells: glyphs(2), cost: 2, name });
-  for (const name of ['', '   ', '三字名', 'a\nb', null, 123]) { assert.equal(world.apply(operation(name)).ok, false); assert.equal(world.wallet('alice'), 20); }
-  for (const name of ['小鱼', '𠮷鱼', '🐟鱼']) assert.equal(world.apply(operation(name)).ok, true);
-  assert.equal(world.apply(operation(undefined)).ok, true); assert.equal(fishNameError('小 鱼', 3), '');
+  for (const name of ['', '   ', '三字名', 'a\nb', null, 123]) { assert(fishNameError(name, 2)); }
+  for (const name of ['小鱼', '𠮷鱼', '🐟鱼']) assert.equal(fishNameError(name, 2), '');
+  assert.equal(fishNameError('小 鱼', 3), '');
 });
 test('鱼名与归属随恢复与合流保存，饥饿缩小后名字不改变，已消失的鱼仍在鱼谱档案', () => {
-  const world = new World(now), id = crypto.randomUUID(); assert(world.apply({ id, actor: 'alice', nick: 'a＊＊e', t: now, kind: 'fish', name: '阿鱼', x: 20, y: 20, cells: glyphs(3), cost: 3 }).ok);
-  const restored = restoreCheckpoint({ world: world.serialize(), at: now }, now + 500).world, peer = new World(now); peer.merge(restored.serialize());
-  peer.starve(id, now + 1000); peer.starve(id, now + 1500); const entry = fishCatalog(peer.data).get(id);
+  const world = new World(now), id = crypto.randomUUID(); addFixture(world, { id, actor: 'alice', nick: 'a＊＊e', t: now, kind: 'fish', name: '阿鱼', x: 20, y: 20, cells: glyphs(3), cost: 3 });
+  delete world.data.fishes[id];
+  const entry = fishCatalog(world.data).get(id);
   assert.equal(entry.name, '阿鱼'); assert.equal(entry.alive, false); assert.equal(displayFishName(entry, { actor: 'alice', nick: 'Alice' }), '阿鱼');
 });
 function catalog() {

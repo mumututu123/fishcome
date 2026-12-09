@@ -4,9 +4,10 @@ export const WORLD_RULES = Object.freeze({
   "life": 4,
   "legends": 1,
   "feeding": 1,
-  "ecology": 2,
+  "ecology": 1,
   "population": 2,
-  "archives": 1
+  "archives": 1,
+  "transport": 2
 });
 
 export const RULES_VERSION = Object.values(WORLD_RULES).join('.');

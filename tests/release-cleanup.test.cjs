@@ -6,9 +6,23 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { cleanupReleaseFixtures } = require('./release-cleanup.cjs');
+const { makeZip, unpackZip } = require('./release-fixtures.cjs');
 
 const windows = process.platform === 'win32';
 const windowsOnly = { skip: !windows };
+
+test('发行测试夹具能在本机 PowerShell 解压归档', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fishcome-fixture-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const archive = path.join(root, 'fixture.zip');
+  const source = path.join(root, 'fixture.bin');
+  fs.writeFileSync(source, 'fixture');
+  makeZip(archive, [{ name: 'fixture.bin', source }, { name: 'www/test.txt', text: '鱼来' }]);
+  const unpacked = path.join(root, 'unpacked');
+  unpackZip(archive, unpacked);
+  assert.equal(fs.readFileSync(path.join(unpacked, 'fixture.bin'), 'utf8'), 'fixture');
+  assert.equal(fs.readFileSync(path.join(unpacked, 'www/test.txt'), 'utf8'), '鱼来');
+});
 
 function createFixtures(t) {
   const parent = fs.realpathSync(os.tmpdir());
@@ -24,7 +38,7 @@ function createFixtures(t) {
     if (fs.existsSync(root)) {
       assert.equal(fs.realpathSync(root), root);
       if (windows) {
-        execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
+        execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
           "$ErrorActionPreference = 'Stop'; Remove-Item -LiteralPath $env:TIDE_CLEANUP_TEST_ROOT -Recurse"], {
           env: { ...process.env, TIDE_CLEANUP_TEST_ROOT: root }, windowsHide: true
         });

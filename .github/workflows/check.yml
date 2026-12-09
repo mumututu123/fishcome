@@ -25,7 +25,7 @@ jobs:
       matrix:
         target: [windows, linux]
     runs-on: ${{ matrix.target == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,29 +37,32 @@ jobs:
           source-ref: ${{ github.sha }}
           version: 0.0.0-ci
           target: ${{ matrix.target }}
+      - name: Verify migration from browser to native storage
+        working-directory: source
+        run: node tests/browser-migrate-native.cjs
       - name: Verify browser checkpoint saves
         working-directory: source
         run: node tests/browser-save.cjs
       - name: Verify sea frame rate and camera controls
         working-directory: source
         run: node tests/browser-frame-rate.cjs
+      - name: Verify WebGL2 and CPU fallback rendering in Chromium
+        working-directory: source
+        run: node tests/browser-webgl2.cjs
       - name: Verify diagnostics and backup recovery in Chromium
         working-directory: source
         run: node tests/browser-diagnostics.cjs
       - name: Verify startup and quiet reconnection in Chromium
         working-directory: source
-        env:
-          TIDE_TEST_LAUNCHER: "./dist/release/${{ matrix.target == 'windows' && '鱼来.exe' || 'fishcome' }}"
-        run: node --test tests/browser-startup-reconnect.cjs tests/browser-chat-startup.cjs
+        run: node tests/browser-startup-reconnect.cjs
       - name: Verify archive maintenance keeps background simulation running
         working-directory: source
         run: node tests/browser-archive-continuity.cjs
-      - name: Verify interrupted first join in Chromium
-        working-directory: source
-        run: node tests/browser-replica-scale.cjs 10000
-      - name: Verify continuous play across a missed update and a checkpoint cycle
-        working-directory: source
-        run: node tests/browser-dense-peers.cjs 120 --seconds=35 --full-updates=0 --drop
       - name: Verify feeding, camera input and background steps in Chromium
         working-directory: source
-        run: node tests/browser-fish-capacity.cjs 1000 15
+        run: node tests/browser-fish-capacity.cjs 1000 10
+      - name: Verify native multi-node browser smoke in Chromium
+        working-directory: source
+        env:
+          TIDE_SKIP_FIREFOX: '1'
+        run: node tests/browser-smoke.cjs

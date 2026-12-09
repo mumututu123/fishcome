@@ -1,104 +1,127 @@
-const { spawn } = require('node:child_process');
-const { launcherPath } = require('./release-fixtures.cjs');
-const path = require('node:path');
-const fs = require('node:fs');
 const assert = require('node:assert/strict');
-const { chromium, firefox } = require(process.env.TIDE_TEST_MODULES ? path.join(process.env.TIDE_TEST_MODULES, 'playwright') : 'playwright');
-const project = path.resolve(__dirname, '..');
-const output = process.env.TIDE_TEST_OUTPUT || path.join(project, 'test-output');
-const pause = ms => new Promise(r => setTimeout(r, ms));
-const children = [], browsers = [], errors = [];
-async function until(check, description, timeout = 20000) { const until = Date.now() + timeout; let last; while (Date.now() < until) { try { const value = await check(); if (value) return value; } catch(e) { last = e; } await pause(200); } throw new Error(description + (last ? ': ' + last.message : '')); }
-async function helper(port) { const child = spawn(launcherPath, ['--headless', '--loopback', '--port', String(port)], { windowsHide: true, stdio: 'ignore' }); children.push(child); await until(async () => (await fetch(`http://127.0.0.1:${port}/health`)).ok, '启动器未就绪'); }
-async function browser(type) { const b = await type.launch({ headless: true, timeout: 30000, downloadsPath: output }); browsers.push(b); return b; }
-async function page(b, port, nick) { const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } }); const p = await ctx.newPage(); p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if(m.type() === 'error') errors.push(m.text()); }); await p.goto(`http://127.0.0.1:${port}`); await p.locator('#nickInput').fill(nick); await p.locator('#welcomeForm .primary').click(); await p.waitForFunction(() => window.tide); return p; }
-async function createFish(p, glyphs, x, y) { await p.locator('#makeFish').click(); const rect = await p.locator('#gridCanvas').boundingBox(); for (let i = 0; i < glyphs.length; i++) { await p.locator('#glyphInput').fill(glyphs[i]); await p.locator('#prepareBeads').click(); await p.locator('[data-bead-id]').first().click(); await p.mouse.click(rect.x + (7 + i + .5) * rect.width / 15, rect.y + 7.5 * rect.height / 15); } await p.locator('#placeDrawing').click(); await p.mouse.click(x, y); await until(async () => (await p.evaluate(() => window.tide.world.counts.fish)) >= 1, '鱼没有投放'); }
-async function connect(p, port) { await p.locator('#connect').click(); await p.locator('#peerUrl').fill(`http://127.0.0.1:${port}`); await p.locator('#connectionForm .primary').click(); }
-async function createScene(p) { const before = await p.evaluate(() => tide.world.counts.scene); await p.locator('#makeScene').click(); const g = await p.locator('#gridCanvas').boundingBox(); await p.locator('#glyphInput').fill('木木'); await p.locator('#prepareBeads').click(); for (const x of [10.5, 11.5]) { await p.locator('[data-bead-id]').first().click(); await p.mouse.click(g.x + x * g.width / 20, g.y + 10.5 * g.height / 20); } await p.locator('#placeDrawing').click(); await p.mouse.click(950, 580); await until(async () => (await p.evaluate(() => tide.world.counts.scene)) === before + 1, '造景未投放'); }
-async function feed(p, x) { await p.locator('#feed').click(); await p.locator('#placeFood').click(); await p.mouse.click(x, 243); await p.keyboard.press('Escape'); }
-async function reopen(ctx, port) { const p = await ctx.newPage(); p.on('pageerror', e => errors.push(e.message)); await p.goto(`http://127.0.0.1:${port}`); await p.waitForFunction(() => window.tide); return p; }
-async function ageCheckpoint(ctx, port, hours, legacy = false) {
-  // This page edits an isolated test profile without registering an online game node.
-  const p = await ctx.newPage(); await p.goto(`http://127.0.0.1:${port}/welcome.html`);
-  await p.evaluate(async ({ hours, legacy }) => {
-    const { get, set } = await import('./storage.js'), checkpoint = await get('checkpoint');
-    checkpoint.lastOnlineAt = Date.now() - hours * 3600000;
-    if (legacy) { checkpoint.at = checkpoint.lastOnlineAt; delete checkpoint.lastOnlineAt; }
-    await set('checkpoint', checkpoint);
-  }, { hours, legacy });
-  await p.close();
+const fs = require('node:fs');
+const { withNativeLaunchers, ready, connect, chat, draw, observePoses, pause, firefox } = require('./native-browser.cjs');
+const { zipEntry } = require('./zip-entry.cjs');
+
+async function until(check, message, timeout = 35000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) { if (await check()) return; await pause(200); }
+  assert.fail(message);
 }
-async function main() {
-  fs.mkdirSync(output, { recursive: true });
-  await helper(39081); await helper(39082); await helper(39083);
-  const first = await browser(chromium);
-  const second = await browser(chromium);
-  const a = await page(first, 39081, '浏览器甲'), b = await page(second, 39082, '浏览器乙');
-  await createFish(a, ['鱼', '口', '>'], 600, 370); await createFish(b, ['o', '='], 800, 450);
-  assert.equal(await a.evaluate(() => tide.balance()), 17); assert.equal(await b.evaluate(() => tide.balance()), 18);
-  await createScene(a); await createScene(b);
-  await connect(b, 39081);
-  await until(async () => (await a.evaluate(() => tide.world.counts.fish)) === 2 && (await b.evaluate(() => tide.world.counts.fish)) === 2, '两个世界没有合并', 30000);
-  assert.equal(await a.evaluate(() => tide.network.peers.length) >= 1, true);
-  await b.locator('#chatInput').fill('你好，中文鱼元世界 <script>不会执行</script>'); await b.locator('#chatForm button').click();
-  await until(async () => (await a.locator('#chatMessages').textContent()).includes('你好，中文鱼元世界'), '聊天未同步');
-  assert.equal((await a.locator('#chatMessages').textContent()).includes('浏览器乙'), true, '完整昵称没有显示');
-  await until(async () => (await b.evaluate(() => { const d = tide.world.data, cs = Object.values(d.chars).filter(c => c.kind === 'scene'); return cs.length === 4 && new Set(cs.map(c => `${d.scenes[c.entity].x + c.x},${d.scenes[c.entity].y + c.y}`)).size === 4; })), '合流造景重叠');
-  const before = await a.evaluate(() => tide.balance()); await a.locator('#feed').click(); await a.locator('#foodGlyphInput').fill('粮'); await a.locator('#foodColorInput').fill('#ff9933'); await a.locator('#placeFood').click(); await a.mouse.click(710, 370); await pause(700); assert.equal(await a.evaluate(() => tide.balance()), before, '水下点击消耗了配额'); await a.mouse.click(710, 243); await a.keyboard.press('Escape');
-  await until(async () => (await b.evaluate(() => Object.values(tide.world.data.chars).some(c => c.kind === 'food'))), '水面食物未同步');
-  assert.equal(await b.evaluate(() => Object.values(tide.world.data.chars).some(c => c.kind === 'food' && c.ch === '粮' && c.color === '#ff9933')), true, '自定义鱼食鱼元或颜色未同步');
-  const foodY = await b.evaluate(() => Object.values(tide.world.data.chars).find(c => c.kind === 'food').y); assert(foodY <= 2, '食物未从水面开始');
-  const c = await page(first, 39083, '第三个同事'); await createFish(c, ['水', '。'], 1000, 400);
-  await until(async () => (await a.evaluate(() => tide.network.leader)) === (await b.evaluate(() => tide.network.leader)), '协调者未统一');
-  const leaderAB = await a.evaluate(() => tide.network.leader), nonLeaderPort = (await a.evaluate(() => tide.network.node)) === leaderAB ? 39082 : 39081;
-  await connect(c, nonLeaderPort); await until(async () => (await c.evaluate(() => tide.world.counts.fish)) === 3 && (await a.evaluate(() => tide.world.counts.fish)) === 3 && (await b.evaluate(() => tide.world.counts.fish)) === 3, '第三节点的独立世界未通过非协调者合流', 30000);
-  await until(async () => new Set(await a.evaluate(() => Object.keys(tide.world.data.roots))).size >= 3, '起源没有传播');
-  await a.screenshot({ path: path.join(output, 'preview.png') });
-  let entries = [{ p: a, port: 39081 }, { p: b, port: 39082 }, { p: c, port: 39083 }];
-  await until(async () => new Set(await Promise.all(entries.map(e => e.p.evaluate(() => tide.network.leader)))).size === 1, '三节点协调者未统一');
-  const leader = await b.evaluate(() => tide.network.leader); let departed;
-  for (const e of entries) if (await e.p.evaluate(() => tide.network.node) === leader) departed = e;
-  const context = departed.p.context(), actor = await departed.p.evaluate(() => tide.identity.actor), roots = await departed.p.evaluate(() => Object.keys(tide.world.data.roots));
-  await departed.p.close(); entries = entries.filter(e => e !== departed);
-  await until(async () => (await Promise.all(entries.map(e => e.p.evaluate(old => tide.network.leader !== old, leader)))).every(Boolean), '协调者离开后没有接替', 20000);
-  const [survivor, other] = entries.map(e => e.p); await survivor.locator('#chatInput').fill('协调者离开，海仍继续'); await survivor.locator('#chatForm button').click(); await until(async () => (await other.locator('#chatMessages').textContent()).includes('海仍继续'), '协调者退出后聊天失效');
-  const oldBalance = await other.evaluate(() => tide.balance()); await feed(other, 900);
-  await until(async () => (await other.evaluate(() => tide.balance())) === oldBalance - 1, '协调者离开后操作未被确认', 15000);
-  const zip = await fetch('http://127.0.0.1:39082/download.zip'); assert.equal(zip.status, 200); const bytes = Buffer.from(await zip.arrayBuffer()); assert.equal(bytes.readUInt32LE(0), 0x04034b50); fs.writeFileSync(path.join(output, 'download-test.zip'), bytes);
-  await ageCheckpoint(context, departed.port, 240);
-  const returned = await reopen(context, departed.port); entries.push({ p: returned, port: departed.port });
-  await until(async () => (await returned.evaluate(() => tide.world.counts.fish)) === 3, '重开的协调者没有找回活跃世界', 30000);
-  assert.equal(await returned.evaluate(() => tide.identity.actor), actor); const returnedRoots = await returned.evaluate(() => Object.keys(tide.world.data.roots)); assert(roots.every(r => returnedRoots.includes(r)), '旧起源未恢复');
-  assert.equal((await returned.evaluate(() => Object.values(tide.histories))).filter(card => card.status !== 'corrected').length, 0, '仍活跃世界被错误展示为湮灭');
-  assert.equal(errors.length, 0, '浏览器错误: ' + errors.join('\n'));
-  let ff = process.env.TIDE_SKIP_FIREFOX ? 'skipped by test configuration' : 'not installed'; if(!process.env.TIDE_SKIP_FIREFOX && fs.existsSync(firefox.executablePath())) { const f = await browser(firefox); await helper(39084); const fp = await page(f, 39084, '火狐同事'); await createFish(fp, ['火', '口'], 800, 460); await connect(fp, entries[0].port); await until(async () => (await fp.evaluate(() => tide.world.counts.fish)) === 4 && (await returned.evaluate(() => tide.world.counts.fish)) === 4, 'Firefox 配对或中文创建失败', 30000); await fp.locator('#chatInput').fill('火狐接入中文海'); await fp.locator('#chatForm button').click(); await until(async () => (await returned.locator('#chatMessages').textContent()).includes('火狐接入中文海'), 'Firefox 聊天未同步'); ff = 'passed'; entries.push({ p: fp, port: 39084 }); }
-  await pause(6000); const retained = await returned.evaluate(() => ({ roots: Object.keys(tide.world.data.roots), counts: tide.world.counts, balance: tide.balance() }));
-  for (const e of entries) await e.p.close(); await pause(3000);
-  const resumed = await reopen(context, departed.port); await pause(17000);
-  assert.deepEqual(await resumed.evaluate(() => Object.keys(tide.world.data.roots)), retained.roots, '短期离线重开改变世界');
-  assert.equal(await resumed.evaluate(() => tide.world.counts.fish), retained.counts.fish, '短期离线丢失旧鱼');
-  assert.equal(await resumed.evaluate(() => tide.world.counts.scene), retained.counts.scene, '短期离线丢失造景');
-  assert.equal(await resumed.evaluate(() => tide.balance()), retained.balance, '短期离线重发了额度');
-  assert.equal(await resumed.evaluate(() => Object.values(tide.histories).filter(c => c.status !== 'corrected').length), 0, '短期离线误记湮灭');
-  await resumed.close(); await pause(1000); await ageCheckpoint(context, departed.port, 239, true);
-  const legacy = await reopen(context, departed.port); await pause(1000);
-  assert.deepEqual(await legacy.evaluate(() => Object.keys(tide.world.data.roots)), retained.roots, '239小时旧版存档未恢复');
-  assert.equal(await legacy.evaluate(() => tide.balance()), retained.balance);
-  await legacy.close(); await pause(1000); await ageCheckpoint(context, departed.port, 240);
-  const fresh = await reopen(context, departed.port); await pause(1000); assert.equal(await fresh.evaluate(() => tide.world.counts.fish), 0, '240小时后错误复活旧鱼'); assert.equal(await fresh.evaluate(() => tide.balance()), 20);
-  const cards = await fresh.evaluate(() => Object.values(tide.histories).filter(c => c.status !== 'corrected')); assert(cards.some(card => roots.every(r => card.roots.includes(r))), '湮灭合影没有保留');
-  assert(cards.some(card => Number.isFinite(card.endedAt)), '湮灭截止时间没有保存');
-  await createFish(fresh, ['鱼', '口'], 800, 370);
-  const beforeSleep = await fresh.evaluate(() => Object.keys(tide.world.data.roots));
-  await fresh.evaluate(() => { const original = Date.now; Date.now = () => original() + 180000; }); await pause(1000);
-  assert.deepEqual(await fresh.evaluate(() => Object.keys(tide.world.data.roots)), beforeSleep, '三分钟休眠误触湮灭');
-  assert.equal(await fresh.evaluate(() => tide.balance()), 18);
-  await fresh.evaluate(() => { const original = Date.now; Date.now = () => original() + 240 * 3600000; }); await pause(1000);
-  assert.equal(await fresh.evaluate(() => tide.world.counts.fish), 0, '240小时休眠后旧鱼未湮灭');
-  assert.equal(await fresh.evaluate(() => tide.balance()), 20);
-  assert.equal(await fresh.evaluate(roots => Object.values(tide.histories).some(c => c.status !== 'corrected' && c.roots.every(r => roots.includes(r))), beforeSleep), true, '休眠过期合影未保存');
-  assert.equal(errors.length, 0, '浏览器错误: ' + errors.join('\n'));
-  const result = { chromium: 'passed', firefox: ff, checks: ['Chinese creation and billing', 'automatic WebRTC pairing', 'independent-world merge through non-coordinator', 'full-nickname XSS-safe chat', 'scenery collision repair', 'surface-only food sync', 'actual coordinator failover', 'expired checkpoint correction from live world', 'short offline preserves world and wallet', '239-hour legacy checkpoint migration', '240-hour extinction and retained monument', 'short sleep preserves world', '240-hour sleep extinction', 'portable ZIP'], errors };
-  fs.writeFileSync(path.join(output, 'browser-results.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result, null, 2));
+const state = page => page.evaluate(() => ({ actor: tide.identity.actor, roots: Object.keys(tide.world.data.roots).sort(), balance: tide.balance(),
+  fish: Object.keys(tide.world.data.fishes).sort(), scenes: Object.keys(tide.world.data.scenes).sort() }));
+async function feed(page, { underwater = false } = {}) {
+  await page.locator('#surface').click();
+  const before = await page.evaluate(() => tide.balance());
+  await page.locator('#feed').click(); await page.locator('#foodGlyphInput').fill('粮'); await page.locator('#foodColorInput').fill('#ff9933');
+  await page.locator('#placeFood').click();
+  const point = await page.evaluate(() => {
+    const { camera, scale } = tide.view, size = 18 * scale;
+    return { x: innerWidth / 2 + 8.5 * size, y: innerHeight / 2 + (.5 - camera.y) * size };
+  });
+  if (underwater) {
+    await page.mouse.click(point.x, point.y + 100); await pause(700);
+    assert.equal(await page.evaluate(() => tide.balance()), before, 'underwater feed must not charge');
+  }
+  await page.mouse.click(point.x, point.y); await page.keyboard.press('Escape');
+  await page.waitForFunction(before => tide.balance() === before - 1, before);
 }
-main().catch(e => { console.error(e.stack); process.exitCode = 1; }).finally(async () => { for (const b of browsers) await b.close().catch(() => {}); for (const c of children) c.kill(); });
+withNativeLaunchers(async ({ launch, browser }) => {
+  const aNode = await launch(), bNode = await launch(), cNode = await launch();
+  const first = await browser(), second = await browser(), errors = [];
+  async function open(node, nick, instance = first) {
+    const p = await instance.newPage({ viewport: { width: 1440, height: 900 } });
+    p.on('pageerror', e => errors.push(e.message));
+    p.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    p.on('worker', worker => errors.push('Unexpected worker: ' + worker.url()));
+    p.on('request', request => {
+      if (/^\/(storage|network|simulation-worker)\.js$/.test(new URL(request.url()).pathname)) errors.push('Legacy module requested: ' + request.url());
+    });
+    observePoses(p);
+    await ready(p, node, nick); return { p, node };
+  }
+  const a = await open(aNode, '浏览器甲'), b = await open(bNode, '浏览器乙', second);
+  const fishA = await draw(a.p, 'fish', '鱼口>', '甲鱼'), fishB = await draw(b.p, 'fish', 'o=', '乙鱼');
+  assert.equal((await state(a.p)).balance, 17); assert.equal((await state(b.p)).balance, 18);
+  // Use an identical, legal position in both independent worlds so the merge
+  // has to resolve a real collision rather than merely combine disjoint scenery.
+  const scene = { kind: 'scene', x: 385, y: 20, cells: Array.from('木木', (ch, x) => ({ x, y: 0, ch, color: '#79b8ff' })), cost: 2 };
+  while (!(await aNode.command('preview', scene)).valid || !(await bNode.command('preview', scene)).valid) {
+    assert(++scene.x < 400, 'no shared free scenery position');
+  }
+  const sa = await draw(a.p, 'scene', '木木', undefined, { x: scene.x, y: scene.y });
+  const sb = await draw(b.p, 'scene', '木木', undefined, { x: scene.x, y: scene.y });
+  const sceneCells = (page, id) => page.evaluate(id => {
+    const d = tide.world.data, s = d.scenes[id];
+    return Object.values(d.chars).filter(c => c.entity === id).map(c => [s.x + c.x, s.y + c.y]).sort();
+  }, id);
+  assert.deepEqual(await sceneCells(a.p, sa), await sceneCells(b.p, sb), 'independent scenery must actually collide');
+  assert.equal((await state(a.p)).balance, 15); assert.equal((await state(b.p)).balance, 16);
+  await connect(b.p, aNode);
+  let entries = [a, b];
+  async function merged(roots, ids) {
+    await Promise.all(entries.map(e => e.p.waitForFunction(({ roots, ids }) => Object.keys(tide.world.data.roots).length === roots && ids.every(id => tide.world.data.fishes[id]), { roots, ids })));
+  }
+  await merged(2, [fishA, fishB]);
+  await b.p.waitForFunction(() => tide.network.peers.length >= 1, null, { timeout: 5000 });
+  const message = '你好，中文鱼元世界 <script>不会执行</script>';
+  await chat(b.p, a.p, message);
+  const line = a.p.locator('#chatMessages .message').filter({ hasText: message });
+  assert.equal(await line.locator('.name').textContent(), '浏览器乙');
+  assert.equal(await line.locator('script').count(), 0);
+  for (const { p } of entries) await p.waitForFunction(([sa, sb]) => {
+    const d = tide.world.data, cells = Object.values(d.chars).filter(c => c.kind === 'scene' && [sa, sb].includes(c.entity));
+    return cells.length === 4 && new Set(cells.map(c => `${d.scenes[c.entity].x + c.x},${d.scenes[c.entity].y + c.y}`)).size === 4;
+  }, [sa, sb]);
+  await feed(a.p, { underwater: true });
+  await b.p.waitForFunction(() => Object.values(tide.world.data.chars).some(c => c.kind === 'food' && c.ch === '粮' && c.color === '#ff9933' && c.y <= 2));
+  const c = await open(cNode, '第三个同事'), fishC = await draw(c.p, 'fish', '水。', '丙鱼');
+  let pair;
+  await until(async () => {
+    pair = await Promise.all([aNode.query('peers'), bNode.query('peers')]);
+    return pair[0].leaderId && pair[0].leaderId === pair[1].leaderId && pair.some(p => p.leaderId === p.nodeId);
+  }, 'two TCP nodes did not elect a common leader');
+  const nonLeader = pair[0].nodeId === pair[0].leaderId ? bNode : aNode;
+  await connect(c.p, nonLeader);
+  entries.push(c); const ids = [fishA, fishB, fishC]; await merged(3, ids);
+  let peers;
+  await until(async () => {
+    peers = await Promise.all(entries.map(e => e.node.query('peers')));
+    return peers.every(p => p.leaderId && p.leaderId === peers[0].leaderId) && peers.some(p => p.nodeId === p.leaderId);
+  }, 'three TCP nodes did not elect a common leader');
+  const leader = peers[0].leaderId, departed = entries[peers.findIndex(p => p.nodeId === leader)];
+  const original = await state(departed.p);
+  await departed.p.goto('about:blank'); await departed.node.stop();
+  entries = entries.filter(e => e !== departed);
+  await until(async () => {
+    const next = await Promise.all(entries.map(e => e.node.query('peers')));
+    return next.every(p => p.leaderId && p.leaderId !== leader && p.leaderId === next[0].leaderId);
+  }, 'leader process exit did not trigger TCP failover');
+  await chat(entries[0].p, entries[1].p, '协调者离开，海仍继续');
+  await feed(entries[1].p);
+  await departed.node.start(); await ready(departed.p, departed.node);
+  entries.push(departed); await merged(3, ids);
+  assert.deepEqual((await state(departed.p)).roots, original.roots);
+  assert.equal((await state(departed.p)).actor, original.actor);
+  assert.equal((await state(departed.p)).balance, original.balance);
+  await until(async () => (await departed.node.query('peers')).peers.length > 0, 'restarted leader did not rejoin');
+  await chat(entries[0].p, departed.p, '回来的同事仍能收到聊天');
+  const zip = await fetch(departed.node.base + '/download.zip'); assert.equal(zip.status, 200);
+  const bytes = Buffer.from(await zip.arrayBuffer()); assert.equal(bytes.readUInt32LE(0), 0x04034b50);
+  assert(zipEntry(bytes, 'www/index.html').length > 0);
+  assert(zipEntry(bytes, process.platform === 'win32' ? '鱼来.exe' : 'fishcome').length > 0);
+  assert.match(JSON.parse(zipEntry(bytes, 'join.json').toString('utf8')).invite, /^YL1\./);
+  let ff = process.env.TIDE_SKIP_FIREFOX ? 'skipped by test configuration' : 'not installed';
+  if (!process.env.TIDE_SKIP_FIREFOX && fs.existsSync(firefox.executablePath())) {
+    const f = await browser(firefox), fp = await open(await launch(), '火狐同事', f);
+    ids.push(await draw(fp.p, 'fish', '火口', '火鱼'));
+    await connect(fp.p, entries[0].node); entries.push(fp); await merged(4, ids);
+    await chat(fp.p, departed.p, '火狐接入中文海'); ff = 'passed';
+  }
+  const retained = await state(departed.p);
+  for (const e of entries) { await e.p.goto('about:blank'); await e.node.stop(); }
+  await pause(1000); await departed.node.start(); await ready(departed.p, departed.node);
+  assert.deepEqual(await state(departed.p), retained, 'short offline restart must retain actor, roots, fish, scenery, wallet');
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({ chromium: 'passed', firefox: ff, checks: ['creation/billing', 'TCP mesh', 'world merge', 'full nickname/safe chat', 'scenery collision repair', 'surface-only food', 'non-leader third join', 'process failover/rejoin', 'short offline restart', 'portable ZIP'], errors }));
+}).catch(error => { console.error(error); process.exitCode = 1; });

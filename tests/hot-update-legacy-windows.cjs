@@ -14,7 +14,15 @@ async function main({ root, buildVersion, startLauncher }) {
   unpackZip(legacyArchive, legacySource);
   const legacy = buildVersion('0.1.1', 'legacy', legacySource);
   const current = buildVersion('0.2.0', 'current');
-  await verifyBrowserPeerUpdate(startLauncher, legacy, current, { legacyCheckpoint: true, allowRuleUpgrade: true });
+  // This callback runs only in the historical C# release's origin. The
+  // current launcher uses native persistence and never imports this module.
+  await verifyBrowserPeerUpdate(startLauncher, legacy, current, {
+    legacyCheckpoint: true, allowRuleUpgrade: true,
+    readLegacyChat: async text => {
+      const { get } = await import('./storage.js');
+      return Object.values((await get('checkpoint')).world.chats).some(record => record.body.text === text);
+    }
+  });
 }
 
 if (process.platform !== 'win32') throw new Error('旧启动器迁移验证需要 Windows');

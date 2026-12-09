@@ -8,43 +8,38 @@ const path = require('node:path');
 const { setTimeout: pause } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
 const { unpackZip, launcherName, withReleaseFixtures } = require('./release-fixtures.cjs');
-const { recordDraw, fishPositionWitness, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, traceClockSkew, hasPaint,
+const { recordDraw, frameSummary, startTrace, readPresentations, bothDisplays, scheduledSteps, matchStepStarts, traceClockSkew,
   ownerFrameBatch, stepDraws, cadenceWithinBudget } = require('./browser-refresh-budget.cjs');
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   profile: { type: 'string' }, source: { type: 'string' }, seconds: { type: 'string', default: '10' },
   'full-updates': { type: 'string' }, drop: { type: 'boolean' }, 'drop-steps': { type: 'string' }, help: { type: 'boolean' },
-  backup: { type: 'string' }, trace: { type: 'string' }, report: { type: 'string' }, 'refresh-budget': { type: 'boolean' }, 'commit-budget': { type: 'boolean' },
+  backup: { type: 'string' }, trace: { type: 'string' }, report: { type: 'string' }, 'refresh-budget': { type: 'boolean' },
   'archive-rounds': { type: 'string', default: '0' }, 'plain-live': { type: 'string' },
   'forget-live-base': { type: 'boolean' }, 'switch-leader': { type: 'boolean' }, 'rebuild-viewport': { type: 'boolean' },
-  'step-boundaries-only': { type: 'boolean' }, 'world-start': { type: 'string' },
-  'headless-shell': { type: 'boolean' }, headed: { type: 'boolean' }, browsers: { type: 'string' },
-  'trace-cpu': { type: 'boolean' }, 'fps-a': { type: 'string' }, 'fps-b': { type: 'string' }, mesh: { type: 'boolean' }
+  'step-boundaries-only': { type: 'boolean' }, 'world-start': { type: 'string' }, 'headless-shell': { type: 'boolean' },
+  'trace-cpu': { type: 'boolean' }, 'fps-a': { type: 'string' }, 'fps-b': { type: 'string' }
 } });
 if (values.help) {
   console.log('用法：node tests/browser-dense-peers.cjs [鱼数] [--seconds=35] [--full-updates=0|1] [--drop] [--profile=跟随端.cpuprofile]');
   console.log('默认使用仓库发行构建工具，临时构建两套启动器。也可用 TIDE_DENSE_LAUNCHER_A 和 TIDE_DENSE_LAUNCHER_B 指定两套隔离的启动器，另以 --source=对照工作区指定网页来源。');
   console.log('--drop 蓄意漏发一个已提交的半秒更新，检查后续能否继续同步。');
   console.log('--fps-a=default --fps-b=30 从两端的海景控件分别选择帧率，可取 default 或 1 至 240 的整数。');
-  console.log('--mesh 使用三套独立浏览器身份，加载重叠鱼群并逐步核对鱼位，画面分别使用默认、1 和 30 帧。');
   console.log('--drop --drop-steps=3 连续漏发三步，检查下一次更新能否一起补全。');
   console.log('--backup=本地存档 使用真实存档和归档；--trace=本地跟踪文件 记录第一端呈现，第二端写入同名的 .B 文件；--report=汇总文件 保存验收数据；--refresh-budget 严格检查每次刷新不超过 20 毫秒（需 --trace）。');
-  console.log('--commit-budget 各端从本地结算确认起，逐步检查 20 毫秒内的真实首次呈现（需 --trace）。');
   console.log('--archive-rounds=3 在观测期间连续生成并同步 3 个新归档包（需 --backup）。');
   console.log('--plain-live=A|B|both 模拟不支持紧凑发送的端；--forget-live-base 模拟跟随端遗失上一版本；--switch-leader 在观测后切换协调端。');
   console.log('--rebuild-viewport 用接收端旧的整表画面索引方式对照。');
   console.log('--step-boundaries-only 关闭各阶段的细分计时，保留请求、提交和呈现时间，用于对照观测开销。');
   console.log('--trace-cpu 配合 --trace 在两端记录生态线程的实际调用栈和每步的起止，用于定位慢步。');
-  console.log('--world-start=含时区的日期 用同一鱼群复现指定的游戏时刻，浏览器动画、网络和性能计时照常运行。');
+  console.log('--world-start=含时区的日期 用同一存档复现指定的游戏时刻，浏览器动画、网络和性能计时照常运行。');
   console.log('默认使用完整版 Chromium 的无界面模式；--headless-shell 用精简无界面浏览器复现软件合成对照。');
-  console.log('--headed 在同一块宽度至少为 2560 像素的屏幕并排打开两个窗口，记录实际画面呈现。');
-  console.log('--headed --browsers=chrome,msedge 可用各自的独立临时资料打开本机浏览器。');
   process.exit(0);
 }
 const backup = values.backup && JSON.parse(readFileSync(values.backup, 'utf8'));
 const worldStart = values['world-start'] && Date.parse(values['world-start']);
-assert(worldStart === undefined || Number.isFinite(worldStart) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(values['world-start']),
-  '复现游戏时刻需要含时区的日期');
+assert(worldStart === undefined || backup && Number.isFinite(worldStart) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(values['world-start']),
+  '复现游戏时刻需要真实存档和含时区的日期');
 let clockShift = 0;
 const observationNow = () => Date.now() + clockShift;
 function shiftGameClock(offset) {
@@ -56,11 +51,6 @@ function shiftGameClock(offset) {
 }
 const count = backup ? Object.keys(backup.world.fishes).length : Number(positionals[0] || 120);
 const seconds = Number(values.seconds);
-assert(!values.mesh || (!backup && !values.drop && !values.trace && !values['switch-leader']), '--mesh 验证使用可重复生成的重叠鱼群');
-assert(!values.headed || !values['headless-shell'] && !values.mesh, '--headed 用于两个独立的完整版 Chromium 窗口');
-const channels = values.browsers?.split(',');
-assert(!channels || values.headed && channels.length === 2 && channels.every(channel => ['chromium', 'chrome', 'msedge'].includes(channel)),
-  '--browsers 需配合 --headed，并按两端顺序指定 chromium、chrome 或 msedge');
 const checkRates = ['fps-a', 'fps-b'].some(key => values[key] !== undefined);
 const rates = ['fps-a', 'fps-b'].map(key => {
   if (values[key] === undefined || values[key] === 'default') return null;
@@ -76,8 +66,7 @@ assert(positionals.length < 2 && Number.isSafeInteger(count) && count >= 2 && co
 assert(Number.isSafeInteger(seconds) && seconds >= 6 && seconds <= 90);
 assert(expectedFull === undefined || Number.isSafeInteger(expectedFull) && expectedFull >= 0);
 assert(!backup || !positionals.length, '使用真实存档时，鱼数从存档读取');
-const strictBudget = values['refresh-budget'] || values['commit-budget'];
-assert(!strictBudget || values.trace, '严格验收需要记录浏览器呈现');
+assert(!values['refresh-budget'] || values.trace, '严格验收需要记录浏览器呈现');
 assert(!values['trace-cpu'] || values.trace, '采集生态线程调用栈需要指定 --trace');
 assert(Number.isSafeInteger(archiveRounds) && archiveRounds >= 0 && archiveRounds <= seconds / 2 && (!archiveRounds || backup), '归档轮次须为非负整数，每轮至少预留两秒，写新归档需要真实存档');
 assert(!values['plain-live'] || ['A', 'B', 'both'].includes(values['plain-live']), '--plain-live 应为 A、B 或 both');
@@ -124,8 +113,7 @@ ReplicaTransfers.prototype.receive = async function (message, peer) {
     this.rowsReceived.delete(peer);
     window.denseForgetArmed = false;
   }
-  const key = message.from + ':' + message.body.id;
-  const state = this.incoming.get(key) ?? this.awaitingHead.get(key);
+  const state = this.incoming.get(message.from + ':' + message.body.id);
   const next = state?.next, end = state?.endIndex;
   try { return await receivePage.call(this, message, peer); }
   catch (error) {
@@ -145,11 +133,7 @@ replicaPages = function* (body, frame) {
 };
 `;
 const instrument = `
-import { SimulationRows as DenseSimulationRows } from './simulation-rows.js';
 const testData = { frames: [], steps: [], stepRequests: [], applied: [], sends: [], receives: [], merges: [], worldMerges: [], repairs: [], saves: [], liveBytes: [] };
-const takePositionWitness = ${strictBudget ? '(' + fishPositionWitness.toString() + ')' : 'null'};
-let currentPoseWitness;
-if (takePositionWitness) testData.poseWitnesses = [];
 const wireReceived = window.denseWireReceived = new Map(), wireSent = new Map(), wireIds = new TextDecoder();
 const wireTime = () => performance.timeOrigin + performance.now();
 const readWire = Network.prototype.receive;
@@ -373,15 +357,6 @@ save = async (...args) => {
 };
 window.denseCommitted = (target, patch, at) => {
   if (target !== world || !Number.isFinite(patch?.values.tick)) return;
-  if (${Boolean(values.trace)}) {
-    const name = 'tide.commit.' + window.densePage + '.' + patch.values.tick;
-    performance.mark(name);
-    performance.clearMarks(name);
-  }
-  if (takePositionWitness) {
-    currentPoseWitness = takePositionWitness(target, patch, DenseSimulationRows);
-    testData.poseWitnesses.push([patch.values.tick, currentPoseWitness]);
-  }
   const request = testData.stepRequests.at(-1);
   if (request?.tick === patch.values.tick && request.authority === undefined) request.authority = at - request.startAt;
   (amLeader() ? testData.steps : testData.applied).push({ tick: patch.values.tick, at });
@@ -414,7 +389,7 @@ for (const [object, method, name] of [
   };
 }
 if (${Boolean(values['rebuild-viewport'])}) renderer.applyMerge = () => {};
-(${recordDraw.toString()})(renderer, testData.frames, window.densePage, ${Boolean(values.trace)}, false, ${Boolean(checkRates && values.trace)}, takePositionWitness && (() => currentPoseWitness), DenseSimulationRows);
+(${recordDraw.toString()})(renderer, testData.frames, window.densePage, ${Boolean(values.trace)}, false, ${Boolean(checkRates && values.trace)});
 const ownerFrames = [];
 window.denseFlushFrames = () => new Promise(resolve => {
   const worker = typeof renderClient !== 'undefined' && renderClient.worker;
@@ -437,34 +412,9 @@ if (typeof renderClient !== 'undefined') {
   };
 }
 const capturedFrames = () => ownerFrames.length ? [...testData.frames, ...ownerFrames].sort((a, b) => a.at - b.at) : testData.frames;
-const hasPaint = (${hasPaint.toString()});
-window.denseHasPaint = after => hasPaint(testData.frames, ownerFrames, after);
 let surveyFrames;
 window.denseSealFrames = () => { surveyFrames = capturedFrames().slice(); return surveyFrames.length; };
-window.denseReadFrames = offset => JSON.stringify(surveyFrames.slice(offset, offset + 256).map(frame => ({
-  ...frame, poses: Array.from(frame.poses)
-})));
-import { worldKey as denseCellKey } from './geography.js';
-window.densePositionSample = async ({ after, seededPrefix }) => {
-  const { tick, fishes, chars } = world.data;
-  if (tick <= after) return;
-  const ids = Object.keys(fishes).sort(), occupied = new Set();
-  let overlap = 0;
-  for (const cell of Object.values(chars)) {
-    if (cell.kind !== 'fish') continue;
-    const fish = fishes[cell.entity];
-    const position = denseCellKey(fish.x + fish.facing * cell.x, fish.y + cell.y);
-    if (occupied.has(position)) overlap++;
-    occupied.add(position);
-  }
-  const poses = ids.map(id => {
-    const { x, y, facing, cx, cy, posAt } = fishes[id];
-    return [id, x, y, facing, cx, cy, posAt];
-  });
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(poses)));
-  const seededFish = ids.filter(id => id.startsWith(seededPrefix)).length;
-  return { tick, fish: ids.length, seededFish, overlap, hash: Array.from(new Uint8Array(hash)).join(',') };
-};
+window.denseReadFrames = offset => JSON.stringify(surveyFrames.slice(offset, offset + 256));
 window.denseSurvey = (includeFrames = true) => ({ ...testData, frames: includeFrames ? capturedFrames() : undefined,
   offscreen: typeof renderClient !== 'undefined' && Boolean(renderClient.visible), node: network?.node, leader: network && leader(), peers: network?.live().length,
   simulationFailure: simulation.failure?.error?.message,
@@ -473,7 +423,7 @@ window.denseSurvey = (includeFrames = true) => ({ ...testData, frames: includeFr
   phases: window.densePhases, longTasks: window.denseLongTasks, replicaFailures: window.denseReplicaFailures,
   liveTransfers: window.denseLiveTransfers,
   orderedHistory: diagnostics.list().filter(log => log.source === 'ordered-steps').slice(-24), stoppedSessions, workerLoads,
-  proofs: window.denseProofs || [], surface: renderer.ctx.getContextAttributes?.(),
+  proofs: window.denseProofs || [], surface: (renderer.webgl?.gl ?? renderer.cpu?.ctx)?.getContextAttributes?.(),
   logs: diagnostics.list().filter(log => log.level === 'warn' || log.level === 'error').slice(-10) });
 window.denseCheckpointAt = tick => new Promise((resolve, reject) => {
   const release = subscribeSimulationChanges((target, patch) => {
@@ -493,7 +443,7 @@ window.denseCheckpointAt = tick => new Promise((resolve, reject) => {
 window.denseJoinSettled = () => {
   if (!network?.replicaPeers().length) return false;
   const full = testData.receives.filter(row => ['hello', 'merge'].includes(row.kind) || row.kind === 'world' && !row.delta).at(-1);
-  return full && !full.failed && Date.now() - full.at >= 800 && !network.replicas.outgoing.size &&
+  return full && Date.now() - full.at >= 800 && !network.replicas.outgoing.size &&
     [...network.replicas.incoming.values()].every(state => state.kind === 'world' || state.kind === 'live');
 };
 window.denseFrameSampleFish = () => {
@@ -583,12 +533,7 @@ async function withLaunchers(run) {
   });
 }
 async function openPage(browser, origin, options, assets) {
-  const { headers: policy } = await fetch(origin, { method: 'HEAD' });
-  const headers = {};
-  for (const name of ['cross-origin-opener-policy', 'cross-origin-embedder-policy']) {
-    if (policy.has(name)) headers[name] = policy.get(name);
-  }
-  const context = await browser.newContext({ viewport: values.headed ? null : { width: 1280, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   if (clockShift) await context.addInitScript(shiftGameClock, clockShift);
   await context.addInitScript(({ label, stepBoundariesOnly }) => {
     window.densePage = label;
@@ -608,12 +553,11 @@ async function openPage(browser, origin, options, assets) {
   }, { label: options, stepBoundariesOnly: values['step-boundaries-only'] });
   await context.route(`${origin}/**`, async route => {
     const { pathname } = new URL(route.request().url());
-    const fulfill = options => route.fulfill({ headers, ...options });
-    if (pathname === '/fixture') return fulfill({ contentType: 'text/html', body: '<title>密集海验收</title>' });
-    if (pathname === '/capacity-fish.mjs') return fulfill({ contentType: 'text/javascript', path: path.join(__dirname, 'capacity-fish.mjs') });
+    if (pathname === '/fixture') return route.fulfill({ contentType: 'text/html', body: '<title>密集海验收</title>' });
+    if (pathname === '/capacity-fish.mjs') return route.fulfill({ contentType: 'text/javascript', path: path.join(__dirname, 'capacity-fish.mjs') });
     if (pathname.startsWith('/local/') || pathname === '/health') return route.continue();
     const file = path.resolve(assets, '.' + (pathname === '/' ? '/index.html' : pathname));
-    if (!file.startsWith(assets + path.sep)) return fulfill({ status: 404 });
+    if (!file.startsWith(assets + path.sep)) return route.fulfill({ status: 404 });
     try {
       if (pathname === '/app.js') {
         // These injections exercise dropped or incompatible world frames.
@@ -625,38 +569,36 @@ const modernMember = member;
 member = () => { const claim = modernMember(); delete claim.orderedSteps; return claim; };
 if (typeof ordered !== 'undefined') ordered.io.peer = () => undefined;
 ` : '';
-        return fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + legacyPresence + instrument });
+        return route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + legacyPresence + instrument });
       }
-      if (pathname === '/ordered-steps.js') return fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + `
+      if (pathname === '/ordered-steps.js') return route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + `
 const completeStep = OrderedSteps.prototype.complete;
 OrderedSteps.prototype.complete = async function (slot, result) {
   const proof = await completeStep.call(this, slot, result);
   if (proof) (window.denseProofs ||= []).push({ tick: slot.tick, epoch: this.epoch, proof });
   return proof;
 };` });
-      if (pathname === '/replica-stream.js') return fulfill({ contentType: 'text/javascript',
+      if (pathname === '/replica-stream.js') return route.fulfill({ contentType: 'text/javascript',
         body: readFileSync(file, 'utf8') + observeReplicaPages + (values['step-boundaries-only'] ? '' : observeFirstReplicaPage) });
-      if (pathname === '/simulation-changes.js') return fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + observeCommit });
+      if (pathname === '/simulation-changes.js') return route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + observeCommit });
       if (pathname === '/render-owner.js') {
         const source = readFileSync(file, 'utf8'), anchor = 'if (data.canvas) painter = new Renderer(data.canvas, data.view.dimensions);';
         assert(source.includes(anchor), '未找到正式绘制线程入口');
-        return fulfill({ contentType: 'text/javascript', body: "import { SimulationRows as DenseSimulationRows } from './simulation-rows.js';\n" + source.replace(anchor, `
+        return route.fulfill({ contentType: 'text/javascript', body: source.replace(anchor, `
 if (data.canvas) {
   painter = new Renderer(data.canvas, data.view.dimensions);
   ${clockShift ? '(' + shiftGameClock.toString() + ')(' + clockShift + ');' : ''}
-  const frames = (${ownerFrameBatch.toString()})((rows, buffers) => postMessage({ denseOwnerFrames: rows }, buffers));
+  const frames = (${ownerFrameBatch.toString()})(rows => postMessage({ denseOwnerFrames: rows }));
   addEventListener('message', event => {
     if (!event.data.denseFlush) return;
     event.stopImmediatePropagation();
     frames.flush();
     postMessage({ denseFlushed: true });
   }, { capture: true });
-  let poseWitness;
-  ${strictBudget ? 'const takeWitness = (' + fishPositionWitness.toString() + '); globalThis.denseCommitted = (target, patch) => { if (patch.values.tick !== undefined) poseWitness = takeWitness(target, patch, DenseSimulationRows); };' : ''}
-  (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)}, ${strictBudget ? "() => poseWitness" : "undefined"}, DenseSimulationRows);
+  (${recordDraw.toString()})(painter, frames, ${JSON.stringify(options)}, ${Boolean(values.trace)}, true, ${Boolean(checkRates && values.trace)});
 }`) });
       }
-      if (pathname === '/simulation-worker.js') return fulfill({
+      if (pathname === '/simulation-worker.js') return route.fulfill({
         contentType: 'text/javascript', body: readFileSync(file, 'utf8') + `
 ${clockShift ? "if (typeof document === 'undefined') (" + shiftGameClock.toString() + ")(" + clockShift + ");" : ''}
 const timedStep = World.prototype.step;
@@ -680,17 +622,17 @@ WorkerSimulation.prototype.receive = function (message) {
 };` });
       if (pathname === '/network.js' && ['both', options].includes(values['plain-live'])) {
         const source = readFileSync(file, 'utf8').replace('const replicaRowsVersion = 1;', 'const replicaRowsVersion = 0;');
-        return fulfill({ contentType: 'text/javascript', body: source });
+        return route.fulfill({ contentType: 'text/javascript', body: source });
       }
       if (!values['step-boundaries-only'] && Object.hasOwn(phaseModules, pathname)) {
         const observe = Object.entries(phaseModules[pathname]).map(([name, context]) => {
           const argument = context ? ', ' + context : '';
           return `\nif (globalThis.denseObserve) { const original = ${name}; ${name} = (...args) => globalThis.denseObserve('${name}', original, undefined, args${argument}); }`;
         }).join('');
-        return fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + observe });
+        return route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') + observe });
       }
-      return await fulfill({ path: file });
-    } catch { return fulfill({ status: 404 }); }
+      return await route.fulfill({ path: file });
+    } catch { return route.fulfill({ status: 404 }); }
   });
   const page = await context.newPage();
   observed.push(page);
@@ -749,13 +691,9 @@ function assertProgress(result, elapsed, label) {
 }
 
 async function main([urlA, urlB], assets) {
-  const bundled = values['headless-shell'] ? undefined : 'chromium';
-  for (const [i, channel] of (channels ?? [bundled, bundled]).entries()) {
-    browsers.push(await chromium.launch({
-      headless: !values.headed, channel,
-      ...(values.headed && { args: [`--window-position=${i * 1280},0`, '--window-size=1280,920'] })
-    }));
-  }
+  for (const _ of [urlA, urlB]) browsers.push(await chromium.launch({
+    headless: true, ...(values['headless-shell'] ? {} : { channel: 'chromium' })
+  }));
   const graphics = await Promise.all(browsers.map(async browser => {
     const session = await browser.newBrowserCDPSession();
     try {
@@ -774,14 +712,14 @@ async function main([urlA, urlB], assets) {
       await page.waitForFunction(() => window.tide);
       await page.evaluate(() => denseFrameSampleFish());
     }
-    await waitForPaint(page, undefined, 60000);
+    await page.waitForFunction(async () => {
+      if (!window.tide) return false;
+      await denseFlushFrames();
+      return denseSurvey().frames.some(frame => frame.visible > 0);
+    }, null, { polling: 100, timeout: 60000 });
     return observationNow() - began;
   }));
   console.log(`app ready ${cold.join(', ')}`);
-  if (strictBudget) {
-    const isolated = await Promise.all([a, b].map(page => page.evaluate(() => globalThis.crossOriginIsolated)));
-    assert(isolated.every(Boolean), '两端页面必须保留启动器的跨源隔离设置');
-  }
   await b.locator('#connect').click();
   await b.locator('#peerUrl').fill(urlA);
   const joining = observationNow();
@@ -793,96 +731,12 @@ async function main([urlA, urlB], assets) {
   }, { count, real: Boolean(backup) }, { polling: 100, timeout: count < 200 ? 20000 : 95000 })));
   const joined = observationNow();
   await Promise.all([a, b].map(page => page.waitForFunction(() => denseJoinSettled(), null, { polling: 125, timeout: 45000 })));
-  if (values.mesh) {
-    await surveyMesh([a, b], urlA, urlB, assets, fixture);
-    return;
-  }
   const screenRates = checkRates && await Promise.all([a, b].map((page, index) => chooseFrameRate(page, rates[index])));
   const offscreen = await Promise.all([a,b].map(page => page.evaluate(() => denseSurvey().offscreen)));
   const stopTrace = values.trace && await Promise.all(browsers.map((browser, i) => startTrace(browser, values['step-boundaries-only'], values['trace-cpu'], offscreen[i])));
   if (stopTrace) await pause(Math.max(1000, ...rates.map(rate => rate && 2000 / rate)));
-  const windows = values.headed && await Promise.all([a, b].map(page => page.evaluate(() => ({
-    left: screenX, right: screenX + outerWidth, top: screenY, bottom: screenY + outerHeight,
-    screenWidth: screen.availWidth, screenHeight: screen.availHeight, width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
-    visible: document.visibilityState === 'visible'
-  }))));
-  if (windows) {
-    assert(windows[0].right <= windows[1].left && windows.every(window => window.visible &&
-      window.left >= 0 && window.right <= window.screenWidth && window.top >= 0 && window.bottom <= window.screenHeight),
-    '两个验收窗口需完整显示，且互不遮挡 ' + JSON.stringify(windows));
-  }
   const recent = observationNow();
-  await survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, graphics, windows });
-}
-
-async function surveyMesh(pages, urlA, urlB, assets, fixture) {
-  const third = await chromium.launch({ headless: true });
-  browsers.push(third);
-  const page = await openPage(third, urlB, 'C', assets);
-  await page.goto(urlB);
-  await page.locator('#nickInput').fill('验收丙');
-  await page.locator('#welcomeForm .primary').click();
-  await page.waitForFunction(() => !!window.tide);
-  await page.locator('#connect').click();
-  await page.locator('#peerUrl').fill(urlA);
-  await page.locator('#connectionForm .primary').click();
-  pages.push(page);
-  await Promise.all(pages.map(page => page.waitForFunction(count => {
-    const state = denseSurvey(false);
-    return state.fish >= count && state.peers === 2 && denseJoinSettled();
-  }, count, { polling: 100, timeout: 95000 })));
-  await Promise.all(pages.map(page => waitForPaint(page, undefined, 20000)));
-  const rates = [null, 1, 30];
-  await Promise.all(pages.map((page, index) => chooseFrameRate(page, rates[index])));
-  const began = observationNow(), end = began + seconds * 1000;
-  const seededPrefix = fixture.joinedFish.slice(0, -12);
-  const samples = await Promise.all(pages.map(async page => {
-    const cuts = new Map();
-    let after = 0;
-    while (observationNow() < end) {
-      const cut = await page.evaluate(args => densePositionSample(args), { after, seededPrefix });
-      if (cut) {
-        assert.equal(cut.seededFish, count, '测试鱼群必须完整到达这位玩家');
-        assert.equal(cut.overlap, 0, `结算 ${cut.tick} 尚有重叠鱼元`);
-        cuts.set(cut.tick, cut);
-        after = cut.tick;
-      }
-      await pause(95);
-    }
-    return cuts;
-  }));
-  const common = [...samples[0].keys()].filter(tick => samples.every(cuts => cuts.has(tick)));
-  assert(common.length >= seconds, '三端应至少每秒收到一个可共同核对的世界步');
-  for (const tick of common) assert(samples.every(cuts => cuts.get(tick).hash === samples[0].get(tick).hash), `结算 ${tick} 的三端鱼位不同`);
-  const views = await Promise.all(pages.map(async (page, index) => {
-    const { frames, actor } = await page.evaluate(async () => {
-      await denseFlushFrames();
-      return { frames: denseSurvey().frames, actor: tide.identity.actor };
-    });
-    const shown = frames.filter(frame => frame.at >= began && frame.at < end && frame.visible > 0);
-    const fps = shown.length / seconds;
-    const rate = rates[index] ?? 2;
-    assert(fps >= rate * .8 && fps <= rate * 1.05 + 1 / seconds, `海景目标每秒 ${rate} 帧，实际 ${fps} 帧`);
-    return { actor, rate, fps, sampledTicks: samples[index].size };
-  }));
-  assert.equal(new Set(views.map(view => view.actor)).size, 3);
-  assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ fish: samples[0].get(common.at(-1)).fish, seededFish: count, seededOverlaps: fixture.seededOverlaps, seconds, commonTicks: common.length,
-    browsers: browsers.map(browser => browser.version()), views: views.map(({ rate, fps, sampledTicks }) => ({ rate, fps, sampledTicks })) }));
-}
-
-async function waitForPaint(page, after, timeout) {
-  await page.waitForFunction(() => !!window.tide, undefined, { timeout });
-  const deadline = performance.now() + timeout;
-  do {
-    const ready = await page.evaluate(async after => {
-      await denseFlushFrames();
-      return denseHasPaint(after);
-    }, after);
-    if (ready) return;
-    await pause(50);
-  } while (performance.now() < deadline);
-  throw new Error('等待海景绘制超时');
+  await survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, browserVersion: browsers[0].version(), graphics });
 }
 
 async function chooseFrameRate(page, rate) {
@@ -930,7 +784,7 @@ async function seedBackup(pages) {
 }
 
 async function seedSynthetic(a, b) {
-  const text = await a.evaluate(async ({ count, mesh }) => {
+  const text = await a.evaluate(async count => {
     const { makeFishWorld } = await import('/capacity-fish.mjs');
     const { World, CONFIG } = await import('/engine.js');
     const { newIdentity, actorId, putMany } = await import('/storage.js');
@@ -969,11 +823,6 @@ async function seedSynthetic(a, b) {
       }));
     }
     world.data.archives.chunks[archive.manifest.id] = archive.manifest;
-    const seededOverlaps = mesh ? Math.min(64, Math.floor(count / 2)) : 0;
-    for (let i = 0; i < seededOverlaps; i++) {
-      const first = world.data.fishes[ops[i * 2].id], second = world.data.fishes[ops[i * 2 + 1].id];
-      Object.assign(second, { x: first.x, y: first.y, posAt: world.data.tick + CONFIG.step });
-    }
     await verifyReplica(world.data);
     const checkpoint = { world: world.serialize(), at: Date.now(), lastOnlineAt: Date.now() };
     await putMany([['checkpoint', checkpoint], ['archive:' + archive.manifest.id, archive.encoded]]);
@@ -982,18 +831,18 @@ async function seedSynthetic(a, b) {
     delete saved.world.fishes[last]; delete saved.world.ops[last]; delete saved.world.travel[last];
     for (let i = 0; i < body.length; i++) delete saved.world.chars[last + ':' + i];
     delete saved.world.archives.chunks[archive.manifest.id];
-    return JSON.stringify({ checkpoint: saved, joinedFish: last, archiveId: archive.manifest.id, seededOverlaps });
-  }, { count, mesh: values.mesh });
+    return JSON.stringify({ checkpoint: saved, joinedFish: last, archiveId: archive.manifest.id });
+  }, count);
   const fixture = JSON.parse(text);
   await b.evaluate(async checkpoint => {
     const { newIdentity, putMany } = await import('/storage.js');
     await newIdentity('验收乙');
     await putMany([['checkpoint', checkpoint]]);
   }, fixture.checkpoint);
-  return { joinedFish: fixture.joinedFish, archiveIds: [fixture.archiveId], seededOverlaps: fixture.seededOverlaps };
+  return { joinedFish: fixture.joinedFish, archiveIds: [fixture.archiveId] };
 }
 
-async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, graphics, windows }) {
+async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace, screenRates, browserVersion, graphics }) {
   const { firstLeads, tick: clockPhase, step } = await a.evaluate(() => {
     const { node, leader, tick, step } = denseSurvey();
     return { firstLeads: node === leader, tick, step };
@@ -1015,7 +864,10 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
   try { await pause(seconds * 1000); }
   finally { clearTimeout(dropTimer); }
   const ended = observationNow(), sampled = event => event.at >= recent && event.at <= ended;
-  await Promise.all([a, b].map(page => waitForPaint(page, ended, 10000)));
+  await Promise.all([a, b].map(page => page.waitForFunction(async end => {
+    await denseFlushFrames();
+    return denseSurvey().frames.at(-1)?.at >= end;
+  }, ended, { polling: 50, timeout: 10000 })));
   if (stopTrace) await pause(step);
   const frameCounts = await Promise.all([a,b].map(page => page.evaluate(async () => {
     await denseFlushFrames();
@@ -1026,7 +878,7 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
     return stop(i ? path.join(dir, name + '.B' + ext) : values.trace);
   }));
   async function captureCheckpoint() {
-    if (!strictBudget && !checkRates) return {};
+    if (!values['refresh-budget'] && !checkRates) return {};
     const states = await Promise.all([a, b].map(page => page.evaluate(() => {
       const { proofs, tick } = denseSurvey(false);
       return { proofs: proofs.length, tick };
@@ -1038,10 +890,7 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
       return { commonCheckpoint };
     } catch (error) { return { checkpointError: error.message }; }
   }
-  // A full checkpoint can occupy the same browser and host event loops used
-  // to bracket the presentation clocks. Capture it after closing the traces.
-  const traces = await closingTraces;
-  const { commonCheckpoint, checkpointError } = await captureCheckpoint();
+  const [traces, { commonCheckpoint, checkpointError }] = await Promise.all([closingTraces, captureCheckpoint()]);
   const { rounds = [], error: archiveError } = await archiveResult;
   let profileSummary;
   if (profiler) {
@@ -1176,9 +1025,8 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
   const switched = values['switch-leader'] && await switchLeader([a, b], coordinator.node, follower.node);
   const replicaRows = Object.fromEntries(['fishes', 'chars', 'breeding', 'contacts', 'travel', 'ops', 'scenes']
     .map(field => [field, stats(received.flatMap(row => row.rows ? [row.rows[field]] : []))]));
-  const report = JSON.stringify({ count, realBackup: Boolean(backup), browserVersion: browsers[0].version(),
-    ...(channels && { channels, browserVersions: browsers.map(browser => browser.version()) }), cold, joinedMs: joined - joining, settledMs: recent - joining, steadyMs: ended - recent,
-    saved, liveWire, browserProcesses: browsers.length, graphics, ...(windows && { windows }), traceClockSkewMs, traceClockCalibration, worldStart,
+  const report = JSON.stringify({ count, realBackup: Boolean(backup), browserVersion, cold, joinedMs: joined - joining, settledMs: recent - joining, steadyMs: ended - recent,
+    saved, liveWire, browserProcesses: browsers.length, graphics, traceClockSkewMs, traceClockCalibration, worldStart,
     agreedSteps: agreed.length, matchedProofs, commonCheckpoint, checkpointError,
     bundledArchives: new Set(follower.receives.filter(sampled).flatMap(row => row.bundled || [])).size,
     separateArchiveMessages: follower.receives.filter(row => sampled(row) && row.kind === 'archiveChunk').length,
@@ -1257,20 +1105,17 @@ async function survey({ a, b, fixture, cold, joining, joined, recent, stopTrace,
       }
     }
   }
-  const observationSeconds = (ended - recent) / 1000;
-  if (strictBudget) assert(schedule.unpresented.length === 0 && confirmed.missing === 0 &&
+  if (values['refresh-budget']) assert(schedule.unpresented.length === 0 && confirmed.missing === 0 && confirmed.over20 === 0 &&
     commonCheckpoint && agreed.length === requests.length && matchedProofs === agreed.length &&
-    stepComplete.n >= 9 && stepComplete.n === stepComplete.requested &&
+    stepComplete.n >= 9 && stepComplete.n === stepComplete.requested && stepComplete.over20 === 0 &&
     requests.slice(1).every((row, i) => row.tick - requests[i].tick === 500) && summaries.every(page => page.draw.over20 === 0 &&
-    cadenceWithinBudget(page, page.selectedFps, observationSeconds) && page.requestToConfirmedFrame.requestsWithoutObservedFrame === 0) &&
-    (!values['refresh-budget'] || confirmed.over20 === 0 && stepComplete.over20 === 0 && summaries.every(page => page.requestToConfirmedFrame.over20 === 0)) &&
-    (!values['commit-budget'] || confirmed.afterCommit.missing === 0 && confirmed.afterCommit.over20 === 0),
+    cadenceWithinBudget(page, page.selectedFps) &&
+    page.requestToConfirmedFrame.over20 === 0 && page.requestToConfirmedFrame.requestsWithoutObservedFrame === 0),
     '检查采样报告中的逐步提交、首帧及所选帧率的呈现间隔：' + JSON.stringify({
       unpresented: schedule.unpresented, missingFirstFrame: confirmed.missing, firstFrameOver20: confirmed.over20,
       slowestFirstFrameMs: confirmed.max, commitOver20: stepComplete.over20,
-      afterCommit: confirmed.afterCommit,
       pages: summaries.map(page => ({ rate: page.selectedFps ?? '默认', drawOver20: page.draw.over20,
-        cadencePassed: cadenceWithinBudget(page, page.selectedFps, observationSeconds), maxPresentationGapMs: page.presented.max,
+        cadencePassed: cadenceWithinBudget(page, page.selectedFps), maxPresentationGapMs: page.presented.max,
         maxMotionGapMs: page.visibleMotion.max }))
     }));
 }

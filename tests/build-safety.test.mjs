@@ -1,0 +1,78 @@
+﻿import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+const script = resolve('build.ps1');
+
+test('build rejects overlapping output paths and directory links before writing', t => {
+  const temp = mkdtempSync(join(tmpdir(), 'fishcome-build-safety-'));
+  t.after(() => rmSync(temp, { recursive: true }));
+  const source = join(temp, 'www', 'project');
+  const web = join(source, 'www');
+  mkdirSync(web, { recursive: true });
+  writeFileSync(join(source, 'package.json'), '{"version":"0.1.1"}');
+  writeFileSync(join(web, 'marker.txt'), 'preserve me');
+  const link = join(source, 'linked');
+  symlinkSync(web, link, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const output of ['.', 'www', 'www/nested', temp, link]) {
+    const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-SourceDirectory', source, '-OutputDirectory', output], { encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0, output);
+    assert.match(result.stdout + result.stderr, /Unsafe build directory/, output);
+    assert.equal(readFileSync(join(web, 'marker.txt'), 'utf8'), 'preserve me');
+  }
+});
+
+test('build rejects source directory junctions before changing any files', t => {
+  const temp = mkdtempSync(join(tmpdir(), 'fishcome-build-linked-source-'));
+  t.after(() => rmSync(temp, { recursive: true }));
+  const source = join(temp, 'physical', 'project');
+  const web = join(source, 'www');
+  mkdirSync(web, { recursive: true });
+  writeFileSync(join(source, 'package.json'), '{"version":"0.1.1"}');
+  writeFileSync(join(web, 'marker.txt'), 'preserve me');
+  const alias = join(temp, 'source-link');
+  symlinkSync(source, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const otherSource = join(temp, 'other-project');
+  mkdirSync(otherSource);
+  writeFileSync(join(otherSource, 'package.json'), '{"version":"0.1.1"}');
+  symlinkSync(web, join(otherSource, 'www'), process.platform === 'win32' ? 'junction' : 'dir');
+  for (const linkedSource of [alias, otherSource]) {
+    const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-SourceDirectory', linkedSource, '-OutputDirectory', source], { encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout + result.stderr, /Unsafe build directory \(directory link\)/, linkedSource);
+    assert.equal(readFileSync(join(web, 'marker.txt'), 'utf8'), 'preserve me');
+  }
+});
+
+test('official non-legacy release requires both signing keys', () => {
+  const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
+  const action = readFileSync('.github/actions/verify-package/action.yml', 'utf8');
+  assert.match(workflow, /require-signing: \$\{\{ needs\.resolve\.outputs\.legacy != 'true' && 'true' \|\| 'false' \}\}/);
+  assert.match(action, /require-signing:\s*\n\s+description:[^\n]+\n\s+default: 'false'/);
+  const build = action.slice(action.indexOf('- name: Build ZIP'), action.indexOf('- name: Rebuild historical Windows ZIP'));
+  assert.match(build, /REQUIRE_SIGNING: \$\{\{ inputs\.require-signing \}\}/);
+  const guard = build.match(/run: \|\s*\n([\s\S]+?)^\s*\.\/tools\/build\.ps1/m)?.[1];
+  assert(guard, 'signing check must run before invoking the build');
+  for (const [required, signing, pub, shouldFail] of [
+    ['true', '', '', true],
+    ['true', 'key', '', true],
+    ['true', '', 'key', true],
+    ['true', ' ', ' ', true],
+    ['true', 'key', 'key', false],
+    ['false', '', '', false]
+  ]) {
+    const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', guard], {
+      encoding: 'utf8',
+      env: { ...process.env, REQUIRE_SIGNING: required, RELEASE_SIGNING_KEY: signing, RELEASE_PUBLIC_KEY: pub }
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status !== 0, shouldFail, `require-signing=${required}, key lengths=${signing.length}/${pub.length}`);
+    if (shouldFail) assert.match(result.stderr + result.stdout, /RELEASE_SIGNING_KEY.*RELEASE_PUBLIC_KEY/);
+  }
+});

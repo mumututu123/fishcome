@@ -9,7 +9,7 @@ V2 相对 V1 的核心演进（严格贯彻 YAGNI，移除冗余复杂度）：
    - 同时注册 `fishcome-rzb-0.6b-q4_k_m`（378.3 MB）与 `fishcome-rzb-4b-q4_k_m`（2,381.59 MB，精确 `2,497,280,448` 字节）；
    - 按客户端硬件能力（`navigator.deviceMemory`、`navigator.hardwareConcurrency`、`crossOriginIsolated`）自动推荐默认模型，同时允许用户在面板中手动切换。
 3. **真实身份发言与最近 10 条聊天上下文**：
-   - AI 生成的回复直接以**当前用户自身身份（`identity`）**走鱼来标准聊天链路（`network.makeEnvelope('chat', ...)` → `world.addChat` → `renderChat` → `save` → `network.broadcastEnvelope`），与普通消息统一时间排序与持久化；彻底移除独立 `localBotMessages` 与 `[本地]` 假昵称机制；
+   - AI 生成的回复直接以**当前用户自身身份（`identity`）**走鱼来标准聊天链路（合入改良路线 B' 后统一经 `sendChatText` → `/ws` `feed.sendCommand('chat', { text, nick })` 提交给本机 Go 守护进程签名、持久化并经 TCP 39241 广播），与普通消息统一时间排序与持久化；彻底移除独立 `localBotMessages` 与 `[本地]` 假昵称机制；
    - 生成时读取聊天室按时间排序（`orderedChats`）的**最近 10 条消息**，格式化为 `昵称: 内容` 并严格从最旧消息起截断长度，确保不溢出 `n_ctx`。
 4. **保留已有核心机制**：
    - 保留点击聊天标题 `#chatTitle` 连续 5 次（2 秒窗口）永久解锁入口；
@@ -34,7 +34,7 @@ V2 相对 V1 的核心演进（严格贯彻 YAGNI，移除冗余复杂度）：
   - 最终输出经 `stripThinkTags` 清洗后，按 `www/chat.js` 校验规则裁切至 `<= 160` 字符再走标准发送。
 - **Go 启动器支持（`launcher/assets.go`、`launcher/server.go`）**：
   - `maxAssetBytes` 从 `1024 << 20`（1 GiB）提升至 `4096 << 20`（4 GiB），支持 2.38 GB 的 4B `.gguf` 校验与流式传输；
-  - `defaultAssetCatalog()` 注册 `fishcome-rzb-0.6b-q4_k_m` 与 `fishcome-rzb-4b-q4_k_m` 两项，分别支持环境变量 `FISHCOME_AI_MODEL_URL` / `FISHCOME_AI_MODEL_4B_URL`（默认均为空）；
+  - `defaultAssetCatalog()` 注册 `fishcome-rzb-0.6b-q4_k_m` 与 `fishcome-rzb-4b-q4_k_m` 两项，默认外网回退直链分别指向魔搭公开库 `xfs1010/fishcome-rzb-gguf`（见上方第 4 条与 `launcher/assets.go`），同时支持通过环境变量 `FISHCOME_AI_MODEL_URL` / `FISHCOME_AI_MODEL_4B_URL` 覆盖；
   - 保持现有 `/assets/manifest`、`/assets/<id>`、`/local/assets/{status,scan,download,cancel,delete}`、`/local/assets/<id>/<filename>`（HEAD+Range）与 COOP/COEP + `.wasm`/`.mjs` MIME。
 
 ## Commands
@@ -116,7 +116,7 @@ export function formatChatContext(messages = [], { maxMessages = 10, maxLineChar
   - 严格执行 YAGNI：不保留死代码、不保留隐藏的 RAG 开关、不引入额外设置项；
   - 默认隐藏 + 默认关闭，未主动加载前零 `.wasm`/`.gguf` 请求、零推理 Worker；
   - 0.6B/4B 均严格限制 `n_ctx`（1024/768）、单并发、硬超时强杀与切后台/空闲自动卸载；
-  - AI 发言走与人类输入完全一致的 `world.addChat` + `network.broadcastEnvelope` 链路，遵守 `<= 160` 字符校验、冷却/热更新冻结检查与世界状态完整性。
+  - AI 发言走与人类输入完全一致的 `sendChatText`（原生 `/ws` `feed.sendCommand('chat', ...)`）链路，遵守 `<= 160` 字符校验、冷却/热更新冻结检查与世界状态完整性。
 - **Ask first**：
   - 将 0.6B 或 4B `.gguf` 上传发布到公开 GitHub Release；
   - 任何 Git 提交、推送、打 tag 或创建 PR。

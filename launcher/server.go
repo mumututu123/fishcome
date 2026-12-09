@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,11 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	fishcrypto "fishcome/internal/crypto"
+	"fishcome/internal/mesh"
+	"fishcome/internal/profile"
+	"fishcome/internal/sim"
 )
 
 type hint struct {
@@ -21,12 +27,15 @@ type hint struct {
 	URL string `json:"url"`
 }
 
+const clientIdleTTL = time.Minute
+
 type client struct {
 	id, nick, actor string
 	peers           int
 	hints           []hint
 	queue           chan []byte
 	stream          chan struct{}
+	disconnectedAt  time.Time
 }
 
 type clientStatus struct {
@@ -86,18 +95,32 @@ func (app *launcher) authorized(r *http.Request, token string) bool {
 }
 
 func (app *launcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path != "/ws" &&
+		strings.Contains(strings.ToLower(strings.Join(r.Header.Values("Upgrade"), ",")), mesh.UpgradeProtocol) {
+		if !localPeerIP(remoteIP(r)) {
+			failure(w, http.StatusForbidden, "只支持内网或本机直连")
+			return
+		}
+		targetProfile := r.URL.Query().Get("profile")
+		targetActor := r.URL.Query().Get("actor")
+		mesh.Transport{OnConnect: func(c *mesh.Conn) { app.acceptMeshFor(c, targetProfile, targetActor) }}.Handler(http.HandlerFunc(app.serveHTTPInner)).ServeHTTP(w, r)
+		return
+	}
+	app.serveHTTPInner(w, r)
+}
+
+func (app *launcher) serveHTTPInner(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
-	keepAlive := (r.URL.Path == "/local/events" && r.Method == http.MethodGet) ||
-		((strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/local/assets/")) &&
-			r.URL.Path != "/assets/manifest" &&
-			(r.Method == http.MethodGet || r.Method == http.MethodHead))
-	if !keepAlive {
-		w.Header().Set("Connection", "close")
-	}
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/ws":
+		app.serveWS(w, r)
+	case strings.HasPrefix(r.URL.Path, "/local/world/"):
+		app.serveWorld(w, r)
+	case strings.HasPrefix(r.URL.Path, "/local/migrate/"):
+		app.serveMigrate(w, r)
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		app.get(w, r)
 	case r.Method == http.MethodPost && (strings.HasPrefix(r.URL.Path, "/local/") || r.URL.Path == "/signal"):
@@ -119,6 +142,10 @@ func (app *launcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/local/assets/") {
+			if app.assets == nil {
+				failure(w, http.StatusServiceUnavailable, "资产服务未就绪")
+				return
+			}
 			app.assets.handleLocal(w, r, body)
 			return
 		}
@@ -144,8 +171,9 @@ func (app *launcher) get(w http.ResponseWriter, r *http.Request) {
 			failure(w, http.StatusForbidden, "本地通道未授权")
 			return
 		}
-		urls := make([]string, 0, len(app.urls))
-		for _, address := range app.urls {
+		addresses := app.currentURLs()
+		urls := make([]string, 0, len(addresses))
+		for _, address := range addresses {
 			code, _ := encodeInvite(address, "")
 			urls = append(urls, code)
 		}
@@ -153,10 +181,18 @@ func (app *launcher) get(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, map[string]any{
 			"token": app.token, "url": urls[0], "urls": urls, "joinUrl": app.joinURL,
 			"version": version, "rulesVersion": app.rulesVersion, "rules": app.rules, "assetSuffix": assetSuffix(),
+			"releaseRepo":     releaseRepo,
+			"runningFromRoot": sameInstallPath(app.baseDir, app.root),
 		})
+	case "/local/profiles":
+		app.serveProfiles(w, r)
 	case "/local/events":
 		app.events(w, r)
 	case "/assets/manifest":
+		if app.assets == nil {
+			failure(w, http.StatusServiceUnavailable, "资产服务未就绪")
+			return
+		}
 		app.assets.serveManifest(w, r)
 	case "/invite", "/download.zip":
 		if r.URL.Path == "/download.zip" && !app.update.available() {
@@ -172,19 +208,33 @@ func (app *launcher) get(w http.ResponseWriter, r *http.Request) {
 			respond(w, http.StatusOK, map[string]string{"invite": code, "assetSuffix": assetSuffix()})
 			return
 		}
-		data, err := app.downloadPackage(code)
+		release, err := app.acquireDownloadSlot(r.Context())
 		if err != nil {
+			return
+		}
+		defer release()
+		tmpl, err := app.getPackageTemplate(r.Context())
+		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
 			failure(w, http.StatusBadRequest, "暂时无法创建启动包")
 			return
 		}
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", "attachment; filename="+packageName(version))
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-		_, _ = w.Write(data)
+		controller := http.NewResponseController(w)
+		_ = controller.SetWriteDeadline(time.Now().Add(60 * time.Second))
+		defer controller.SetWriteDeadline(time.Time{})
+		_ = app.writeDownloadPackageWithTemplate(w, tmpl, code)
 	default:
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/assets/"); ok && rest != "" {
 			id := strings.SplitN(rest, "/", 2)[0]
 			if id != "" && id != "manifest" {
+				if app.assets == nil {
+					failure(w, http.StatusServiceUnavailable, "资产服务未就绪")
+					return
+				}
 				app.assets.serveAssetFile(w, r, id)
 				return
 			}
@@ -196,6 +246,10 @@ func (app *launcher) get(w http.ResponseWriter, r *http.Request) {
 			}
 			id := strings.SplitN(rest, "/", 2)[0]
 			if id != "" {
+				if app.assets == nil {
+					failure(w, http.StatusServiceUnavailable, "资产服务未就绪")
+					return
+				}
 				app.assets.serveAssetFile(w, r, id)
 				return
 			}
@@ -241,20 +295,48 @@ func (app *launcher) static(w http.ResponseWriter, r *http.Request) {
 }
 
 func (app *launcher) publishedInvite() string {
-	app.clientsMu.Lock()
-	var selected *client
-	for _, candidate := range app.clients {
-		if candidate.stream != nil && candidate.actor != "" && (selected == nil || candidate.id < selected.id) {
-			selected = candidate
+	actor := app.activeNativeActor()
+	if actor == "" {
+		app.clientsMu.Lock()
+		var selected *client
+		for _, candidate := range app.clients {
+			if candidate.stream != nil && candidate.actor != "" && (selected == nil || candidate.id < selected.id) {
+				selected = candidate
+			}
+		}
+		if selected != nil {
+			actor = selected.actor
+		}
+		app.clientsMu.Unlock()
+	}
+	code, _ := encodeInvite(app.currentURLs()[0], actor)
+	return code
+}
+
+func (app *launcher) activeNativeActor() string {
+	app.nativeMu.Lock()
+	profiles := make([]*nativeProfile, 0, len(app.nativeProfiles))
+	for _, p := range app.nativeProfiles {
+		profiles = append(profiles, p)
+	}
+	app.nativeMu.Unlock()
+	bestNode, bestActor := "", ""
+	for _, p := range profiles {
+		p.mu.Lock()
+		online := !p.closed && p.lease != nil && p.lease.Active() && p.runtime != nil
+		rt := p.runtime
+		p.mu.Unlock()
+		if !online {
+			continue
+		}
+		hello := rt.Hello()
+		nodeID, _ := hello["nodeId"].(string)
+		actor, _ := hello["actor"].(string)
+		if actor != "" && (bestActor == "" || nodeID < bestNode) {
+			bestNode, bestActor = nodeID, actor
 		}
 	}
-	actor := ""
-	if selected != nil {
-		actor = selected.actor
-	}
-	app.clientsMu.Unlock()
-	code, _ := encodeInvite(app.published, actor)
-	return code
+	return bestActor
 }
 
 func (app *launcher) requestInvite(raw string) (string, error) {
@@ -269,7 +351,7 @@ func (app *launcher) requestInvite(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !slices.Contains(app.urls, endpoint) {
+	if !slices.Contains(app.currentURLs(), endpoint) {
 		return "", errors.New("邀请码不属于此入口")
 	}
 	return code, nil
@@ -281,8 +363,53 @@ func (app *launcher) collectStatus() ([]clientStatus, []hint) {
 	return app.collectStatusLocked()
 }
 
+func (app *launcher) acquireDownloadSlot(ctx context.Context) (func(), error) {
+	app.downloadSemOnce.Do(func() {
+		if app.downloadSem == nil {
+			app.downloadSem = make(chan struct{}, 4)
+		}
+	})
+	sem := app.downloadSem
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (app *launcher) pruneClients(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-app.ctx.Done():
+			return
+		case <-ticker.C:
+			app.clientsMu.Lock()
+			app.pruneStaleClientsLocked(time.Now(), clientIdleTTL)
+			app.clientsMu.Unlock()
+		}
+	}
+}
+
+func (app *launcher) pruneStaleClientsLocked(now time.Time, maxAge time.Duration) {
+	for id, candidate := range app.clients {
+		if candidate.stream != nil {
+			continue
+		}
+		if !candidate.disconnectedAt.IsZero() && now.Sub(candidate.disconnectedAt) >= maxAge {
+			delete(app.clients, id)
+		}
+	}
+}
+
 func (app *launcher) collectStatusLocked() ([]clientStatus, []hint) {
-	code, _ := encodeInvite(app.published, "")
+	app.pruneStaleClientsLocked(time.Now(), clientIdleTTL)
+	code, _ := encodeInvite(app.currentURLs()[0], "")
 	clients := make([]clientStatus, 0, len(app.clients))
 	hints := make([]hint, 0)
 	for _, client := range app.clients {
@@ -327,12 +454,14 @@ func (app *launcher) events(w http.ResponseWriter, r *http.Request) {
 	client.closeStream()
 	stream := make(chan struct{})
 	client.stream = stream
+	client.disconnectedAt = time.Time{}
 	app.clientsMu.Unlock()
 	defer func() {
 		app.clientsMu.Lock()
 		defer app.clientsMu.Unlock()
 		if client.stream == stream {
 			client.closeStream()
+			client.disconnectedAt = time.Now()
 		}
 	}()
 
@@ -398,14 +527,17 @@ func (app *launcher) localAction(w http.ResponseWriter, r *http.Request, body ma
 			return
 		}
 		app.clientsMu.Lock()
+		now := time.Now()
+		app.pruneStaleClientsLocked(now, clientIdleTTL)
 		if old := app.clients[id]; old != nil {
 			old.closeStream()
 		}
-		app.clients[id] = &client{id: id, actor: actor, nick: nick, queue: make(chan []byte, 32)}
+		app.clients[id] = &client{id: id, actor: actor, nick: nick, queue: make(chan []byte, 32), disconnectedAt: now}
 		app.clientsMu.Unlock()
 	case "/local/presence":
 		peers, _ := body["peers"].(float64)
 		app.clientsMu.Lock()
+		app.pruneStaleClientsLocked(time.Now(), clientIdleTTL)
 		if client := app.clients[id]; client != nil {
 			client.peers = int(max(0, min(16, peers)))
 			if hints, ok := body["hints"]; ok {
@@ -449,6 +581,10 @@ func (app *launcher) contactPeer(w http.ResponseWriter, r *http.Request, body ma
 	}
 	result, err := peer.fetch(r.Context(), route, data)
 	if err != nil {
+		if r.URL.Path == "/local/probe" && body["quiet"] == true {
+			respond(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		failure(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -468,6 +604,7 @@ func (app *launcher) signal(w http.ResponseWriter, r *http.Request, body map[str
 	}
 	to, kind := stringField(body, "to"), stringField(body, "type")
 	app.clientsMu.Lock()
+	app.pruneStaleClientsLocked(time.Now(), clientIdleTTL)
 	client := app.clients[to]
 	if to == "" {
 		for _, candidate := range app.clients {
@@ -494,4 +631,314 @@ func (app *launcher) signal(w http.ResponseWriter, r *http.Request, body map[str
 	client.queue <- data
 	app.clientsMu.Unlock()
 	respond(w, http.StatusOK, map[string]any{"ok": true, "to": client.id})
+}
+
+func (app *launcher) acceptMesh(c *mesh.Conn) {
+	app.acceptMeshFor(c, "", "")
+}
+
+func (app *launcher) pickMeshProfileID(requestedProfile, requestedActor string) string {
+	app.nativeMu.Lock()
+	mgr := app.nativeManager
+	if mgr == nil {
+		if root, err := profile.ResolveDataRoot(app.cfg.dataDir, app.cfg.port); err == nil {
+			mgr = profile.NewManager(root)
+			app.nativeManager = mgr
+			if app.nativeProfiles == nil {
+				app.nativeProfiles = make(map[string]*nativeProfile)
+			}
+		}
+	}
+	ids := make([]string, 0, len(app.nativeProfiles))
+	snapshots := make(map[string]*nativeProfile, len(app.nativeProfiles))
+	for id, p := range app.nativeProfiles {
+		ids = append(ids, id)
+		snapshots[id] = p
+	}
+	app.nativeMu.Unlock()
+	if requestedProfile != "" && nativeProfileID.MatchString(requestedProfile) {
+		if requestedProfile == "default" || snapshots[requestedProfile] != nil {
+			return requestedProfile
+		}
+		if mgr != nil {
+			if diskProfiles, err := mgr.ListLocalProfiles(); err == nil {
+				for _, summary := range diskProfiles {
+					if summary.ProfileID == requestedProfile {
+						return requestedProfile
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(ids)
+	wantActor := ""
+	if actorID.MatchString(requestedActor) {
+		wantActor = requestedActor
+	}
+	chosenOnline, defaultOnline, actorMatch := "", false, ""
+	for _, id := range ids {
+		p := snapshots[id]
+		p.mu.Lock()
+		closed := p.closed
+		online := !p.closed && p.lease != nil && p.lease.Active()
+		rt := p.runtime
+		p.mu.Unlock()
+		if closed {
+			continue
+		}
+		if wantActor != "" && rt != nil {
+			if actor, _ := rt.Hello()["actor"].(string); actor == wantActor {
+				if online {
+					return id
+				}
+				if actorMatch == "" {
+					actorMatch = id
+				}
+			}
+		}
+		if !online {
+			continue
+		}
+		if id == "default" {
+			defaultOnline = true
+		} else if chosenOnline == "" {
+			chosenOnline = id
+		}
+	}
+	if actorMatch != "" {
+		return actorMatch
+	}
+	if wantActor != "" && mgr != nil {
+		if diskProfiles, err := mgr.ListLocalProfiles(); err == nil {
+			for _, summary := range diskProfiles {
+				if summary.Actor == wantActor {
+					return summary.ProfileID
+				}
+			}
+		}
+	}
+	if defaultOnline {
+		return "default"
+	}
+	if chosenOnline != "" {
+		return chosenOnline
+	}
+	return "default"
+}
+
+func (app *launcher) acceptMeshFor(c *mesh.Conn, requestedProfile, requestedActor string) {
+	if app.onMeshConnect != nil {
+		app.onMeshConnect(c)
+		return
+	}
+	p, err := app.openNativeProfile(app.pickMeshProfileID(requestedProfile, requestedActor))
+	if err != nil {
+		c.Close()
+		return
+	}
+	p.mu.Lock()
+	err = p.ensureRuntime()
+	runtime := p.runtime
+	p.mu.Unlock()
+	if err != nil {
+		c.Close()
+		return
+	}
+	if err = runtime.AttachPeer(p.ctx, c); err != nil {
+		c.Close()
+	}
+}
+
+func (app *launcher) serveProfiles(w http.ResponseWriter, r *http.Request) {
+	if !app.authorized(r, r.Header.Get("X-Fishcome-Token")) {
+		failure(w, 403, "local profile authorization required")
+		return
+	}
+	app.nativeMu.Lock()
+	if app.nativeManager == nil {
+		root, err := profile.ResolveDataRoot(app.cfg.dataDir, app.cfg.port)
+		if err != nil {
+			app.nativeMu.Unlock()
+			failure(w, 500, "cannot resolve profile root")
+			return
+		}
+		app.nativeManager = profile.NewManager(root)
+		app.nativeProfiles = make(map[string]*nativeProfile)
+	}
+	mgr := app.nativeManager
+	opened := make(map[string]*nativeProfile, len(app.nativeProfiles))
+	for id, p := range app.nativeProfiles {
+		opened[id] = p
+	}
+	app.nativeMu.Unlock()
+	list, err := mgr.ListLocalProfiles()
+	if err != nil {
+		failure(w, 500, "cannot list local profiles")
+		return
+	}
+	type profileEntry struct {
+		profile.ProfileSummary
+		ActiveConnections int `json:"activeConnections"`
+	}
+	entries := make([]profileEntry, 0, len(list))
+	for _, item := range list {
+		active := 0
+		if p := opened[item.ProfileID]; p != nil {
+			p.mu.Lock()
+			if !p.closed && p.lease != nil {
+				active = p.lease.ActiveConnections
+			}
+			p.mu.Unlock()
+		}
+		entries = append(entries, profileEntry{ProfileSummary: item, ActiveConnections: active})
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, 200, map[string]any{"ok": true, "profiles": entries})
+}
+
+func (app *launcher) serveWorld(w http.ResponseWriter, r *http.Request) {
+	if !app.authorized(r, r.Header.Get("X-Fishcome-Token")) {
+		failure(w, 403, "local world authorization required")
+		return
+	}
+	id := profileIDOrDefault(r.URL.Query().Get("profile"))
+	if !nativeProfileID.MatchString(id) {
+		failure(w, 400, "invalid profile ID")
+		return
+	}
+	p, err := app.openNativeProfile(id)
+	if err != nil {
+		failure(w, 500, "cannot open profile")
+		return
+	}
+	p.mu.Lock()
+	err = p.ensureRuntime()
+	runtime := p.runtime
+	p.mu.Unlock()
+	if err != nil {
+		failure(w, 500, err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	action := strings.TrimPrefix(r.URL.Path, "/local/world/")
+	if r.Method == http.MethodGet {
+		var value any
+		switch action {
+		case "state":
+			value = runtime.ViewState()
+		case "fish":
+			value = runtime.FishDetail(r.URL.Query().Get("id"))
+			if value == nil {
+				failure(w, 404, "fish not found")
+				return
+			}
+		case "pedigree":
+			value = runtime.Pedigree(r.URL.Query().Get("id"))
+		case "snapshot":
+			value = runtime.WorldJSON()
+		case "diagnostics":
+			value = runtime.DiagnosticsScan()
+		case "peers":
+			value = runtime.PeersStatus()
+		case "archive":
+			id := r.URL.Query().Get("id")
+			if !fishcrypto.ValidArchiveID(id) {
+				failure(w, 400, "invalid archive ID")
+				return
+			}
+			var encoded string
+			encoded, err = runtime.GetArchiveEncoded(id)
+			if errors.Is(err, os.ErrNotExist) {
+				failure(w, 404, "archive not found")
+				return
+			}
+			value = map[string]any{"ok": true, "id": id, "encoded": encoded}
+		case "backup":
+			var raw []byte
+			raw, err = runtime.ExportBackup()
+			if err == nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write(raw)
+				return
+			}
+		default:
+			failure(w, 404, "unknown world query")
+			return
+		}
+		if err != nil {
+			failure(w, 500, err.Error())
+			return
+		}
+		respond(w, 200, value)
+		return
+	}
+	if r.Method != http.MethodPost {
+		failure(w, 405, "method not allowed")
+		return
+	}
+	var limit int64 = 512 * 1024
+	if action == "backup/import" {
+		limit = 64 << 20
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		failure(w, 413, "world request too large")
+		return
+	}
+	result, err := worldCommand(runtime, action, raw)
+	if err != nil {
+		failure(w, 400, err.Error())
+		return
+	}
+	respond(w, 200, map[string]any{"ok": true, "result": result})
+}
+
+func worldCommand(runtime *profile.Runtime, action string, raw []byte) (any, error) {
+	switch action {
+	case "op":
+		var op sim.Operation
+		if err := json.Unmarshal(raw, &op); err != nil {
+			return nil, err
+		}
+		if err := runtime.SubmitOp(&op); err != nil {
+			return nil, err
+		}
+		return op, nil
+	case "chat":
+		var msg struct{ Text, Nick string }
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			return nil, err
+		}
+		return nil, runtime.SubmitChat(msg.Text, msg.Nick)
+	case "preview":
+		var msg struct {
+			Kind, SceneID string
+			X, Y          int
+			Cells         []sim.DrawingCell
+			Factor        float64
+		}
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			return nil, err
+		}
+		result := runtime.PlacementCheck(msg.Kind, msg.X, msg.Y, msg.Cells, msg.SceneID, msg.Factor)
+		return map[string]any{"valid": result == "", "error": result}, nil
+	case "connect":
+		var msg struct{ Invite string }
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			return nil, err
+		}
+		return nil, runtime.ConnectPeer(msg.Invite)
+	case "nick":
+		var msg struct{ Nick string }
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			return nil, err
+		}
+		return nil, runtime.SetNick(msg.Nick)
+	case "diagnostics/repair":
+		return runtime.DiagnosticsRepair()
+	case "backup/import":
+		return nil, runtime.ImportBackup(raw)
+	default:
+		return nil, errors.New("unknown world command")
+	}
 }

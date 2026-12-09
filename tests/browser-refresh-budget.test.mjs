@@ -3,36 +3,6 @@ import test from 'node:test';
 import { readPresentations, frameSummary, bothDisplays, scheduledSteps, matchStepStarts, calibrateTraceClock, traceClockSkew } from './browser-refresh-budget.cjs';
 import { decodeGraphicsTrace, readGraphicsEvents } from './offscreen-presentation.cjs';
 import budget from './browser-refresh-budget.cjs';
-import { applyResult } from '../www/simulation-client.js';
-import { SimulationRows } from '../www/simulation-rows.js';
-
-test('鱼位采样只读已提交的坐标，不展开后台鱼记录', () => {
-  const world = { data: { fishes: { a: { x: 1, y: 2, facing: 1 } } }, foodRevision: 0 };
-  const patch = applyResult(world, { foodRevision: 0, patch: { values: { tick: 500 }, tables: {
-    fishes: { set: [0], remove: [], motion: Float64Array.of(3, 4, -1, 0, 0) }
-  } } }, ['a']);
-  const frame = patch.tables.fishes.frame;
-  assert.deepEqual(JSON.parse(budget.fishPositionWitness(world, patch, SimulationRows)), ['a', 3, 4, -1]);
-  assert.equal(frame.records, undefined);
-
-  Object.defineProperty(world.data.fishes, 'a', { value: { x: 5, y: 6, facing: 1 } });
-  assert.deepEqual(JSON.parse(budget.fishPositionWitness(world, patch, SimulationRows)), ['a', 5, 6, 1]);
-});
-
-test('确认采样结束时只读取两条绘制路径的末帧，避免重读正在计时的帧', () => {
-  const pageFrames = new Array(1800), ownerFrames = new Array(1800);
-  for (const frames of [pageFrames, ownerFrames]) {
-    Object.defineProperty(frames, 0, { get() { throw new Error('不应读取已经采集的帧'); } });
-  }
-  pageFrames[1799] = { at: 110, visible: 1 };
-  ownerFrames[1799] = { at: 100, visible: 1 };
-  assert.equal(budget.hasPaint(pageFrames, ownerFrames, 106), true);
-  assert.equal(budget.hasPaint(ownerFrames, pageFrames, 106), true);
-  assert.equal(budget.hasPaint(pageFrames, ownerFrames, 111), false);
-  assert.equal(budget.hasPaint([], [], 0), false);
-  assert.equal(budget.hasPaint([{ at: 50, visible: 1 }, { at: 100, visible: 0 }], []), true);
-  assert.equal(budget.hasPaint([{ at: 50, visible: 0 }], []), false);
-});
 
 test('采样器封存不到一批的尾帧时保持原绘制顺序且不会重复上报', () => {
   const batches = [], frames = budget.ownerFrameBatch(rows => batches.push(rows));
@@ -44,29 +14,6 @@ test('采样器封存不到一批的尾帧时保持原绘制顺序且不会重�
   assert.equal(batches.at(-1).length, 3);
 });
 
-test('采样批次转移每帧独立的坐标缓冲，保留精确鱼元编号及坐标', () => {
-  const world = { data: { tick: 500, fishes: {} } }, batches = [];
-  const paintedFish = Array.from({ length: 191 }, (_, id) => ({ id }));
-  const renderer = { draw() {}, width: 300, height: 100, paintedSize: 1, paintedFish,
-    paintedCoordinates: Float64Array.from(paintedFish.flatMap(({ id }) => [id + 3.125, 4.25])) };
-  const frames = budget.ownerFrameBatch((rows, transfer) => {
-    assert.equal(transfer.length, rows.length);
-    batches.push(structuredClone(rows, { transfer }));
-    assert(transfer.every(buffer => buffer.byteLength === 0));
-  });
-  budget.recordDraw(renderer, frames, 'A', true);
-  renderer.draw(world);
-  renderer.paintedCoordinates[0] = 3.625;
-  renderer.draw(world);
-  frames.flush();
-  const [first, second] = batches[0].map(row => row.poses);
-  assert.equal(first.length, 191 * 3);
-  assert.equal(second.length, first.length);
-  assert.deepEqual(first.slice(0, 3), Float64Array.of(0, 3.125, 4.25));
-  assert.deepEqual(second.slice(0, 3), Float64Array.of(0, 3.625, 4.25));
-  assert.deepEqual(second.slice(-3), Float64Array.of(190, 193.125, 4.25));
-});
-
 test('默认海景逐步只有一帧，重复绘制和少一步分别计数', () => {
   const requests = [500, 1000, 1500].map(tick => ({ tick, committed: true }));
   const frames = [0, 500, 500, 1500, 2000].map(tick => ({ tick, visible: 1 }));
@@ -75,70 +22,26 @@ test('默认海景逐步只有一帧，重复绘制和少一步分别计数', ()
 
 test('画布读数对照同一结算步的鱼元位置，可以识别尚在两步之间的游动', () => {
   const world = { data: { tick: 500, fishes: { f: { x: 15, y: 4, facing: -1 } } } };
-  const paths = new Map([['f', 8]]);
-  const renderer = { draw() {}, width: 100, height: 100, frameRate: 30, swimIndex: () => paths,
-    paintedSize: 1, paintedFishOwners: ['f'], paintedFish: [{ id: 'c', x: 1, y: 3 }],
-    paintedCoordinates: [13, 6], screen(x, y) { return { x, y }; } };
-  const frames = [];
-  budget.recordDraw(renderer, frames, 'A', true, false, true);
-  for (const [x, y] of [[13, 6], [13.5, 6.5], [13.5, 6], [14, 7]]) {
-    renderer.paintedCoordinates = [x, y];
-    renderer.draw(world);
-  }
-  assert.deepEqual(frames.map(row => row.intermediateFishCells), [1, 1, 1, 0]);
-  assert.deepEqual(frames.map(row => row.stepMotionVisible), [false, false, true, true]);
-});
-
-test('采样用真实提交的位置列核对鱼元，无需在画布提交前展开整条鱼记录', () => {
-  const fishes = { get f() { throw new Error('此鱼已写入位置列'); } };
-  const world = { data: { tick: 500, fishes } };
   const renderer = { draw() {}, width: 100, height: 100, paintedSize: 1, paintedFishOwners: ['f'],
     paintedFish: [{ id: 'c', x: 1, y: 3 }], paintedCoordinates: [14, 7], screen(x, y) { return { x, y }; } };
-  const slots = { current: () => ({ at: () => ({ index: 0, frame: { readPose(_index, out) {
-    return Object.assign(out, { x: 15, y: 4, facing: -1 });
-  } } }) }) };
   const frames = [];
-  budget.recordDraw(renderer, frames, 'A', true, false, true, undefined, slots);
+  budget.recordDraw(renderer, frames, 'A', true, false, true);
   renderer.draw(world);
   renderer.paintedCoordinates[0] += 0.5;
   renderer.draw(world);
   assert.deepEqual(frames.map(row => row.intermediateFishCells), [0, 1]);
 });
 
-test('没有抽到游动鱼元时仍须核对画面里的那条轨迹', () => {
-  const world = { data: { tick: 500, fishes: { f: { x: 15, y: 4, facing: 1 }, idle: { x: 10, y: 4, facing: 1 } } } };
-  const paths = new Map([['f', 5]]);
-  const cells = Array.from({ length: 192 }, (_, id) => ({ id, x: 0, y: 0 }));
-  const renderer = { draw() {}, width: 100, height: 100, frameRate: 30, swimIndex: () => paths,
-    paintedSize: 1, paintedFish: cells, paintedFishOwners: cells.map(({ id }) => id === 1 ? 'f' : 'idle'),
-    paintedCoordinates: Float64Array.from(cells.flatMap(({ id }) => [id === 1 ? 14 : 10, 4])),
-    screen(x, y) { return { x, y }; } };
-  const frames = [];
-  budget.recordDraw(renderer, frames, 'A', true, false, true);
-  renderer.draw(world);
-  renderer.paintedCoordinates[2] = 14.5;
-  renderer.draw(world);
-  assert.deepEqual(frames.map(row => row.stepMotionVisible), [false, true]);
-  assert(frames.every(row => row.poses.length === 96 * 3));
-});
-
 test('默认节奏严格核对逐步画面，高帧节奏还需连续达到 20 毫秒目标', () => {
   const normal = { n: 50, over20: 0, startCovered: true, endCovered: true };
-  const page = { screenFps: 160, presentedFps: 120, presented: { ...normal, over20: 50 }, visibleMotion: { ...normal, over20: 40 },
+  const page = { presented: { ...normal, over20: 50 }, visibleMotion: { ...normal, over20: 40 },
     stepDraws: { expected: 20, missing: [], repeated: [] } };
   assert.ok(budget.cadenceWithinBudget(page, null));
-  assert.ok(!budget.cadenceWithinBudget(page, 120, 10));
+  assert.ok(!budget.cadenceWithinBudget(page, 120));
   page.stepDraws.missing = [1000];
   assert.ok(!budget.cadenceWithinBudget(page, null));
   page.presented = page.visibleMotion = normal;
-  assert.ok(budget.cadenceWithinBudget(page, 120, 10));
-});
-
-test('每秒实际呈现 20 帧不能通过 30 帧设置，即使相邻画面间隔都在容许范围', () => {
-  const page = { screenFps: 60, presentedFps: 20, presented: { n: 120, max: 50, startCovered: true, endCovered: true } };
-  assert.equal(budget.cadenceWithinBudget(page, 30, 6), false);
-  page.presentedFps = 30;
-  assert.equal(budget.cadenceWithinBudget(page, 30, 6), true);
+  assert.ok(budget.cadenceWithinBudget(page, 120));
 });
 
 test('连续多轮的图层跟踪可跨块读取，保留原始帧编号并拒绝截断', async () => {
@@ -221,15 +124,8 @@ test('独立画布必须找到同一子图层与实际合成器呈现', () => {
     viz('Graphics.Pipeline.DrawAndSwap', 2030, { ph: 'b', id2: { local: '0x1' } }),
     viz('Graphics.Pipeline.DrawAndSwap', 8000, { ph: 'e', id2: { local: '0x1' } }), viz('Display::FrameDisplayed', 8000)];
   const raw = JSON.stringify(trace).replace(/"(922337203685477570[12]|21)"/g, '$1');
-  const events = decodeGraphicsTrace(raw), page = { page: 'A', node: 'A', leader: 'A',
-    frames: [{ at: 1, tick: 500, sequence: 0, owner: true, poses: [1, 20, 30] }] };
-  const shown = readPresentations(events, page, 0, 15);
-  assert.equal(shown.rows[0].traceTs, 8000);
-  const requests = [{ tick: 500, traceAt: 0, committed: true }];
-  frameSummary(page, shown, 0, 15, [], requests);
-  assert.deepEqual(requests[0].display.host.compositor, {
-    drawToSubmission: .01, submissionToReceive: .005, receiveToAggregate: .01, aggregateToPresentation: 5.975
-  });
+  const events = decodeGraphicsTrace(raw), page = { page: 'A', frames: [{ at: 1, sequence: 0, owner: true, poses: [1, 20, 30] }] };
+  assert.equal(readPresentations(events, page, 0, 15).rows[0].traceTs, 8000);
   assert.equal(readPresentations(events.slice(0, -1), page, 0, 15).rows.length, 0);
   events[7].args = { status: 'canceled' };
   assert.equal(readPresentations(events, page, 0, 15).rows.length, 0);
@@ -333,29 +229,6 @@ test('请求到同一步确认画面的累计时间独立检查，并单独记�
   assert.equal(measured.requestToConfirmedFrame.requestsWithoutObservedFrame, 1);
 });
 
-test('新步号带着旧鱼位的实际呈现不能提前结束计时', () => {
-  const requests = [{ tick: 500, committed: true, traceAt: 10000 }];
-  const old = { tick: 500, traceTs: 18000, drawStartTs: 16000, drawEndTs: 17000, poses: ['鱼', 4, 6], poseWitness: '旧位置' };
-  const fresh = { ...old, traceTs: 33000, drawStartTs: 31000, drawEndTs: 32000, poseWitness: '新位置' };
-  const page = { node: 'host', leader: 'host', frames: [], steps: [], poseWitnesses: [[500, '新位置']] };
-  frameSummary(page, { drawn: [], rows: [old, fresh], moving: [] }, 0, 100, [], requests);
-  assert.equal(requests[0].display.host.presented, 23);
-  delete requests[0].display;
-  frameSummary(page, { drawn: [], rows: [old], moving: [] }, 0, 100, [], requests);
-  assert.equal(requests[0].display, undefined);
-});
-
-test('确认了新鱼位但画面仍在旧坐标时，等到实际游动才停止计时', () => {
-  const request = { tick: 500, committed: true, traceAt: 10000 };
-  const old = { tick: 500, traceTs: 18000, drawStartTs: 16000, drawEndTs: 17000,
-    poses: ['鱼', 4, 6], poseWitness: '新位置', stepMotionVisible: false };
-  const moving = { ...old, traceTs: 33000, drawStartTs: 31000, drawEndTs: 32000,
-    poses: ['鱼', 4.5, 6], stepMotionVisible: true };
-  const page = { node: 'host', leader: 'host', frames: [], steps: [], poseWitnesses: [[500, '新位置']] };
-  frameSummary(page, { drawn: [], rows: [old, moving], moving: [] }, 0, 100, [], [request]);
-  assert.equal(request.display.host.presented, 23);
-});
-
 test('同一步取较迟呈现的一端，任一端缺帧都算缺失', () => {
   const requests = [500, 1000, 1500].map(tick => ({ tick, committed: true, traceAt: tick * 1000 }));
   for (const [node, delays] of [['host', [18, 28, 9]], ['peer', [24, 11]]]) {
@@ -374,22 +247,4 @@ test('同一步取较迟呈现的一端，任一端缺帧都算缺失', () => {
   assert.deepEqual(result.slowest.host, { drawStart: 6, drawEnd: 8, presented: 28 });
   assert.equal(result.afterFirstDraw.host.max, 20);
   assert.equal(result.afterFirstDraw.peer.max, 16);
-});
-
-test('两端各从本地结算确认计时，拒绝先画后确认或缺少确认的画面', () => {
-  const requests = [500, 1000, 1500].map(tick => ({ tick, committed: true, traceAt: tick * 1000 }));
-  for (const [node, marks] of [['host', [8, 10, 11]], ['peer', [17, 24]]]) {
-    const events = marks.map((delay, i) => ({ name: `tide.commit.${node}.${requests[i].tick}`,
-      ts: requests[i].traceAt + delay * 1000, args: { data: { callTime: requests[i].traceAt + delay * 1000 } } }));
-    const page = { page: node, node, leader: 'host', frames: [], steps: [] };
-    const trace = readPresentations(events, page, 0, 2000);
-    trace.rows = requests.map(({ tick, traceAt }) => ({ tick, at: tick + 36, traceTs: traceAt + 36000,
-      drawStartTs: traceAt + 23000, drawEndTs: traceAt + 25000, poses: ['鱼', 1, 2] }));
-    frameSummary(page, trace, 0, 2000, [], requests);
-  }
-  const result = bothDisplays(requests);
-  assert.equal(result.max, 36);
-  assert.equal(result.afterCommit.max, 28);
-  assert.equal(result.afterCommit.n, 1);
-  assert.equal(result.afterCommit.missing, 2);
 });

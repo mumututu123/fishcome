@@ -1,4 +1,5 @@
-import { hash, MONUMENT } from './engine.js';
+import { hash } from './world-hash.js';
+import { monumentForDepths } from './world-constants.js';
 import { makeTerrain, WORLD_WIDTH, wrapX, worldKey } from './geography.js';
 import { GREENS, HOUR } from './seaweed.js';
 
@@ -13,9 +14,8 @@ function uuid(seed) {
 // Reproduce only the birth records. Living entities subsequently use the normal ecology.
 export function initialLife(root, at) {
   const terrain = makeTerrain(root, at), chars = {}, ops = {}, occupied = new Set();
-  const monumentWidth = Math.max(...MONUMENT.rows.map(row => Array.from(row).length));
-  const monumentY = Math.min(...Array.from({ length: monumentWidth }, (_, i) => terrain.depths[wrapX(MONUMENT.x + i)])) - MONUMENT.rows.length;
-  MONUMENT.rows.forEach((row, dy) => Array.from(row).forEach((ch, dx) => { if (ch !== ' ') occupied.add(worldKey(MONUMENT.x + dx, monumentY + dy)); }));
+  const monument = monumentForDepths(terrain.depths);
+  monument.rows.forEach((row, dy) => Array.from(row).forEach((ch, dx) => { if (ch !== ' ') occupied.add(worldKey(monument.x + dx, monument.y + dy)); }));
   for (let x = 0; x < WORLD_WIDTH; x++) {
     if (hash(`initial-grass:${root}:${x}`) % 10000 >= 100) continue;
     const y = terrain.depths[x] - 1;
