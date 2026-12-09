@@ -81,7 +81,7 @@ jobs:
           version: ${{ needs.resolve.outputs.version }}
           target: ${{ matrix.target }}
           legacy-windows: ${{ needs.resolve.outputs.legacy }}
-          require-signing: ${{ needs.resolve.outputs.legacy != 'true' && 'true' || 'false' }}
+          require-signing: 'false'
 
       - uses: actions/upload-artifact@v6
         with:

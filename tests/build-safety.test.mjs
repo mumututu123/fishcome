@@ -50,10 +50,10 @@ test('build rejects source directory junctions before changing any files', t => 
   }
 });
 
-test('official non-legacy release requires both signing keys', () => {
+test('official release keeps signing optional while preserving strict opt-in guard', () => {
   const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
   const action = readFileSync('.github/actions/verify-package/action.yml', 'utf8');
-  assert.match(workflow, /require-signing: \$\{\{ needs\.resolve\.outputs\.legacy != 'true' && 'true' \|\| 'false' \}\}/);
+  assert.match(workflow, /require-signing: 'false'/);
   assert.match(action, /require-signing:\s*\n\s+description:[^\n]+\n\s+default: 'false'/);
   const build = action.slice(action.indexOf('- name: Build ZIP'), action.indexOf('- name: Rebuild historical Windows ZIP'));
   assert.match(build, /REQUIRE_SIGNING: \$\{\{ inputs\.require-signing \}\}/);

@@ -1,6 +1,6 @@
 # 鱼来
 
-中文与 ASCII 字符组成的浏览器多人鱼来世界。联机模式仅限同局域网内游玩，玩家在 Windows 或 Linux 的 x64 电脑上运行零 CGO 便携 Go 启动器：启动器在本地运行 101×1000 生态模拟、多租户原子存档（快照与 CRC32 日志）、TCP 39241 原生点对点组网与签名热更新；浏览器仅作为轻量视口，通过本机 WebSocket 接收二进制位姿流并用 WebGL2 统一渲染 2D/3D 海景（支持自动回退 CPU 软绘）。
+中文与 ASCII 字符组成的浏览器多人鱼来世界。联机模式仅限同局域网内游玩，玩家在 Windows 或 Linux 的 x64 电脑上运行零 CGO 便携 Go 启动器：启动器在本地运行 101×1000 生态模拟、多租户原子存档（快照与 CRC32 日志）、TCP 39241 原生点对点组网与局域网／Release 热更新；浏览器仅作为轻量视口，通过本机 WebSocket 接收二进制位姿流并用 WebGL2 统一渲染 2D/3D 海景（支持自动回退 CPU 软绘）。
 
 ## 开始玩
 
@@ -142,7 +142,7 @@
 
 ## 实现与验证范围
 
-当前支持 Windows 10/11 与 Linux x64 便携运行；启动器使用 Go 编译为零 CGO 独立原生程序（解压即用，无需安装 Node.js 或 Python），负责本地生态模拟、原子快照与 CRC32 追加日志存储、原字节 `.gz` 冷归档、TCP 39241 组网、`/download.zip` 零重压缩分发与 Ed25519 签名热更新（`www/release.sig`）。浏览器仅承担交互与渲染：通过本机 `/ws` 接收二进制位姿帧 `FCP1`，默认启用 WebGL2 统一 2D/3D 实例化渲染与多页动态 RGBA 字形图集（完整支持汉字、扩展字与彩色 Emoji），无 WebGL2 或上下文丢失时通过双画布机制平滑回退至 CPU 2D/3D 软件绘制；6000×606 全景合影固定使用 CPU 离屏绘制。Linux 托盘依赖系统桌面支持通知区域，托盘复制邀请码需要 `wl-copy`、`xclip` 或 `xsel`。
+当前支持 Windows 10/11 与 Linux x64 便携运行；启动器使用 Go 编译为零 CGO 独立原生程序（解压即用，无需安装 Node.js 或 Python），负责本地生态模拟、原子快照与 CRC32 追加日志存储、原字节 `.gz` 冷归档、TCP 39241 组网、`/download.zip` 零重压缩分发与热更新（默认走静态版本校验，配置密钥时支持可选 Ed25519 验签 `www/release.sig`）。浏览器仅承担交互与渲染：通过本机 `/ws` 接收二进制位姿帧 `FCP1`，默认启用 WebGL2 统一 2D/3D 实例化渲染与多页动态 RGBA 字形图集（完整支持汉字、扩展字与彩色 Emoji），无 WebGL2 或上下文丢失时通过双画布机制平滑回退至 CPU 2D/3D 软件绘制；6000×606 全景合影固定使用 CPU 离屏绘制。Linux 托盘依赖系统桌面支持通知区域，托盘复制邀请码需要 `wl-copy`、`xclip` 或 `xsel`。
 
 本地存档默认按多租户身份隔离保存在系统用户目录（Windows 为 `%LOCALAPPDATA%\Fishcome\profiles\<profileId>\`，Linux 为 `$XDG_DATA_HOME/fishcome/profiles/<profileId>\`，支持 `--data-dir` 显式覆盖），并加跨进程系统文件锁防并发写坏。从旧版浏览器存档首次升级时，页面自动通过 `/local/migrate/` 校验并幂等迁移旧 IndexedDB 分页检查点、分支历史与归档块，迁移后保留原 IndexedDB 只读不删。
 
@@ -168,7 +168,7 @@
 - `internal/crypto/`：与历史前端字节一致的原始 64 字节 P-256 验签及未压缩归档原文 SHA-256 核验。
 - `internal/store/` 与 `internal/profile/`：单身份目录跨进程文件锁、原子快照（`commitSeq`）+ CRC32 追加日志 + 原字节 `.gz` 归档、在线租约与 240 小时期限、流式 `tide-backup-1` 备份导出导入，以及驱动模拟、存储与网络的 `Runtime`。
 - `internal/mesh/`：复用 TCP 39241 的 HTTP 升级长连接、度 6–8 随机邻接网、O(1) 双代去重、缺失序号拉取补齐与在线租约选主。
-- `launcher/`：静态资源服务、本机 `/ws` 二进制位姿流、`/local/world/*` 查询与命令接口、`/local/migrate/*` 首次升级旧存档幂等迁移、动态多网卡 `YL1` 邀请码、零重压缩预缓存 `/download.zip`、Ed25519 签名验证与三段式正式路径交接热更新、可选模型资产局域网按需分发（`assets.go`）、桌面托盘。
+- `launcher/`：静态资源服务、本机 `/ws` 二进制位姿流、`/local/world/*` 查询与命令接口、`/local/migrate/*` 首次升级旧存档幂等迁移、动态多网卡 `YL1` 邀请码、零重压缩预缓存 `/download.zip`、三段式正式路径交接热更新（支持可选 Ed25519 验签）、可选模型资产局域网按需分发（`assets.go`）、桌面托盘。
 - `www/`：纯视图前端——`www/app.js`、`www/ui/`（视图状态缓存、镜头控制器、虚拟列表与面板、首次升级只读迁移）、`www/render/`（`binary-feed.js`、`view-adapter.js`、多页动态 RGBA 字形图集、`webgl2-renderer.js`、3D 地形与果冻拼豆着色器、局部命中网格、双画布 CPU 2D/3D 回退装配）、创作画板与鱼谱模块，以及默认隐藏关闭的可选浏览器端本地 AI 嘴替（`ai-bot.js`、`ai-panel.js`、`vendor/wllama/`）。`www/network.js` 与 `www/storage.js` 仅保留 31 字节空注释占位，用于兼容旧版 Windows C# 启动器原地升级。
 
 构建需要 Go 1.25 或更高版本（零 CGO，`CGO_ENABLED=0`）。运行 `./build.ps1` 默认按当前系统构建（Windows 在 PowerShell 下生成 `dist/鱼来/鱼来.exe` 与 `fishcome-VERSION-windows.zip`，Linux 使用 `pwsh` 生成 `dist/鱼来/fishcome` 与 `fishcome-VERSION-linux-amd64.zip`），也可通过 `-TargetOS windows` 或 `-TargetOS linux` 指定目标系统。
@@ -180,7 +180,7 @@ git tag v0.1.1
 git push origin v0.1.1
 ```
 
-两条工作流都在 Windows 和 Linux 上运行前端契约与渲染单元测试（`npm test`）与 `go test ./...`、编译启动器，再解压 ZIP 实际启动程序、校验所有网页资源，并用 Chromium 检查首次注册、弹窗、造鱼、下载名称、刷新恢复、双启动器原生联机与热更新流程（Windows 另含历史 C# 启动器直升热更新验收）。正式发行在验收全部通过后才上传发行包。用户按系统下载 Release 附件（Windows 为 `fishcome-VERSION-windows.zip`，完整解压后双击根目录「鱼来.exe」；Linux x64 为 `fishcome-VERSION-linux-amd64.zip`，完整解压后运行根目录「./fishcome」）；包内只包含程序和必需的 `www`（含签名文件 `www/release.sig`），不含源码、测试或验证文档。用户手册可在 Release 说明中打开。ZIP 使用英文名称避免 GitHub 删除中文文件名前缀；发布说明与下载链接直接使用实际附件名称。更新时可通过游戏内热更新升级，或先退出旧启动器再运行新包，浏览器仍从原本的固定本地地址 `http://127.0.0.1:39241` 自动接续原身份与原生本地存档。
+两条工作流都在 Windows 和 Linux 上运行前端契约与渲染单元测试（`npm test`）与 `go test ./...`、编译启动器，再解压 ZIP 实际启动程序、校验所有网页资源，并用 Chromium 检查首次注册、弹窗、造鱼、下载名称、刷新恢复、双启动器原生联机与热更新流程（Windows 另含历史 C# 启动器直升热更新验收）。正式发行在验收全部通过后才上传发行包。用户按系统下载 Release 附件（Windows 为 `fishcome-VERSION-windows.zip`，完整解压后双击根目录「鱼来.exe」；Linux x64 为 `fishcome-VERSION-linux-amd64.zip`，完整解压后运行根目录「./fishcome」）；包内只包含程序和必需的 `www`（若配置了发行密钥则附带签名文件 `www/release.sig`），不含源码、测试或验证文档。用户手册可在 Release 说明中打开。ZIP 使用英文名称避免 GitHub 删除中文文件名前缀；发布说明与下载链接直接使用实际附件名称。更新时可通过游戏内热更新升级，或先退出旧启动器再运行新包，浏览器仍从原本的固定本地地址 `http://127.0.0.1:39241` 自动接续原身份与原生本地存档。
 
 也可在 GitHub 的 Actions → Release → Run workflow 中选择分支（通常为 master），填写版本标签直接发布，例如 `v0.1.1`。标签不存在时，工作流构建本次所选分支的提交，测试与打包通过后才自动创建标签和 Release，不用事先手工打标签。标签已存在时，工作流构建其对应的原提交；重复执行更新同名 ZIP 附件，不移动原标签。大小写 `v`／`V` 都支持，推荐使用小写。
 
