@@ -100,11 +100,23 @@ async function withReleaseFixtures(test) {
   const archivesDir = path.join(root, 'archives');
   const children = [];
   const launches = new Map();
+  let testError;
   try {
     fs.mkdirSync(archivesDir);
     await test({ root, archivesDir, buildVersion, startLauncher });
+  } catch (error) {
+    testError = error;
+    throw error;
   } finally {
-    await cleanupReleaseFixtures({ root, parent, children, launches, launcherName });
+    try {
+      await cleanupReleaseFixtures({ root, parent, children, launches, launcherName });
+    } catch (cleanupError) {
+      if (testError) {
+        console.error('cleanupReleaseFixtures failed after test error:', cleanupError);
+      } else {
+        throw cleanupError;
+      }
+    }
   }
 
   function buildVersion(version, name, source = project) {

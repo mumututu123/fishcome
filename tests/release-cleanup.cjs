@@ -41,8 +41,10 @@ function runningLaunchers(root, launches, launcherName) {
   if (windows) {
     const output = runPowerShell(String.raw`
       $prefix = $env:TIDE_FIXTURE_ROOT + [IO.Path]::DirectorySeparatorChar
-      foreach ($proc in (Get-Process -ErrorAction Stop | Where-Object ProcessName -EQ $env:TIDE_FIXTURE_PROCESS)) {
-        if ($proc.Path -and $proc.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $proc.Id }
+      foreach ($proc in (Get-Process -ErrorAction Stop)) {
+        $procPath = $null
+        try { $procPath = $proc.Path } catch { }
+        if ($procPath -and $procPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $proc.Id }
       }
       $owners = ConvertFrom-Json -InputObject $env:TIDE_FIXTURE_OWNERS
       if (@($owners.PSObject.Properties).Count -gt 0) {
@@ -82,7 +84,8 @@ async function cleanupReleaseFixtures({ root, parent, children, launches, launch
   assert.equal(fs.realpathSync(root), root);
   assert.equal(path.dirname(root), parent);
   assert.match(path.basename(root), /^fishcome-e2e-[a-z0-9]+$/i);
-  const deadline = Date.now() + 10000;
+  const processDeadline = Date.now() + 10000;
+  const removeDeadline = Date.now() + 25000;
   for (;;) {
     const pids = runningLaunchers(root, launches, launcherName);
     for (const pid of pids) {
@@ -97,7 +100,7 @@ async function cleanupReleaseFixtures({ root, parent, children, launches, launch
         runPowerShell(`
           $ErrorActionPreference = 'Stop'
           try {
-            Remove-Item -LiteralPath $env:TIDE_FIXTURE_ROOT -Recurse
+            Remove-Item -LiteralPath $env:TIDE_FIXTURE_ROOT -Recurse -Force
           } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
             if (Test-Path -LiteralPath $env:TIDE_FIXTURE_ROOT) {
               Write-Error $_ -ErrorAction Continue
@@ -107,9 +110,9 @@ async function cleanupReleaseFixtures({ root, parent, children, launches, launch
         `, { TIDE_FIXTURE_ROOT: root });
         break;
       } catch (error) {
-        if (error.status !== 23 || Date.now() >= deadline) throw error;
+        if (error.status !== 23 || Date.now() >= removeDeadline) throw error;
       }
-    } else if (Date.now() >= deadline) {
+    } else if (Date.now() >= processDeadline) {
       throw new Error(`测试启动器退出超时，目录 ${root}`);
     }
     await pause(200);

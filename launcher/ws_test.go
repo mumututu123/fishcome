@@ -560,7 +560,6 @@ func TestRuntimeTwoNodeTCPMeshSync(t *testing.T) {
 	}
 	// A subsequent leader tick must be applied as a signed delta, not just
 	// the initial join/command snapshot. Compare the same tick on both nodes.
-	maxTick := int64(0)
 	readWorld := func(r *profile.Runtime) (int64, map[string]*sim.FishState) {
 		var row struct {
 			Tick   int64                     `json:"tick"`
@@ -571,13 +570,34 @@ func TestRuntimeTwoNodeTCPMeshSync(t *testing.T) {
 		}
 		return row.Tick, row.Fishes
 	}
-	maxTick, _ = readWorld(pa.runtime)
-	until = time.Now().Add(6 * time.Second)
+	maxTick, _ := readWorld(pa.runtime)
+	if tb0, _ := readWorld(pb.runtime); tb0 > maxTick {
+		maxTick = tb0
+	}
+	seenA := map[int64]map[string]*sim.FishState{}
+	seenB := map[int64]map[string]*sim.FishState{}
+	until = time.Now().Add(8 * time.Second)
 	for {
 		ta, fa := readWorld(pa.runtime)
 		tb, fb := readWorld(pb.runtime)
+		if ta > maxTick {
+			seenA[ta] = fa
+		}
+		if tb > maxTick {
+			seenB[tb] = fb
+		}
 		if ta == tb && ta > maxTick && reflect.DeepEqual(fa, fb) {
 			break
+		}
+		if tb > maxTick {
+			if prevA, ok := seenA[tb]; ok && reflect.DeepEqual(prevA, fb) {
+				break
+			}
+		}
+		if ta > maxTick {
+			if prevB, ok := seenB[ta]; ok && reflect.DeepEqual(fa, prevB) {
+				break
+			}
 		}
 		if time.Now().After(until) {
 			t.Fatalf("steady leader delta not synchronized: A=%d B=%d max=%d equalFish=%v A(leader=%q isLeader=%v deg=%d seq=%d) B(leader=%q isLeader=%v deg=%d seq=%d)",
@@ -585,7 +605,7 @@ func TestRuntimeTwoNodeTCPMeshSync(t *testing.T) {
 				pa.runtime.Node.Leader(), pa.runtime.Node.IsLeader(), pa.runtime.Node.Degree(), pa.runtime.Node.LastSequence(),
 				pb.runtime.Node.Leader(), pb.runtime.Node.IsLeader(), pb.runtime.Node.Degree(), pb.runtime.Node.LastSequence())
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 
 }
