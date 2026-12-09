@@ -280,7 +280,9 @@ func (u *updater) restartRestoredLauncher(cause error) error {
 	}
 	app.beginUpdateLeaseGrace(20 * time.Second)
 	app.closeListener()
-	app.suspendNativeProfiles()
+	if err := app.suspendNativeProfiles(); err != nil {
+		return fmt.Errorf("无法释放本地存档锁：%w", err)
+	}
 	cmd := u.childCommand(original)
 	if err := cmd.Start(); err != nil {
 		return err
@@ -331,7 +333,9 @@ func (u *updater) relaunchCanonical() error {
 	finalNonce := updateID()
 	app.beginUpdateLeaseGrace(20 * time.Second)
 	app.closeListener()
-	app.suspendNativeProfiles()
+	if err := app.suspendNativeProfiles(); err != nil {
+		return fmt.Errorf("无法释放本地存档锁：%w", err)
+	}
 	cmd := u.childCommand(canonical, "--handoff-final", "--handoff-stage-pid", strconv.Itoa(os.Getpid()), "--handoff-nonce", finalNonce)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("无法启动正式路径程序：%w", err)

@@ -23,7 +23,7 @@ function observeDraws(SeaRenderHost, targetFishId) {
         const seen = new Set();
         for (let i = 0; i < count; i++) {
           const ownerId = owners[i];
-          if (!ownerId || seen.has(ownerId)) continue;
+          if (!ownerId || seen.has(ownerId) || (targetFishId && ownerId !== targetFishId)) continue;
           seen.add(ownerId);
           if (this.swims?.has(ownerId)) anyVisibleSwim = true;
           const cellId = typeof cells[i] === 'string' ? cells[i] : cells[i]?.id;

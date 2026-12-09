@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -571,6 +572,62 @@ func TestGossipResetStreamEvictsBufferedDeltasOnSameSequenceLeaderChange(t *test
 	got := append([]string(nil), delivered...)
 	mu.Unlock()
 	want := []string{"1:old1", "2:new2", "3:fresh3"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("delivered = %v, want %v", got, want)
+	}
+}
+
+func TestGossipValidateDeltaRejectsStaleLeaderFromPoisoningStream(t *testing.T) {
+	var delivered []string
+	var mu sync.Mutex
+	activeLeader := "new"
+	oldLeader := NewNode(Config{ID: "old-leader", Online: true, HeartbeatInterval: time.Hour})
+	defer oldLeader.Close()
+	newLeader := NewNode(Config{ID: "new-leader", Online: true, HeartbeatInterval: time.Hour})
+	defer newLeader.Close()
+	follower := NewNode(Config{
+		ID:                "follower",
+		Online:            true,
+		HeartbeatInterval: time.Hour,
+		ValidateDelta: func(d Delta) bool {
+			return strings.HasPrefix(string(d.Payload), activeLeader+":")
+		},
+		OnDelta: func(d Delta) {
+			mu.Lock()
+			delivered = append(delivered, fmt.Sprintf("%d:%s", d.Seq, string(d.Payload)))
+			mu.Unlock()
+		},
+	})
+	defer follower.Close()
+	connectNodes(t, oldLeader, follower)
+	connectNodes(t, newLeader, follower)
+
+	// Switch follower to new leader at seq=1.
+	follower.ResetStream(1)
+
+	// Stale old leader sends delayed seq=3; ValidateDelta must reject it before
+	// it can occupy history[3] or advance lastSeq when new leader sends seq=2.
+	if err := oldLeader.BroadcastDelta("stale-3", 3, []byte("old:stale3")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if len(follower.History(3, 3)) != 0 {
+		t.Fatal("stale leader delta entered follower history")
+	}
+
+	// New leader sends seq=2 and seq=3; both must deliver cleanly without being
+	// shadowed or skipped by the stale leader's seq=3.
+	if err := newLeader.BroadcastDelta("new-2", 2, []byte("new:step2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := newLeader.BroadcastDelta("new-3", 3, []byte("new:step3")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, time.Second, func() bool { return follower.LastSequence() == 3 })
+	mu.Lock()
+	got := append([]string(nil), delivered...)
+	mu.Unlock()
+	want := []string{"2:new:step2", "3:new:step3"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("delivered = %v, want %v", got, want)
 	}

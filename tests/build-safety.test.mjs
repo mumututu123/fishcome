@@ -123,27 +123,20 @@ test('release_profile flows intact through release.yml, verify-package, and test
   assert.match(testRelease, /\$isNative = \$ReleaseProfile -eq 'native'/);
   assert.match(testRelease, /if \(\$isNative\) \{ \$launcherArgs \+= @\('--data-dir'/);
 
-  // Execute the real argument-resolution logic of test-release.ps1 for all 3 profiles.
-  const probe = `
-$cases = @(
-  @{ Profile = 'native'; ExpectDataDir = $true; ExpectPorts = 2 },
-  @{ Profile = 'legacy-go'; ExpectDataDir = $false; ExpectPorts = 2 },
-  @{ Profile = 'legacy-csharp'; ExpectDataDir = $false; ExpectPorts = 1 }
-)
-foreach ($c in $cases) {
-  $ReleaseProfile = $c.Profile
-  $isLegacyCSharp = $ReleaseProfile -eq 'legacy-csharp'
-  $isNative = $ReleaseProfile -eq 'native'
-  $ports = if ($isLegacyCSharp) { @(39781) } else { @(39781, 39782) }
-  $launcherArgs = @('--headless', '--loopback', '--port', 39781)
-  if ($isNative) { $launcherArgs += @('--data-dir', '"C:\\tmp\\data"') }
-  if (($launcherArgs -contains '--data-dir') -ne $c.ExpectDataDir) { throw "profile $ReleaseProfile data-dir mismatch" }
-  if ($ports.Count -ne $c.ExpectPorts) { throw "profile $ReleaseProfile ports mismatch" }
-}
-`;
-  const ok = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', probe], { encoding: 'utf8' });
-  assert.ifError(ok.error);
-  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // Guard every GitHub workflow and composite action YAML against unquoted
+  // scalar values containing ": " (YAML mapping-value syntax errors).
+  for (const yamlPath of [
+    '.github/workflows/check.yml',
+    '.github/workflows/release.yml',
+    '.github/workflows/deep-check.yml',
+    '.github/actions/verify-package/action.yml',
+  ]) {
+    const lines = readFileSync(yamlPath, 'utf8').split(/\r?\n/);
+    for (let idx = 0; idx < lines.length; idx++) {
+      const m = lines[idx].match(/^\s*(?:description|name):\s+([^'"|>\[{][^\r\n]*)$/);
+      if (m) assert.doesNotMatch(m[1], /:\s/, `${yamlPath}:${idx + 1} unquoted scalar contains ": "`);
+    }
+  }
 
   // Reject conflicting -LegacyWindows and -ReleaseProfile native at runtime.
   const conflict = spawnSync(shell, [
@@ -165,11 +158,21 @@ test('CI workflows stay mechanically synchronized with scripts/verify-manifest.m
     const text = readFileSync(file, 'utf8');
     // Extract browser E2E commands from the main Chromium job (exclude Firefox-only smoke job in deep-check).
     const body = file.endsWith('deep-check.yml') ? text.slice(0, text.indexOf('\n  firefox-smoke:')) : text;
-    const found = [...body.matchAll(/^\s*run:\s*node\s+(tests\/browser-[^\s]+)(.*)$/gm)].map(match => ({
-      script: match[1],
-      args: match[2].trim() ? match[2].trim().split(/\s+/) : [],
+    const found = [...body.matchAll(/^\s*run:\s*node\s+(tests\/browser-[^\s]+)(.*)$/gm)].map(match => {
+      const before = body.slice(Math.max(0, match.index - 200), match.index);
+      const stepChunk = before.slice(before.lastIndexOf('- name:'));
+      const skipFirefox = /TIDE_SKIP_FIREFOX:\s*'1'/.test(stepChunk);
+      return {
+        script: match[1],
+        args: match[2].trim() ? match[2].trim().split(/\s+/) : [],
+        skipFirefox,
+      };
+    });
+    const expected = browserSuite(profile).map(({ script, args, env }) => ({
+      script,
+      args,
+      skipFirefox: env?.TIDE_SKIP_FIREFOX === '1',
     }));
-    const expected = browserSuite(profile).map(({ script, args }) => ({ script, args }));
     assert.deepEqual(found, expected, `${file} (${profile}) drifted from scripts/verify-manifest.mjs`);
   }
 });

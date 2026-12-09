@@ -84,6 +84,7 @@ type Runtime struct {
 	pendingInvite      string
 	wasOnline          bool
 	lastLeader         string
+	streamLeader       string
 	reconnecting       atomic.Bool
 	reconnectWG        sync.WaitGroup
 }
@@ -428,6 +429,8 @@ func (r *Runtime) Advance(now time.Time, active bool, onlineSeconds float64) err
 			if leader := r.Node.Leader(); leader != "" && leader != r.lastLeader {
 				r.lastLeader = leader
 				if r.Node.IsLeader() {
+					r.streamLeader = r.nodeID
+					r.Node.ResetStream(r.Node.LastSequence())
 					_ = r.broadcastSnapshot("snapshot")
 				} else {
 					_ = r.broadcast("resync", "follower")
@@ -435,6 +438,7 @@ func (r *Runtime) Advance(now time.Time, active bool, onlineSeconds float64) err
 			}
 		} else if r.Node.Degree() == 0 {
 			r.lastLeader = ""
+			r.streamLeader = ""
 		}
 	}
 	if !active {
@@ -1126,13 +1130,27 @@ func (r *Runtime) enableMeshLocked(addr string) {
 	if strings.Contains(addr, "?profile=") && r.Identity.Actor != "" {
 		advertisedAddr = addr + "&actor=" + r.Identity.Actor
 	}
-	r.Node = mesh.NewNode(mesh.Config{ID: r.nodeID, Addr: advertisedAddr, Dial: func(ctx context.Context, p mesh.PeerInfo) (*mesh.Conn, error) {
+	var nodePtr atomic.Pointer[mesh.Node]
+	node := mesh.NewNode(mesh.Config{ID: r.nodeID, Addr: advertisedAddr, Dial: func(ctx context.Context, p mesh.PeerInfo) (*mesh.Conn, error) {
 		address, err := localMeshAddr(ctx, p.Addr)
 		if err != nil {
 			return nil, err
 		}
 		return mesh.DialUpgrade(ctx, address)
+	}, ValidateDelta: func(d mesh.Delta) bool {
+		if len(d.Payload) < 168 || string(d.Payload[:4]) != "FCS1" {
+			return false
+		}
+		senderNodeID := string(d.Payload[4:40])
+		if cur := nodePtr.Load(); cur != nil {
+			if leader := cur.Leader(); leader != "" && senderNodeID != leader {
+				return false
+			}
+		}
+		return true
 	}, OnPeer: func() { enqueue(meshMessage{join: true}) }, OnDelta: func(d mesh.Delta) { enqueue(meshMessage{d: d, step: true}) }, OnSync: func(d mesh.Delta) { enqueue(meshMessage{d: d}) }, OnResync: func(_, _ uint64) { resync.signal() }})
+	nodePtr.Store(node)
+	r.Node = node
 	go func() {
 		defer close(done)
 		handle := func(m meshMessage) {
@@ -1806,11 +1824,12 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 				}
 			}
 			if complete {
-				leaderChanged := r.lastLeader != "" && r.lastLeader != h.From
+				leaderChanged := r.streamLeader != h.From
 				r.World = remote
 				r.order = sim.FishOrder(remote)
 				r.TopologyRev++
 				r.lastLeader = h.From
+				r.streamLeader = h.From
 				if err = r.checkpoint(); err != nil {
 					return err
 				}

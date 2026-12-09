@@ -11,7 +11,7 @@ inputs:
     description: Target platform, windows or linux.
     required: true
   release-profile:
-    description: Release profile: native, legacy-go, or legacy-csharp.
+    description: 'Release profile (native, legacy-go, or legacy-csharp).'
     default: 'native'
   signing-key:
     description: Ed25519 signing key for the release build.

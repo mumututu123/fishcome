@@ -119,6 +119,10 @@ type Config struct {
 	// OnDelta, if provided, receives contiguous deltas in sequence order.
 	// It must return promptly and not call BroadcastDelta or Close.
 	OnDelta func(Delta)
+	// ValidateDelta, if provided, filters inbound deltas before dedup,
+	// buffering, or sequence advancement so stale-leader traffic cannot occupy
+	// history slots or advance lastSeq on a new leader's stream.
+	ValidateDelta func(Delta) bool
 	// OnResync asks the consumer to load a snapshot when the gap exceeds
 	// HistorySize. It runs outside locks; ResetSequence resumes delivery.
 	OnResync func(expectedSeq, availableSeq uint64)
@@ -666,6 +670,9 @@ func (n *Node) BroadcastDelta(msgID string, seq uint64, payload []byte) error {
 }
 
 func (n *Node) acceptDelta(d Delta, wire []byte, sender *peer) {
+	if sender != nil && n.cfg.ValidateDelta != nil && !n.cfg.ValidateDelta(d) {
+		return
+	}
 	if n.seen.Seen(d.ID) {
 		return
 	}
