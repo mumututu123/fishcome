@@ -172,7 +172,7 @@ func TestFullStep5000Latency(t *testing.T) {
 	// Coverage counters deliberately instrument every inner-loop branch.
 	// Measure the same gate in an uninstrumented child when running -cover;
 	// this still executes the complete latency test, not a relaxed threshold.
-	if testing.CoverMode() != "" && !raceEnabled {
+	if !testing.Short() && testing.CoverMode() != "" && !raceEnabled {
 		out, err := exec.Command("go", "test", "-cover=false", "-count=1", "-v", "-run", "^TestFullStep5000Latency$", ".").CombinedOutput()
 		t.Logf("production-path latency:\n%s", out)
 		if err != nil {
@@ -181,8 +181,18 @@ func TestFullStep5000Latency(t *testing.T) {
 		return
 	}
 	w := realisticWorld5000()
-	for i := 0; i < 20; i++ {
+	warmup := 20
+	if testing.Short() {
+		warmup = 2
+	}
+	for i := 0; i < warmup; i++ {
 		w.Step(w.Tick + 500)
+	}
+	if testing.Short() {
+		for range 2 {
+			w.Step(w.Tick + 500)
+		}
+		return
 	}
 	// At least 100 observations are needed for a meaningful nearest-rank P99.
 	count := 100

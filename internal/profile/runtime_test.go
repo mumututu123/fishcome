@@ -1026,6 +1026,7 @@ func waitRegressionMesh(t *testing.T, check func() bool) {
 func TestRuntimeReferralRewardEndToEnd(t *testing.T) {
 	for _, mode := range []string{"actor-bound", "legacy", "self", "passive", "failed invite then passive", "migrated", "migrated null", "prior operations"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			m := NewManager(t.TempDir())
 			now := time.UnixMilli(1796000000000)
 			a := openRegressionRuntime(t, m, "a", now)

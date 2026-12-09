@@ -420,11 +420,15 @@ func TestStreamingLargeBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	rng := rand.New(rand.NewSource(42))
-	ids := make([]string, 0, 64)
+	chunks, chunkSize, minCompressed := 64, 512*1024, 32*1024*1024
+	if testing.Short() {
+		chunks, chunkSize, minCompressed = 4, 128*1024, 512*1024
+	}
+	ids := make([]string, 0, chunks)
 	manifests := make(map[string]map[string]any)
 	var compressed int
-	for i := 0; i < 64; i++ {
-		random := make([]byte, 512*1024)
+	for i := 0; i < chunks; i++ {
+		random := make([]byte, chunkSize)
 		rng.Read(random)
 		raw := []byte(`{"data":"` + base64.StdEncoding.EncodeToString(random) + `"}`)
 		id, gz := gzipChunk(t, raw)
@@ -440,7 +444,7 @@ func TestStreamingLargeBackup(t *testing.T) {
 		manifests[id] = map[string]any{"id": id, "version": 1, "rawSize": len(raw)}
 		compressed += len(gz)
 	}
-	if compressed < 32*1024*1024 {
+	if compressed < minCompressed {
 		t.Fatalf("fixture too small: %d", compressed)
 	}
 	owner, err := json.Marshal(makeIdentity(t, "Archive owner"))
@@ -458,18 +462,28 @@ func TestStreamingLargeBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("fixture: %d chunks, %.2f MiB compressed", len(ids), float64(compressed)/(1024*1024))
-	measureHeap(t, "import (bundle before manifest)", func() error { return src.ImportBackup(fixture) })
+	run := func(name string, work func() error) {
+		t.Helper()
+		if testing.Short() {
+			if err := work(); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		measureHeap(t, name, work)
+	}
+	run("import (bundle before manifest)", func() error { return src.ImportBackup(fixture) })
 	f, err := os.Create(filepath.Join(root, "backup.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	measureHeap(t, "export", func() error { return src.ExportBackup(f) })
+	run("export", func() error { return src.ExportBackup(f) })
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
 	dst := openTestProfile(t, root, "dst")
-	measureHeap(t, "import", func() error { return dst.ImportBackup(f) })
+	run("import", func() error { return dst.ImportBackup(f) })
 	for _, id := range ids {
 		a, err := src.Store.GetArchiveRaw(id)
 		if err != nil {

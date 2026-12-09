@@ -271,8 +271,10 @@ func readShadowGolden(t *testing.T, mode string, dst any) {
 func TestShadowReplay100Steps5006(t *testing.T) {
 	// Optional external checkpoint must be a frozen JS-exported gzip stream,
 	// not a raw world checkpoint (the historical exporter is retired).
+	checkpoint := os.Getenv("FISHCOME_SHADOW_CHECKPOINT")
+	short := testing.Short() && checkpoint == ""
 	golden := "testdata/shadow-full.json.gz"
-	if path := os.Getenv("FISHCOME_SHADOW_CHECKPOINT"); path != "" {
+	if path := checkpoint; path != "" {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join("..", "..", path)
 		}
@@ -302,7 +304,11 @@ func TestShadowReplay100Steps5006(t *testing.T) {
 		if header.Name != "full" && len(w.Fishes) != 5006 {
 			t.Fatalf("expected 5006 fish, got %d", len(w.Fishes))
 		}
-		for i := 0; i < header.Steps; i++ {
+		steps := header.Steps
+		if short && header.Name == "5006" {
+			steps = min(steps, 10)
+		}
+		for i := 0; i < steps; i++ {
 			var frame struct {
 				Now      int64
 				Merged   *fullShadowSnapshot
@@ -341,13 +347,22 @@ func TestShadowReplay100Steps5006(t *testing.T) {
 		if header.Name != "full" {
 			dense[header.Name] = w
 		}
-		counts[header.Name] = header.Steps
-		t.Logf("%s: %d consecutive steps, zero checkpoint differences", header.Name, header.Steps)
+		counts[header.Name] = steps
+		t.Logf("%s: %d consecutive steps, zero checkpoint differences", header.Name, steps)
+		if short && header.Name == "5006" {
+			break // Short replay intentionally leaves the rest of the stream unread.
+		}
+	}
+	if short {
+		if counts["full"] != 100 || counts["5006"] != 10 {
+			t.Fatalf("incomplete short replay: %v", counts)
+		}
+		return
 	}
 	if counts["full"] != 100 || counts["5006"] != 100 {
 		t.Fatalf("incomplete replay: %v", counts)
 	}
-	if os.Getenv("FISHCOME_SHADOW_CHECKPOINT") != "" && counts["checkpoint"] != 100 {
+	if checkpoint != "" && counts["checkpoint"] != 100 {
 		t.Fatal("external checkpoint not replayed")
 	}
 	if testing.CoverMode() != "" {
@@ -420,7 +435,11 @@ func TestEcology30DayStress(t *testing.T) {
 	base := heap()
 	var maxCells, maxBubbles, maxBonds, maxStories, maxRocks int
 	var peak uint64
-	for h := 1; h <= 720; h++ {
+	hours := 720
+	if testing.Short() {
+		hours = 72 // Thirty-day cumulative equilibrium is covered by the full test.
+	}
+	for h := 1; h <= hours; h++ {
 		w.Step(w.Tick + HourMS)
 		maxCells = max(maxCells, len(w.Cells))
 		maxBubbles = max(maxBubbles, len(w.Bubbles))
@@ -440,7 +459,7 @@ func TestEcology30DayStress(t *testing.T) {
 	if len(w.Fishes) == 0 {
 		t.Fatal("stress world became unpopulated")
 	}
-	t.Logf("720 hours: remaining fish=%d, peak cells=%d bubbles=%d bonds=%d stories=%d rocks=%d, live heap=%d (baseline %d)", len(w.Fishes), maxCells, maxBubbles, maxBonds, maxStories, maxRocks, peak, base)
+	t.Logf("%d hours: remaining fish=%d, peak cells=%d bubbles=%d bonds=%d stories=%d rocks=%d, live heap=%d (baseline %d)", hours, len(w.Fishes), maxCells, maxBubbles, maxBonds, maxStories, maxRocks, peak, base)
 	runtime.KeepAlive(w)
 }
 
