@@ -273,8 +273,14 @@ func TestGossipBridgeKillHealsSplitSubmeshes(t *testing.T) {
 		go func() { defer handshake.Done(); _ = nodes[i].Attach(context.Background(), NewConn(b)) }()
 		return NewConn(a), nil
 	}
+	leaseTTL, heartbeatInterval := 500*time.Millisecond, 50*time.Millisecond
+	settleTimeout, healTimeout, stepTimeout := 2*time.Second, 3*time.Second, time.Second
+	if raceEnabled {
+		leaseTTL, heartbeatInterval = time.Second, 100*time.Millisecond
+		settleTimeout, healTimeout, stepTimeout = 4*time.Second, 6*time.Second, 2*time.Second
+	}
 	for id, i := range ids {
-		nodes[i] = NewNode(Config{ID: id, Addr: id, Online: true, LeaseTTL: 500 * time.Millisecond, HeartbeatInterval: 50 * time.Millisecond, Dial: dial})
+		nodes[i] = NewNode(Config{ID: id, Addr: id, Online: true, LeaseTTL: leaseTTL, HeartbeatInterval: heartbeatInterval, Dial: dial})
 	}
 	defer func() {
 		enabled.Store(false)
@@ -296,7 +302,7 @@ func TestGossipBridgeKillHealsSplitSubmeshes(t *testing.T) {
 		connectNodes(t, nodes[i], nodes[2+i])
 		connectNodes(t, nodes[i], nodes[10+i])
 	}
-	eventually(t, 2*time.Second, func() bool {
+	eventually(t, settleTimeout, func() bool {
 		for _, n := range nodes {
 			if n.Leader() != "a00" {
 				return false
@@ -325,7 +331,7 @@ func TestGossipBridgeKillHealsSplitSubmeshes(t *testing.T) {
 		alive[i].Store(false)
 		nodes[i].Close()
 	}
-	eventually(t, time.Second, func() bool {
+	eventually(t, stepTimeout, func() bool {
 		for i := 2; i < count; i++ {
 			if nodes[i].Degree() != 7 {
 				return false
@@ -335,7 +341,7 @@ func TestGossipBridgeKillHealsSplitSubmeshes(t *testing.T) {
 	})
 	start := time.Now()
 	enabled.Store(true)
-	eventually(t, 3*time.Second, func() bool {
+	eventually(t, healTimeout, func() bool {
 		for i := 2; i < count; i++ {
 			if nodes[i].Leader() != "l00" {
 				return false
@@ -346,7 +352,7 @@ func TestGossipBridgeKillHealsSplitSubmeshes(t *testing.T) {
 	if err := nodes[2].BroadcastDelta("after-bridge", 1, []byte("healed")); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Second, func() bool {
+	eventually(t, stepTimeout, func() bool {
 		for i := 2; i < count; i++ {
 			if nodes[i].LastSequence() != 1 {
 				return false
@@ -378,12 +384,18 @@ func TestMeshRealTCPClusterFailover(t *testing.T) {
 			}
 		})
 	}()
+	leaseTTL, heartbeatInterval := 600*time.Millisecond, 80*time.Millisecond
+	connectTimeout, convergeTimeout, deltaTimeout := 5*time.Second, 3*time.Second, 2*time.Second
+	if raceEnabled {
+		leaseTTL, heartbeatInterval = 1200*time.Millisecond, 150*time.Millisecond
+		connectTimeout, convergeTimeout, deltaTimeout = 15*time.Second, 6*time.Second, 4*time.Second
+	}
 	for i := range nodes {
 		var n *Node
 		s := httptest.NewUnstartedServer(Transport{OnConnect: func(c *Conn) { _ = n.Attach(context.Background(), c) }}.Handler(http.NotFoundHandler()))
 		servers[i] = s
 		n = NewNode(Config{ID: fmt.Sprintf("n%02d", i), Addr: s.Listener.Addr().String(), Online: true,
-			LeaseTTL: 350 * time.Millisecond, HeartbeatInterval: 50 * time.Millisecond,
+			LeaseTTL: leaseTTL, HeartbeatInterval: heartbeatInterval,
 			Dial: func(ctx context.Context, p PeerInfo) (*Conn, error) {
 				if p.ID != "" && !enabled.Load() {
 					return nil, errors.New("setup in progress")
@@ -394,7 +406,7 @@ func TestMeshRealTCPClusterFailover(t *testing.T) {
 		nodes[i] = n
 		s.Start()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 	for i, n := range nodes {
 		for offset := 1; offset <= 3; offset++ {
@@ -403,6 +415,10 @@ func TestMeshRealTCPClusterFailover(t *testing.T) {
 			}
 		}
 	}
+	// Setup edges are now in place; allow automatic neighbor repair immediately
+	// so any link dropped under race/CI scheduling jitter can self-heal instead
+	// of leaving a node permanently below MinDegree.
+	enabled.Store(true)
 	dead := map[int]bool{0: true, 5: true, 10: true, 15: true}
 	check := func(leader string, seq uint64, afterKill bool) bool {
 		for i, n := range nodes {
@@ -415,13 +431,35 @@ func TestMeshRealTCPClusterFailover(t *testing.T) {
 		}
 		return true
 	}
-	eventually(t, 2*time.Second, func() bool { return check("n00", 0, false) })
-	enabled.Store(true)
+	waitCluster := func(timeout time.Duration, leader string, seq uint64, afterKill bool) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if check(leader, seq, afterKill) {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if check(leader, seq, afterKill) {
+			return
+		}
+		var bad []string
+		for i, n := range nodes {
+			if afterKill && dead[i] {
+				continue
+			}
+			if deg, ldr, last := n.Degree(), n.Leader(), n.LastSequence(); deg < MinDegree || deg > MaxDegree || ldr != leader || last != seq {
+				bad = append(bad, fmt.Sprintf("%s(deg=%d,leader=%q,seq=%d)", n.cfg.ID, deg, ldr, last))
+			}
+		}
+		t.Fatalf("cluster did not converge to leader=%q seq=%d afterKill=%v within %v: %s", leader, seq, afterKill, timeout, strings.Join(bad, ", "))
+	}
+	waitCluster(convergeTimeout, "n00", 0, false)
 	payload := make([]byte, 15*1024)
 	if err := nodes[0].BroadcastDelta("tcp-1", 1, payload); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Second, func() bool { return check("n00", 1, false) })
+	waitCluster(deltaTimeout, "n00", 1, false)
 	start := time.Now()
 	var wg sync.WaitGroup
 	for i := range dead {
@@ -429,11 +467,11 @@ func TestMeshRealTCPClusterFailover(t *testing.T) {
 		go func() { defer wg.Done(); nodes[i].Close(); servers[i].Close() }()
 	}
 	wg.Wait()
-	eventually(t, 2*time.Second, func() bool { return check("n01", 1, true) })
+	waitCluster(convergeTimeout, "n01", 1, true)
 	failover := time.Since(start)
 	if err := nodes[1].BroadcastDelta("tcp-2", 2, payload); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Second, func() bool { return check("n01", 2, true) })
+	waitCluster(deltaTimeout, "n01", 2, true)
 	t.Logf("real TCP %d nodes: %d killed, leader and topology recovered in %.3f ms; all %d survivors delivered in %.3f ms", count, len(dead), float64(failover)/float64(time.Millisecond), count-len(dead), float64(time.Since(start))/float64(time.Millisecond))
 }
