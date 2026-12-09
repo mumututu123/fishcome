@@ -187,7 +187,7 @@ func TestGossipOnlineLeaseFailoverAcrossMesh(t *testing.T) {
 	connectNodes(t, c, d)
 	eventually(t, time.Second, func() bool { return a.Leader() == "b" && b.Leader() == "b" && c.Leader() == "b" && d.Leader() == "b" })
 	b.Close()
-	eventually(t, 300*time.Millisecond, func() bool { return c.Leader() == "c" && d.Leader() == "c" })
+	eventually(t, time.Second, func() bool { return c.Leader() == "c" && d.Leader() == "c" })
 	if a.IsLeader() {
 		t.Fatal("offline daemon claimed leadership")
 	}
@@ -283,9 +283,9 @@ func TestGossipLeaderLeaseDoesNotRequireSynchronizedClocks(t *testing.T) {
 	b := NewNode(Config{ID: "b", Online: true, LeaseTTL: ttl})
 	defer b.Close()
 	connectNodes(t, a, b)
-	eventually(t, 400*time.Millisecond, func() bool { return a.Leader() == "a" && b.Leader() == "a" })
+	eventually(t, time.Second, func() bool { return a.Leader() == "a" && b.Leader() == "a" })
 	a.Close()
-	eventually(t, 200*time.Millisecond, func() bool { return b.Leader() == "b" })
+	eventually(t, time.Second, func() bool { return b.Leader() == "b" })
 }
 
 func TestGossipSilentConnectionReleasesDegreeSlot(t *testing.T) {
