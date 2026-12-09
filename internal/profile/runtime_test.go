@@ -849,11 +849,15 @@ func TestRuntimeTopologyTickPreservesSwimTrails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if err = r.SubmitOp(&sim.Operation{
-		Kind: "fish", Name: "快鱼", Gender: "male", X: 380, Y: 20, Cost: 2,
-		Cells: []sim.DrawingCell{{X: 0, Y: 0, Ch: "o", Color: "#ffffff"}, {X: 1, Y: 0, Ch: ">", Color: "#ffffff"}},
-	}); err != nil {
-		t.Fatal(err)
+	// Place multiple small fast fish so at least one swims within the sample
+	// window even if individual fish start in a 12-second stationary wander epoch.
+	for i, pos := range [][2]int{{380, 20}, {360, 24}, {400, 18}} {
+		if err = r.SubmitOp(&sim.Operation{
+			Kind: "fish", Name: fmt.Sprintf("鱼%d", i+1), Gender: "male", X: pos[0], Y: pos[1], Cost: 2,
+			Cells: []sim.DrawingCell{{X: 0, Y: 0, Ch: "o", Color: "#ffffff"}, {X: 1, Y: 0, Ch: ">", Color: "#ffffff"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Drop a surface food cell so every 500ms step triggers a view topology change.
 	x := 10
@@ -867,7 +871,7 @@ func TestRuntimeTopologyTickPreservesSwimTrails(t *testing.T) {
 	defer unsub()
 	<-ch // initial snapshot
 	sawTopologyWithTrail := false
-	for i := 1; i <= 10 && !sawTopologyWithTrail; i++ {
+	for i := 1; i <= 40 && !sawTopologyWithTrail; i++ {
 		if err = r.Advance(now.Add(time.Duration(i)*500*time.Millisecond), true, float64(i)*0.5); err != nil {
 			t.Fatal(err)
 		}
