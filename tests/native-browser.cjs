@@ -17,9 +17,13 @@ async function withNativeLaunchers(run) {
   const launcherName = process.platform === 'win32' ? 'fishcome.exe' : 'fishcome';
   try {
     const exe = path.join(root, launcherName);
-    const env = { ...process.env, CGO_ENABLED: '0' };
-    delete env.GOOS; delete env.GOARCH;
-    execFileSync('go', ['build', '-o', exe, './launcher'], { cwd: project, env, stdio: 'inherit' });
+    if (process.env.TIDE_TEST_LAUNCHER) {
+      fs.copyFileSync(process.env.TIDE_TEST_LAUNCHER, exe);
+    } else {
+      const env = { ...process.env, CGO_ENABLED: '0' };
+      delete env.GOOS; delete env.GOARCH;
+      execFileSync('go', ['build', '-o', exe, './launcher'], { cwd: project, env, stdio: 'inherit' });
+    }
     fs.cpSync(path.join(project, 'www'), path.join(root, 'www'), { recursive: true });
     const { version } = printVersion(exe);
     async function launch() {
@@ -83,11 +87,19 @@ async function connect(page, node) {
   await page.locator('#connectionForm .primary').click();
   await page.locator('#connectionDialog').waitFor({ state: 'hidden', timeout: 35000 });
 }
+const lastChat = new WeakMap();
 async function chat(from, to, text) {
   // The real form throttles repeated sends from the same tab for 1.5 seconds.
-  await pause(1500);
+  const previous = lastChat.get(from);
+  if (previous !== undefined) {
+    const remaining = 1550 - (Date.now() - previous);
+    if (remaining > 0) await pause(remaining);
+  }
   await from.locator('#chatInput').fill(text);
   await from.locator('#chatForm button').click();
+  // The cooldown starts when the native command succeeds, not at the click.
+  await from.waitForFunction(() => document.getElementById('chatInput').value === '');
+  lastChat.set(from, Date.now());
   await to.locator('#chatMessages .message').filter({ hasText: text }).waitFor();
 }
 async function place(node, body) {

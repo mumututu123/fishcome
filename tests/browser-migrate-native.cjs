@@ -23,10 +23,13 @@ async function main() {
   try {
     const exe = path.join(temp, process.platform === 'win32' ? 'fishcome.exe' : 'fishcome');
     const dataDir = path.join(temp, 'data');
-    const env = { ...process.env, CGO_ENABLED: '0',
-      GOCACHE: process.env.GOCACHE || path.join(os.tmpdir(), 'fishcome-gocache-m2s2b') };
-    delete env.GOOS; delete env.GOARCH;
-    execFileSync('go', ['build', '-o', exe, './launcher'], { cwd: root, env, stdio: 'inherit' });
+    if (process.env.TIDE_TEST_LAUNCHER) {
+      fs.copyFileSync(process.env.TIDE_TEST_LAUNCHER, exe);
+    } else {
+      const env = { ...process.env, CGO_ENABLED: '0' };
+      delete env.GOOS; delete env.GOARCH;
+      execFileSync('go', ['build', '-o', exe, './launcher'], { cwd: root, env, stdio: 'inherit' });
+    }
     fs.cpSync(path.join(root, 'www'), path.join(temp, 'www'), { recursive: true });
     const port = await freePort();
     const base = 'http://127.0.0.1:' + port;
