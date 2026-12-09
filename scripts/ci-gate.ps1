@@ -4,6 +4,7 @@
     [string]$Repository,
     [int]$PullNumber,
     [string]$ExpectedHeadSha,
+    [string]$ExpectedBaseSha,
     [int]$ChangedFilesCount,
     [string]$RepositoryPath,
     [string]$ChangesResult,
@@ -44,7 +45,7 @@ function Invoke-PrApi([string]$endpoint) {
 
 function Assert-PrSnapshot([string]$endpoint) {
     $pr = ConvertFrom-Json -InputObject (Invoke-PrApi $endpoint)
-    if ($pr.head.sha -cne $ExpectedHeadSha -or $pr.changed_files -ne $ChangedFilesCount) { throw 'PR snapshot does not match event' }
+    if ($pr.head.sha -cne $ExpectedHeadSha -or $pr.base.sha -cne $ExpectedBaseSha -or $pr.changed_files -ne $ChangedFilesCount) { throw 'PR snapshot does not match event' }
 }
 
 switch ($Action) {
@@ -55,7 +56,7 @@ switch ($Action) {
                 $files = @(Convert-FileList $FilesJson)
                 if (-not $PSBoundParameters.ContainsKey('ChangedFilesCount')) { $ChangedFilesCount = $files.Count }
             } else {
-                if (-not $Repository -or $PullNumber -le 0 -or -not $ExpectedHeadSha -or $ChangedFilesCount -le 0) { return 'mode=code' }
+                if (-not $Repository -or $PullNumber -le 0 -or -not $ExpectedHeadSha -or -not $ExpectedBaseSha -or $ChangedFilesCount -le 0) { return 'mode=code' }
                 $endpoint = "repos/$Repository/pulls/$PullNumber"
                 Assert-PrSnapshot $endpoint
                 $files = @()

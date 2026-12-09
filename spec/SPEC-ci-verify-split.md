@@ -10,7 +10,7 @@
 在不牺牲任何真实回归覆盖、不放宽现有机械契约（`tests/ui-contract.test.mjs`、`tests/build-safety.test.mjs`）、且严格遵循 YAGNI 的前提下，将「鱼来（Fishcome）」的验证体系清晰拆分为三层，解决当前 PR 门禁耗时 **17–19 分钟**、Windows 软绘偶发 30 秒点击超时、纯文档提交白跑全量双平台打包，以及正式发版 [release.yml](file:///d:/Code/fishcome/.github/workflows/release.yml) 漏跑 9 组浏览器 E2E 与 Linux 非竞态 200/500 节点规模测试的问题：
 
 1. **PR 快检（`check.yml`）**：区分「明确白名单纯文档」与「其他全部变更」；代码 PR 保留 **Linux + Windows 双平台确定性功能回归、Linux `CGO_ENABLED=1 go test -race` 竞态检测、以及打包与热更新验收**，通过缩减重型压测循环规模、单任务内预编译复用启动器与帧率去抖缩短反馈时长（优化目标：代码 PR 压至 4–6 分钟区间，纯文档 PR < 30 秒，以实施后冷/暖缓存实测为准）。
-2. **正式发版门禁（`release.yml`）**：对原生引擎新版本（`release_profile == "native"`）强制执行双平台全量非 `-short` Go（含 Linux 非竞态 `TestMeshScale(200|500)`）、全套 10 组双平台浏览器 E2E、打包与热更新验收（严格保持 `master` 当前的 `require-signing: 'false'` 可选签名与严格 opt-in 守卫契约，见 `tests/build-safety.test.mjs:53-78`），并完整兼容历史 C# 标签与历史 Go 标签（`v0.2.0`–`v0.2.9`）重发。
+2. **正式发版门禁（`release.yml`）**：对原生引擎新版本（`release_profile == "native"`）强制执行双平台全量非 `-short` Go（含 Linux 非竞态 `TestMeshScale(200|500)`）、全套 10 组双平台浏览器 E2E、打包与热更新验收（严格保持 `master` 当前的 `require-signing: 'false'` 可选签名与严格 opt-in 守卫契约，见 `tests/build-safety.test.mjs:53-78`），并完整兼容历史 C# 标签（`v0.1.x`、`v0.2.0`–`v0.2.3`）与历史 Go 标签（`v0.2.4`–`v0.2.10`）重发。
 3. **本地与手动深检（`scripts/verify.mjs` + `deep-check.yml`）**：为开发者与 AI 提供 3 个语义独立、无套娃矛盾的本地命令（`verify:quick`、`verify:full`、`verify:release`），并补充一条仅手动触发（`workflow_dispatch`）的远端全量深检工作流（含显式安装且强制通过的 Linux Firefox 冒烟）。
 
 ### 已确认假设（Assumptions）
@@ -189,7 +189,7 @@ README.md / spec/SPEC-route-b-prime.md / tasks/test-coverage-map.md  # 同步文
 - **触发与并发**：`on: { pull_request: {} }`（预留后续启用合并队列时加 `merge_group:`）；顶层 `concurrency: { group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}", cancel-in-progress: "${{ github.event_name == 'pull_request' }}" }`。
 - **权限**：顶层 `contents: read`；仅 `changes` Job 额外声明 `pull-requests: read`。
 - **`changes` Job（安全纯文档判定，fail-closed）**：
-  - 分页调用 GitHub PR Files API，**强制校验三项前提**：① `head.sha == github.event.pull_request.head.sha`；② `pull_request.changed_files <= 3000`；③ 实际拉回的文件数 `== pull_request.changed_files`；任何接口报错或前提不满足均输出 `mode=code`。
+  - 分页调用 GitHub PR Files API，**强制校验三项前提**：① `head.sha == github.event.pull_request.head.sha` 且 `base.sha == github.event.pull_request.base.sha`；② `pull_request.changed_files <= 3000`；③ 实际拉回的文件数 `== pull_request.changed_files`；任何接口报错或前提不满足均输出 `mode=code`。
   - 仅当**全部变更文件路径**均命中**明确纯文档白名单**（`README.md`、`验证记录.md`、`游戏简介.md`、`热更新设计.md`、`稀有异象设计.md`、`鱼来世界开发规格.md`、`SPEC-sea-frame-rate.md`、`spec/*.md`、`tasks/plan.md`、`tasks/todo.md` — **显式排除 `tasks/test-coverage-map.md`、`tasks/baseline-*.json` 及一切代码/配置/测试文件**）且**无删除/重命名 `README.md` 或 `验证记录.md`**（`build.ps1:127-128` 依赖）时，才输出 `mode=pure_docs`；否则一律输出 `mode=code`。
   - `mode=pure_docs` 时仍校验磁盘上 `README.md` 与 `验证记录.md` 存在且非空。
 - **`release-selection`（`if: needs.changes.outputs.mode == 'code'`）**：运行 `./tests/release-workflow.ps1`。
@@ -208,7 +208,7 @@ README.md / spec/SPEC-route-b-prime.md / tasks/test-coverage-map.md  # 同步文
 - **保留 `tools/` 与 `source/` 双检出及 `v*`/`V*` 触发逻辑**。
 - **`resolve` Job 新增 `release_profile` 输出**（在检出 `commit` 后判定）：
   - `legacy-csharp`：`!go.mod && launcher/Program.cs`（仅 Windows `package-verify`，`legacy-windows: true`，`require-signing: false`）；
-  - `legacy-go`：`go.mod` 存在且 `internal/sim/grid.go` 不存在（如 `v0.2.0`–`v0.2.9`：运行原有 `package-verify` + `go-test-full`，**不强跑当时尚不存在的 Route B' 浏览器脚本**，保证历史 Go 标签可重发）；
+  - `legacy-go`：`go.mod` 存在且 `internal/sim/grid.go` 不存在（如 `v0.2.4`–`v0.2.10`：运行原有 `package-verify` + `go-test-full`，**不强跑当时尚不存在的 Route B' 浏览器脚本**，保证历史 Go 标签可重发）；
   - `native`：`go.mod` 与 `internal/sim/grid.go` 均存在（所有 Route B' 及后续新版本：**强制运行双平台 `go-test-full` + `package-verify` + 全部 10 组双平台 `browser-e2e-full`**，缺少任意脚本直接失败，绝不静默跳过）。
 - **并行验证 Jobs（均检出 `needs.resolve.outputs.commit` 至 `source/`、当前工作流提交至 `tools/`）**：
   1. `go-test-full`（`if: release_profile != 'legacy-csharp'`，双平台，`timeout-minutes: 25`）：`npm test` + `scripts/packaging` + Linux `CGO_ENABLED=1 go test -race -timeout 20m ./...` **且** `CGO_ENABLED=0 go test -count=1 ./internal/mesh -run "^TestMeshScale(200|500)$"` / Windows `go test -p 1 -count=1 -timeout 20m ./...`。

@@ -15,7 +15,7 @@ Task list target: [tasks/todo-ci-verify-split.md](todo-ci-verify-split.md)（保
 
 1. **PR 阶段保留 Linux + Windows 双平台与打包/热更新验证，先靠缩量而非砍平台降耗时**：避免 OS 差异经公共代码间接漏入 `master`，先解决占比 75%–80% 的 Go 重型测试与 WebGL2 416 帧软绘采样两大主瓶颈。
 2. **PR 变更分类仅分两类（fail-closed）**：仅明确白名单纯文档（显式排除 `tasks/test-coverage-map.md` 与 `tasks/baseline-*.json`，且校验 `README.md` 与 `验证记录.md` 未被删除）走 `pure_docs`，其余全部变更及 API/分页/超 3,000 文件异常一律走完整 `code` 门禁。
-3. **发版兼容三档 `release_profile`**：`legacy-csharp`（无 `go.mod`）、`legacy-go`（有 `go.mod` 但无 `internal/sim/grid.go`，如 `v0.2.0`–`v0.2.9`）、`native`（含 `internal/sim/grid.go`）。仅 `native` 强制跑满双平台全部 10 组浏览器 E2E，历史标签保持原验证路径可重发；`native` 与 `legacy-go` 均严格保留 `master` 现行的 `require-signing: 'false'` + 严格 opt-in 双密钥守卫（满足 [tests/build-safety.test.mjs](../tests/build-safety.test.mjs#L53-L78)）。
+3. **发版兼容三档 `release_profile`**：`legacy-csharp`（无 `go.mod`，如 `v0.1.x`、`v0.2.0`–`v0.2.3`）、`legacy-go`（有 `go.mod` 但无 `internal/sim/grid.go`，如 `v0.2.4`–`v0.2.10`）、`native`（含 `internal/sim/grid.go`）。仅 `native` 强制跑满双平台全部 10 组浏览器 E2E，历史标签保持原验证路径可重发；`native` 与 `legacy-go` 均严格保留 `master` 现行的 `require-signing: 'false'` + 严格 opt-in 双密钥守卫（满足 [tests/build-safety.test.mjs](../tests/build-safety.test.mjs#L53-L78)）。
 4. **零新增 `tests/` 文件与零新增外部依赖**：WebGL2 拆分用 `--mode=functional` 参数，本地调度脚本放 `scripts/verify.mjs`，避免触发 [tests/ui-contract.test.mjs](../tests/ui-contract.test.mjs#L104-L138) 对 `tasks/test-coverage-map.md` 的 1:1 文件清单震荡。
 5. **同任务内单次预编译 `TIDE_TEST_LAUNCHER`**：先消灭同一 Job 内 9–10 次重复 `go build ./launcher`，暂缓跨 Job 产物传递、Playwright 专用缓存 Action、`buildTrackedLauncher` 缓存与每日定时 `nightly`（全部留入 V2，待新版 CI 实测数据出来再定）。
 

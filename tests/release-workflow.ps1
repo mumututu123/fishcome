@@ -136,41 +136,53 @@ try {
 
     # Replace only the remote API boundary; exercise actual pagination and SHA checks.
     $apiHead = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    $apiBase = 'cccccccccccccccccccccccccccccccccccccccc'
     $apiCount = 101
     $apiFail = $false
     $pageFail = $false
     $headChanges = $false
+    $baseChanges = $false
     $secondPageCount = 1
     function gh {
         $global:LASTEXITCODE = 0
         if ($apiFail) { $global:LASTEXITCODE = 1; return }
         switch -Exact ($args[1]) {
-            'repos/example/project/pulls/1' { return (ConvertTo-Json -InputObject @{ head = @{ sha = $apiHead }; changed_files = $apiCount } -Compress) }
+            'repos/example/project/pulls/1' { return (ConvertTo-Json -InputObject @{ head = @{ sha = $apiHead }; base = @{ sha = $apiBase }; changed_files = $apiCount } -Compress) }
             'repos/example/project/pulls/1/files?per_page=100&page=1' {
                 return (ConvertTo-Json -InputObject @(1..100 | ForEach-Object { @{ filename = "spec/$_.md"; status = 'modified' } }) -Compress)
             }
             'repos/example/project/pulls/1/files?per_page=100&page=2' {
                 if ($pageFail) { $global:LASTEXITCODE = 1; return }
                 if ($headChanges) { $script:apiHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }
+                if ($baseChanges) { $script:apiBase = 'dddddddddddddddddddddddddddddddddddddddd' }
                 if ($secondPageCount -eq 0) { return '[]' }
                 return '[{"filename":"spec/101.md","status":"modified"}]'
             }
             default { throw "Unexpected API request: $($args -join ' ')" }
         }
     }
-    $apiParameters = @{ Action = 'classify-pr'; Repository = 'example/project'; PullNumber = 1; ExpectedHeadSha = $apiHead; ChangedFilesCount = 101; RepositoryPath = $testRoot }
+    $apiParameters = @{ Action = 'classify-pr'; Repository = 'example/project'; PullNumber = 1; ExpectedHeadSha = $apiHead; ExpectedBaseSha = $apiBase; ChangedFilesCount = 101; RepositoryPath = $testRoot }
     try {
         Assert ((& $gate @apiParameters) -ceq 'mode=pure_docs') '完整分页文档列表应通过'
+        $missingBase = $apiParameters.Clone(); $missingBase.Remove('ExpectedBaseSha')
+        Assert ((& $gate @missingBase) -ceq 'mode=code') '缺少 ExpectedBaseSha 必须执行代码验证'
         $secondPageCount = 0
         Assert ((& $gate @apiParameters) -ceq 'mode=code') '分页返回数不符必须执行代码验证'
         $secondPageCount = 1
         $apiHead = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
         Assert ((& $gate @apiParameters) -ceq 'mode=code') 'HeadSha 不匹配必须执行代码验证'
         $apiHead = $apiParameters.ExpectedHeadSha
+        $apiBase = 'dddddddddddddddddddddddddddddddddddddddd'
+        Assert ((& $gate @apiParameters) -ceq 'mode=code') 'BaseSha 不匹配必须执行代码验证'
+        $apiBase = $apiParameters.ExpectedBaseSha
         $headChanges = $true
         Assert ((& $gate @apiParameters) -ceq 'mode=code') '分页期间 HeadSha 变化必须执行代码验证'
         $headChanges = $false
         $apiHead = $apiParameters.ExpectedHeadSha
+        $baseChanges = $true
+        Assert ((& $gate @apiParameters) -ceq 'mode=code') '分页期间 BaseSha 变化必须执行代码验证'
+        $baseChanges = $false
+        $apiBase = $apiParameters.ExpectedBaseSha
         $pageFail = $true
         Assert ((& $gate @apiParameters) -ceq 'mode=code') '分页 API 失败必须执行代码验证'
         $pageFail = $false
