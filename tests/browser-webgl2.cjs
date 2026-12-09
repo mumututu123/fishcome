@@ -25,9 +25,13 @@ async function verifyApp(browser) {
   let launcher, exited, context;
   try {
     const exe = path.join(temp, process.platform === 'win32' ? 'fishcome.exe' : 'fishcome');
-    const env = { ...process.env, CGO_ENABLED: '0' };
-    delete env.GOOS; delete env.GOARCH;
-    execFileSync('go', ['build', '-o', exe, './launcher'], { cwd: root, env, stdio: 'inherit' });
+    if (process.env.TIDE_TEST_LAUNCHER) {
+      fs.copyFileSync(process.env.TIDE_TEST_LAUNCHER, exe);
+    } else {
+      const env = { ...process.env, CGO_ENABLED: '0' };
+      delete env.GOOS; delete env.GOARCH;
+      execFileSync('go', ['build', '-o', exe, './launcher'], { cwd: root, env, stdio: 'inherit' });
+    }
     fs.cpSync(path.join(root, 'www'), path.join(temp, 'www'), { recursive: true });
     const port = await freePort(), origin = 'http://127.0.0.1:' + port;
     launcher = spawn(exe, ['--headless', '--loopback', '--port', String(port), '--data-dir', path.join(temp, 'data')], {
@@ -268,6 +272,7 @@ async function denseRenderReplay() {
 }
 
 async function main() {
+  const functional = process.argv.includes('--mode=functional');
   const { World, CONFIG } = await import('../www/engine.js');
   const { makeFishWorld } = await import('./capacity-fish.mjs');
   const pool = ['鱼', '来', '潮', '生', '𠮷', '龘', '鬱', '🌊', '🐠', '👨‍👩‍👧‍👦', '👩‍🚀', 'e\u0301'];
@@ -302,10 +307,13 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/harness`);
-    const report = await page.evaluate(async ({ payload, isCI }) => {
+    const report = await page.evaluate(async ({ payload, isCI, functional }) => {
       const data = JSON.parse(payload);
       const staticP50BudgetMs = isCI ? 12 : 2;
       const staticP95BudgetMs = isCI ? 15 : 2;
+      const totalFrames = functional ? 4 : 80, warmup = functional ? 1 : 30;
+      const steadyTotal = functional ? 4 : 40, steadyWarmup = functional ? 1 : 8;
+      const liveTotal = functional ? 3 : 8;
       const { World, CONFIG } = await import('/engine.js');
       const { WebGL2Renderer } = await import('/render/webgl2-renderer.js');
       const { GlyphAtlasRGBA } = await import('/render/glyph-atlas-rgba.js');
@@ -322,6 +330,23 @@ async function main() {
         const out = new Uint8Array(4);
         r.gl.readPixels(x, r.canvas.height - 1 - y, 1, 1, r.gl.RGBA, r.gl.UNSIGNED_BYTE, out);
         return [...out];
+      };
+      const summarize = samples => {
+        check(samples.length > 0 && samples.every(Number.isFinite), 'Invalid timing samples');
+        const sorted = [...samples].sort((a, b) => a - b);
+        const percentile = fraction => sorted[Math.ceil(sorted.length * fraction) - 1];
+        return { samples: sorted.length, p50Ms: percentile(.5), p95Ms: percentile(.95), maxMs: sorted.at(-1),
+          meanMs: sorted.reduce((a, b) => a + b) / sorted.length };
+      };
+      const summarizeFrames = frames => Object.fromEntries(Object.keys(frames[0]).map(key => [key, summarize(frames.map(frame => frame[key]))]));
+      const rendererInfo = gl => {
+        const info = gl.getExtension('WEBGL_debug_renderer_info');
+        const renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+        return { renderer, swiftShader: /SwiftShader/i.test(renderer) };
+      };
+      const observedFps = times => {
+        check(times.length >= 2 && times.at(-1) > times[0], 'Invalid frame sampling window');
+        return (times.length - 1) * 1000 / (times.at(-1) - times[0]);
       };
       const noError = gl => check(gl.getError() === gl.NO_ERROR, 'WebGL2 reported an error');
       const solidCanvas = () => {
@@ -526,7 +551,7 @@ async function main() {
           check(textures.every(texture => !gl.isTexture(texture)) && batches.every(b => !gl.isProgram(b.program) && !gl.isBuffer(b.buffer) && !gl.isVertexArray(b.vao)), 'GPU resources survived dispose');
           check(r.stats().atlas.pages === 0 && r.stats().atlas.entries === 0 && r.stats().frames === 0, 'Renderer retained disposed atlas or hit frames');
           noError(gl);
-          return { uniqueVisibleGlyphs: count, paintedCells, changedPixels, ...stats,
+          return { uniqueVisibleGlyphs: count, paintedCells, changedPixels, ...stats, ...rendererInfo(gl),
             submitMs: submitted - start, gpuCompletedMs: completed - start, finishWaitMs: completed - submitted, disposed: true };
         } finally { if (!destroyed) r.dispose(); }
       });
@@ -535,34 +560,31 @@ async function main() {
           const cache = new adapter.ViewSnapshotCache(), r = renderer();
           try {
             const state = { width: 1920, height: 1080, camera: { x: 60, y: 24 }, cell: 18, dpr, scale };
-            const samples = [], calls = [];
-            for (let i = 0; i < 80; i++) {
+            const samples = [], finishWait = [], frameTimes = [], calls = [];
+            for (let i = 0; i < totalFrames; i++) {
               // Measure the synchronous CPU work of a normal frame, without
               // turning consecutive draw calls into an artificial GPU backlog.
-              await new Promise(resolve => requestAnimationFrame(resolve));
+              const at = await new Promise(resolve => requestAnimationFrame(resolve));
               const t = performance.now();
               const snapshot = cache.extract(data, { ...state, now: data.tick + i * 4 }, { revision: data.tick });
               r.draw(snapshot, i * 4);
-              const elapsed = performance.now() - t;
-              if (i >= 30) { samples.push(elapsed); calls.push(r.stats().drawCalls); }
+              const submitted = performance.now();
+              r.gl.finish();
+              const completed = performance.now();
+              if (i >= warmup) {
+                samples.push(submitted - t); finishWait.push(completed - submitted); frameTimes.push(at); calls.push(r.stats().drawCalls);
+              }
             }
-            samples.sort((a, b) => a - b);
-            const timing = { fish: 5006, chars: 45054, width: 1920, height: 1080, dpr, scale, samples: samples.length,
-              p50Ms: samples[24], p95Ms: samples[47], maxMs: samples.at(-1), meanMs: samples.reduce((a, b) => a + b) / samples.length,
+            const submitMs = summarize(samples);
+            const timing = { fish: 5006, chars: 45054, width: 1920, height: 1080, dpr, scale, ...rendererInfo(r.gl),
+              ...submitMs, submitMs, finishWaitMs: summarize(finishWait), observedFps: observedFps(frameTimes),
               maxDrawCalls: Math.max(...calls), glyphs: r.stats().glyphs, atlasPages: r.stats().atlas.pages };
             timings.push(timing); noError(r.gl);
-            check(timing.p50Ms < staticP50BudgetMs && timing.meanMs < staticP50BudgetMs && timing.p95Ms < staticP95BudgetMs, `Frame time exceeds ${staticP50BudgetMs}/${staticP95BudgetMs} ms: ${JSON.stringify(timing)}`);
+            if (!functional) check(timing.p50Ms < staticP50BudgetMs && timing.meanMs < staticP50BudgetMs && timing.p95Ms < staticP95BudgetMs, `Frame time exceeds ${staticP50BudgetMs}/${staticP95BudgetMs} ms: ${JSON.stringify(timing)}`);
             check(timing.maxDrawCalls <= 8, `Excess draw calls: ${timing.maxDrawCalls}`);
           } finally { r.dispose(); }
         });
       }
-      const summarize = samples => {
-        const sorted = [...samples].sort((a, b) => a - b);
-        const percentile = fraction => sorted[Math.ceil(sorted.length * fraction) - 1];
-        return { samples: sorted.length, p50Ms: percentile(.5), p95Ms: percentile(.95), maxMs: sorted.at(-1),
-          meanMs: sorted.reduce((a, b) => a + b) / sorted.length };
-      };
-      const summarizeFrames = frames => Object.fromEntries(Object.keys(frames[0]).map(key => [key, summarize(frames.map(frame => frame[key]))]));
       await run('3D water and terrain, reduced motion, jelly entities and resource reuse', () => {
         const r = renderer();
         const gl = r.gl, objects = [r.rects, r.glyphs].flatMap(b => [['Program', b.program], ['Buffer', b.buffer], ['VertexArray', b.vao]]);
@@ -632,24 +654,23 @@ async function main() {
         try {
           const state = { width: 1920, height: 1080, camera: { x: 60, y: 24 }, cell: 18, dpr: 1.5, scale: .4, mode: '3d' };
           const swims = new Map(Object.keys(data.fishes).map(id => [id, 5]));
-          const submit = [], finish = [], calls = [];
-          for (let i = 0; i < 80; i++) {
-            await new Promise(resolve => requestAnimationFrame(resolve));
-            const snapshot = cache.extract(data, { ...state, swims, swimProgress: i / 80, revision: data.tick, now: data.tick + i * 16 });
+          const submit = [], finish = [], frameTimes = [], calls = [];
+          for (let i = 0; i < totalFrames; i++) {
+            const at = await new Promise(resolve => requestAnimationFrame(resolve));
+            const snapshot = cache.extract(data, { ...state, swims, swimProgress: i / totalFrames, revision: data.tick, now: data.tick + i * 16 });
             const start = performance.now();
             r.draw(snapshot, i * 16);
             const submitted = performance.now();
             r.gl.finish();
-            if (i >= 30) { submit.push(submitted - start); finish.push(performance.now() - start); calls.push(r.stats().drawCalls); }
+            if (i >= warmup) { submit.push(submitted - start); finish.push(performance.now() - start); frameTimes.push(at); calls.push(r.stats().drawCalls); }
           }
-                    const info = r.gl.getExtension('WEBGL_debug_renderer_info');
-          const timing = { fish: 5006, width: 1920, height: 1080, dpr: 1.5, scale: .4,
-            renderer: info ? r.gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : r.gl.getParameter(r.gl.RENDERER),
-            submit: summarize(submit), gpuCompleted: summarize(finish),
-            finishWait: summarize(finish.map((ms, i) => ms - submit[i])), maxDrawCalls: Math.max(...calls), glyphs: r.stats().glyphs };
+          const timing = { fish: 5006, width: 1920, height: 1080, dpr: 1.5, scale: .4, ...rendererInfo(r.gl),
+            submitMs: summarize(submit), gpuCompletedMs: summarize(finish),
+            finishWaitMs: summarize(finish.map((ms, i) => ms - submit[i])), observedFps: observedFps(frameTimes),
+            maxDrawCalls: Math.max(...calls), glyphs: r.stats().glyphs };
           noError(r.gl);
           check(r.scene3d?.terrainBuildCount === 1, '3D scene was not retained');
-          check(timing.submit.p50Ms < staticP50BudgetMs && timing.submit.p95Ms < staticP95BudgetMs, JSON.stringify(timing));
+          if (!functional) check(timing.submitMs.p50Ms < staticP50BudgetMs && timing.submitMs.p95Ms < staticP95BudgetMs, JSON.stringify(timing));
           return timing;
         } finally { r.dispose(); }
       });
@@ -682,27 +703,27 @@ async function main() {
             const oldPose = extract(0).fishes.find(f => f.id === tracked);
             const newPose = extract(1).fishes.find(f => f.id === tracked);
             check(oldPose && newPose && (oldPose.x !== newPose.x || oldPose.y !== newPose.y), 'Swim path did not interpolate a fish pose');
-            const interpolated = [], liveSteps = [], steadySwimmers = swims.size;
+            const interpolated = [], liveSteps = [], steadyTimes = [], liveTimes = [], steadySwimmers = swims.size;
             const frame = async progress => {
-              await new Promise(resolve => requestAnimationFrame(resolve));
+              const at = await new Promise(resolve => requestAnimationFrame(resolve));
               const start = performance.now(), snapshot = extract(progress), rebuilt = performance.now();
               r.draw(snapshot);
               const submitted = performance.now();
               r.gl.finish();
               const completed = performance.now();
-              return { snapshot, timing: { cacheExtractionMs: rebuilt - start, drawSubmitMs: submitted - rebuilt,
+              return { at, snapshot, timing: { cacheExtractionMs: rebuilt - start, drawSubmitMs: submitted - rebuilt,
                 frameSubmitMs: submitted - start, finishWaitMs: completed - submitted, gpuCompletedMs: completed - start } };
             };
             // Warm glyph/pose caches and GPU first, then advance progress on every measured frame.
-            for (let i = 0; i < 40; i++) {
-              const result = await frame((i + 1) / 40);
-              if (i >= 8) interpolated.push(result.timing);
+            for (let i = 0; i < steadyTotal; i++) {
+              const result = await frame((i + 1) / steadyTotal);
+              if (i >= steadyWarmup) { interpolated.push(result.timing); steadyTimes.push(result.at); }
             }
             const steadyStats = r.stats();
             let previousStatics = extract(1).fishGlyphPalette;
             const liveSwimmers = [], liveGlyphs = [];
-            for (let i = 0; i < 8; i++) {
-              await new Promise(resolve => requestAnimationFrame(resolve));
+            for (let i = 0; i < liveTotal; i++) {
+              liveTimes.push(await new Promise(resolve => requestAnimationFrame(resolve)));
               const start = performance.now(), buckets = step(), stepped = performance.now();
               swims = swimMap(buckets);
               const rebuildStart = performance.now(), snapshot = extract(.5), rebuilt = performance.now();
@@ -721,18 +742,20 @@ async function main() {
             check(liveSwimmers.some(count => count > 0), 'Live simulation frames did not contain real swim paths');
             check(Object.keys(world.data.fishes).length === 5006, 'Fish count changed during the benchmark');
             noError(r.gl);
-            const info = r.gl.getExtension('WEBGL_debug_renderer_info');
             const timing = { fish: Object.keys(world.data.fishes).length, initialChars: Object.keys(replay.data.chars).length,
-              finalChars: Object.keys(world.data.chars).length, ...state, renderer: info ? r.gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : r.gl.getParameter(r.gl.RENDERER),
+              finalChars: Object.keys(world.data.chars).length, ...state, ...rendererInfo(r.gl),
               steadyInterpolated: { swimPaths: steadySwimmers, visibleGlyphs: steadyStats.glyphs, drawCalls: steadyStats.drawCalls,
-                ...summarizeFrames(interpolated) },
-              poseReplayFrames: { revisions: revision, swimPaths: liveSwimmers, visibleGlyphs: liveGlyphs, ...summarizeFrames(liveSteps) } };
+                observedFps: observedFps(steadyTimes), ...summarizeFrames(interpolated) },
+              poseReplayFrames: { revisions: revision, swimPaths: liveSwimmers, visibleGlyphs: liveGlyphs,
+                observedFps: observedFps(liveTimes), ...summarizeFrames(liveSteps) } };
             dynamicTimings.push(timing);
           } finally { r.dispose(); }
         });
       }
-      return { measurement: 'Static warm-cache timings are synchronous extraction + WebGL2 draw submission only. Dynamic frames report synchronous submit, gl.finish() wait, and elapsed time through GPU completion separately; historical pose frames also report frozen pose application, swim map preparation and revision rebuild; Go step timing is measured separately. No metric includes compositor presentation.', results, timings, dynamicTimings };
-    }, { payload: JSON.stringify(data), isCI: Boolean(process.env.CI) });
+      return { mode: functional ? 'functional' : 'full',
+        measurement: 'Renderer is GL_RENDERER (unmasked when available). Static 2D submitMs includes synchronous extraction + draw submission; 3D submitMs measures draw submission. finishWaitMs measures gl.finish() waiting separately. Dynamic frames also report frozen pose application, swim map preparation and revision rebuild. observedFps is the measured requestAnimationFrame sampling cadence, not screen presentation. Go step timing is measured separately. No metric includes compositor presentation.',
+        results, timings, dynamicTimings };
+    }, { payload: JSON.stringify(data), isCI: Boolean(process.env.CI), functional });
     console.log(JSON.stringify(report, null, 2));
     assert.deepEqual(errors, []);
     assert(report.results.every(result => result.pass), 'WebGL2 regression failures');

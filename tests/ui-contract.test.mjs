@@ -101,6 +101,32 @@ test('a pose for the just hydrated snapshot does not request a second default dr
   assert.equal(presentations, 2, 'all pose data still reaches the renderer');
 });
 
+test('periodic onState updates keep explicit frame-rate cadence without forcing pageFrames.refresh', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const app = readFileSync(new URL('../www/app.js', import.meta.url), 'utf8');
+  const slice = app.slice(app.indexOf('function syncSeaView('), app.indexOf('function updateNetworkLabels('));
+  let commits = 0, refreshes = 0;
+  const noopEl = () => ({ textContent: '', open: false });
+  const context = {
+    performance, Set, Math, Object,
+    CONFIG: { shallow: 40 },
+    feed: { identity: { actor: 'a', nick: 'n' }, histories: {}, peers: [] },
+    setPeerStatus() {}, archiveStore: {}, newArchiveStore: () => ({}), chatPanel: { invalidate() {} },
+    stopObserving() {}, viewStore: { resetWorld() {}, bindWorld() {}, getCounts: () => ({ fish: 1, scene: 1 }) },
+    renderer: { worldChanged() {}, frameRate: 6, camera: { y: 10 }, scale: 1 },
+    pageFrames: { setActive() {}, setRate() {}, committed() { commits++; }, refresh() { refreshes++; } },
+    ArchiveStore: class {},
+    renderChat() {}, updateNetworkLabels() {}, renderLife() {}, balance: () => 20,
+    $: noopEl, selected: null, trackedFish: null, toast() {}
+  };
+  runInNewContext('let world, identity, histories, progressAt, olderChats, chatLimit; ' + slice, context);
+  context.onState({ id: 'r1', roots: ['r1'], data: { tick: 500, chats: {} } });
+  assert.equal(commits, 1);
+  assert.equal(refreshes, 0, 'onState must not bypass SeaFrames.committed() by forcing pageFrames.refresh()');
+  context.update();
+  assert.equal(refreshes, 1, 'explicit UI/camera update() still requests a refresh');
+});
+
 test('Task 25b coverage inventory includes every test file once and references real Go tests', () => {
   const map = readFileSync(new URL('../tasks/test-coverage-map.md', import.meta.url), 'utf8');
   const rows = [...map.split('## Retired')[0].matchAll(/^\| `([^`]+)` \| `(KEEP|MIGRATED|COVERED_BY_GO|LEGACY_BROWSER|BENCH_OR_HELPER)` \| (.+) \|$/gm)];

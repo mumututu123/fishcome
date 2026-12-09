@@ -68,12 +68,16 @@ node tests/browser-webgl2.cjs
 powershell -ExecutionPolicy Bypass -File ./scripts/lan-scale-verify.ps1 -Mode local
 go test -bench=. -benchmem ./internal/sim/...
 
-# 6. M0 起新增的统一基线（历史 JS 栈脚本；M3 后改用上方 Go/WebGL2 与 lan-scale-verify 口径）
-node tests/baseline-route-b.mjs --quick
+# 6. 当前本地统一验证入口（详见 SPEC-ci-verify-split.md）
+npm run verify:quick
+npm run verify:full
+npm run verify:release
 
 # 7. M3 影子回放（需传外部真实备份路径或使用仓库合成夹具）
 go test -v ./internal/sim/... -run TestShadowReplay
 ```
+
+M0 的 `baseline-route-b.mjs` 已退役，仅能在清理旧 JS 栈之前的代码版本中运行；当前验证入口见 [CI 验证分层规格](SPEC-ci-verify-split.md)。
 
 ---
 

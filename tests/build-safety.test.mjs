@@ -76,3 +76,36 @@ test('official release keeps signing optional while preserving strict opt-in gua
     if (shouldFail) assert.match(result.stderr + result.stdout, /RELEASE_SIGNING_KEY.*RELEASE_PUBLIC_KEY/);
   }
 });
+
+test('release publish gates on release-gate without inheriting transitive upstream skips', () => {
+  const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
+  const gate = workflow.slice(workflow.indexOf('\n  release-gate:'), workflow.indexOf('\n  publish:'));
+  assert.match(gate, /if:\s*always\(\)/, 'release-gate must run with if: always()');
+  assert.match(gate, /needs:\s*\[resolve,\s*go-test-full,\s*package-verify,\s*browser-e2e-full\]/, 'release-gate must aggregate all verification jobs');
+  const publish = workflow.slice(workflow.indexOf('\n  publish:'));
+  assert.match(
+    publish,
+    /needs:\s*\[resolve,\s*release-gate\]/,
+    'publish must depend on [resolve, release-gate] so unvalidated builds cannot publish'
+  );
+  assert.match(
+    publish,
+    /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.resolve\.result == 'success'\s*&&\s*needs\.release-gate\.result == 'success'\s*\}\}/,
+    'publish must set an explicit status-check if: expression using !cancelled() and needs.release-gate.result == \'success\' so legacy-csharp/legacy-go releases are not skipped when optional upstream jobs are skipped'
+  );
+});
+
+test('PR check workflow pins head and base SHAs and enforces fail-closed dual-OS PR Gate', () => {
+  const workflow = readFileSync('.github/workflows/check.yml', 'utf8');
+  assert.doesNotMatch(workflow, /^\s*paths-ignore:/m, 'check.yml must not use top-level paths-ignore');
+  const changes = workflow.slice(workflow.indexOf('\n  changes:'), workflow.indexOf('\n  release-selection:'));
+  assert.match(changes, /EXPECTED_HEAD_SHA:\s*\$\{\{\s*github\.event\.pull_request\.head\.sha\s*\}\}/, 'changes must pin PR head SHA');
+  assert.match(changes, /EXPECTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/, 'changes must pin PR base SHA');
+  assert.match(changes, /-ExpectedHeadSha\s+\$env:EXPECTED_HEAD_SHA[\s\S]*-ExpectedBaseSha\s+\$env:EXPECTED_BASE_SHA/, 'classify-pr must pass both expected head and base SHAs');
+  const verify = workflow.slice(workflow.indexOf('\n  verify:'), workflow.indexOf('\n  pr-gate:'));
+  assert.match(verify, /target:\s*\[windows,\s*linux\]/, 'PR verify matrix must cover both windows and linux');
+  const prGate = workflow.slice(workflow.indexOf('\n  pr-gate:'));
+  assert.match(prGate, /name:\s*PR Gate/, 'check.yml must keep the canonical PR Gate check name');
+  assert.match(prGate, /if:\s*always\(\)/, 'PR Gate must run with if: always()');
+  assert.match(prGate, /needs:\s*\[changes,\s*release-selection,\s*verify\]/, 'PR Gate must aggregate changes, release-selection, and verify');
+});

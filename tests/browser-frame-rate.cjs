@@ -67,9 +67,19 @@ async function rate(page, fps) {
   assert.equal(Number((await page.locator('#frameRateValue').textContent()).match(/\d+/)[0]), fps);
   await page.keyboard.press('Escape');
 }
+async function setRateBySlider(page, fps) {
+  await page.locator('#frameRateButton').click();
+  const slider = page.locator('#frameRateSlider');
+  await slider.press('Home');
+  for (let value = 1; value < fps; value++) await slider.press('ArrowRight');
+  assert.equal(await slider.inputValue(), String(fps));
+  assert.equal(Number((await page.locator('#frameRateValue').textContent()).match(/\d+/)[0]), fps);
+  await page.keyboard.press('Escape');
+  await page.locator('#frameRatePanel').waitFor({ state: 'hidden' });
+}
 async function measure(page, fps, { software3dCI = false } = {}) {
   await page.evaluate(() => drawSamples.length = 0);
-  await pause(software3dCI ? 1500 : 2500);
+  await pause(software3dCI ? 2000 : 2500);
   const frames = await page.evaluate(() => drawSamples);
   assert(frames.length >= 4, 'actual frame samples');
   const measured = (frames.length - 1) * 1000 / (frames.at(-1).at - frames[0].at);
@@ -80,7 +90,7 @@ async function measure(page, fps, { software3dCI = false } = {}) {
   } else {
     const minCadence = software3dCI ? 2.5 : fps * 26 / 30;
     const maxCadence = software3dCI ? fps * 38 / 30 : fps * 34 / 30;
-    assert(measured >= minCadence && measured <= maxCadence, `${fps} fps actual cadence ${measured}`);
+    assert(measured >= minCadence && measured <= maxCadence, `${fps} fps actual cadence ${measured}: ${JSON.stringify(frames.map(f => [f.tick, f.at]))}`);
     assert(frames.every(f => f.firstFishScreen != null), `${fps} fps frames must actually draw fish`);
     assert(frames.some(f => f.anyInterpolated), `${fps} fps must interpolate fish positions between ticks`);
   }
@@ -151,7 +161,9 @@ withNativeLaunchers(async ({ launch }) => {
     const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { noDefaults: true });
     const context = browser.contexts()[0], errors = [];
     for (const backend of ['webgl2', 'cpu']) for (const relief of [false, true]) {
+      const software3dCI = Boolean(process.env.CI) && relief;
       const page = await context.newPage();
+      if (software3dCI) await page.setViewportSize({ width: 800, height: 600 });
       page.on('pageerror', error => errors.push(error.message));
       const poses = observePoses(page);
       await page.route('**/render/index.js', async route => {
@@ -169,21 +181,19 @@ withNativeLaunchers(async ({ launch }) => {
       await centerOnFish(page, fish.id);
       const defaultFps = await measure(page, 2);
       if (backend === 'webgl2' && !relief) await checkControls(page);
-      const software3dCI = Boolean(process.env.CI) && relief;
       await centerOnMovingFish(page, fish.id);
-      let thirty, sixty;
+      let rates;
       if (software3dCI) {
         // Under headless CI SwiftShader software WebGL, 30/60fps 3D floods the
         // CPU GPU-command queue and starves Playwright UI interaction; verify
-        // continuous interpolation at 15fps, then return to 2fps before UI steps.
-        await rate(page, 15);
-        thirty = await measure(page, 15, { software3dCI });
-        sixty = thirty;
+        // continuous interpolation at 6fps, then return to 2fps before UI steps.
+        await setRateBySlider(page, 6);
+        rates = [await measure(page, 6, { software3dCI })];
         await rate(page, 2);
       } else {
-        await rate(page, 30); thirty = await measure(page, 30);
+        await rate(page, 30); rates = [await measure(page, 30)];
         await centerOnMovingFish(page, fish.id);
-        await rate(page, 60); sixty = await measure(page, 60);
+        await rate(page, 60); rates.push(await measure(page, 60));
       }
       if (backend === 'webgl2' && !relief) {
         await page.reload(); await page.waitForFunction(() => window.tide && drawSamples.length);
@@ -225,7 +235,7 @@ withNativeLaunchers(async ({ launch }) => {
       assert(poses.length > beforePoses, 'live /ws resumes');
       assert.equal(page.workers().length, 0);
       await other.close(); await page.close();
-      console.log(`${backend} ${relief ? '3D' : '2D'}: ${defaultFps}/${thirty}/${sixty} fps, camera/follow/visibility passed`);
+      console.log(`${backend} ${relief ? '3D' : '2D'}: ${[defaultFps, ...rates].join('/')} fps, camera/follow/visibility passed`);
     }
     const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     try {

@@ -212,7 +212,7 @@ func TestSeaweedOfflineSettle(t *testing.T) {
 	UpdateBubbles(w, now)
 	elapsed := time.Since(start)
 	t.Logf("200h settle: %s", elapsed)
-	if !raceEnabled && elapsed >= 15*time.Millisecond {
+	if !raceEnabled && !testing.Short() && elapsed >= 15*time.Millisecond {
 		t.Fatalf("offline settlement too slow: %s", elapsed)
 	}
 	for _, c := range w.Cells {

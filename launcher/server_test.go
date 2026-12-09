@@ -62,8 +62,10 @@ func setupDownloadTestLauncher(t *testing.T, exeSize int, wrap ...func(http.Hand
 
 func TestDownloadConcurrency(t *testing.T) {
 	// Use a 4 MiB realistic synthetic executable for fast repeatable concurrency checks.
-	const concurrency = 50
-	const exeSize = 4 * 1024 * 1024
+	concurrency, exeSize := 50, 4*1024*1024
+	if testing.Short() {
+		concurrency, exeSize = 8, 256*1024
+	}
 	app, srv := setupDownloadTestLauncher(t, exeSize)
 
 	invites := make([]string, concurrency)
@@ -77,52 +79,61 @@ func TestDownloadConcurrency(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	runtime.GC()
 	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
 	type peakHeap struct{ alloc, inuse uint64 }
-	stopSampling := make(chan struct{})
-	peakResult := make(chan peakHeap, 1)
-	go func() {
-		ticker := time.NewTicker(5 * time.Millisecond)
-		defer ticker.Stop()
-		peak := peakHeap{before.HeapAlloc, before.HeapInuse}
-		for {
-			var stats runtime.MemStats
-			runtime.ReadMemStats(&stats)
-			peak.alloc = max(peak.alloc, stats.HeapAlloc)
-			peak.inuse = max(peak.inuse, stats.HeapInuse)
-			select {
-			case <-stopSampling:
-				peakResult <- peak
-				return
-			case <-ticker.C:
+	var stopSampling chan struct{}
+	var peakResult chan peakHeap
+	if !testing.Short() {
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		stopSampling = make(chan struct{})
+		peakResult = make(chan peakHeap, 1)
+		go func() {
+			ticker := time.NewTicker(5 * time.Millisecond)
+			defer ticker.Stop()
+			peak := peakHeap{before.HeapAlloc, before.HeapInuse}
+			for {
+				var stats runtime.MemStats
+				runtime.ReadMemStats(&stats)
+				peak.alloc = max(peak.alloc, stats.HeapAlloc)
+				peak.inuse = max(peak.inuse, stats.HeapInuse)
+				select {
+				case <-stopSampling:
+					peakResult <- peak
+					return
+				case <-ticker.C:
+				}
 			}
-		}
-	}()
+		}()
+	}
 
 	srv.Client().Timeout = 90 * time.Second
 	errs := concurrentDownloads(srv.Client(), srv.URL, dir, invites, exeSize)
-	close(stopSampling)
-	peak := <-peakResult
+	var peak peakHeap
+	if !testing.Short() {
+		close(stopSampling)
+		peak = <-peakResult
+	}
 	for _, err := range errs {
 		t.Error(err)
 	}
 
-	runtime.ReadMemStats(&after)
-	const mib = 1024 * 1024
-	t.Logf("50 concurrent /download.zip: TotalAlloc=%.1f MiB, peak HeapAlloc=%.1f MiB, peak HeapInuse=%.1f MiB", float64(after.TotalAlloc-before.TotalAlloc)/mib, float64(peak.alloc)/mib, float64(peak.inuse)/mib)
-	if peak.alloc >= 100*mib || peak.inuse >= 100*mib {
-		t.Fatalf("peak heap exceeded 100 MiB: alloc=%d inuse=%d", peak.alloc, peak.inuse)
+	if !testing.Short() {
+		runtime.ReadMemStats(&after)
+		const mib = 1024 * 1024
+		t.Logf("%d concurrent /download.zip: TotalAlloc=%.1f MiB, peak HeapAlloc=%.1f MiB, peak HeapInuse=%.1f MiB", concurrency, float64(after.TotalAlloc-before.TotalAlloc)/mib, float64(peak.alloc)/mib, float64(peak.inuse)/mib)
+		if peak.alloc >= 100*mib || peak.inuse >= 100*mib {
+			t.Fatalf("peak heap exceeded 100 MiB: alloc=%d inuse=%d", peak.alloc, peak.inuse)
+		}
 	}
-	// Verify template reuse directly; clients stream archives to disk, rather than retaining 50 full copies in memory.
+	// Verify template reuse directly; clients stream archives to disk, rather than retaining full copies in memory.
 	app.pkgMu.Lock()
 	defer app.pkgMu.Unlock()
 	if app.pkgTemplate == nil {
 		t.Fatal("expected pre-cached package template to be populated and reused")
 	}
 	if app.pkgBuilds != 1 {
-		t.Fatalf("expected package template to be built exactly once across 50 requests, got %d", app.pkgBuilds)
+		t.Fatalf("expected package template to be built exactly once across %d requests, got %d", concurrency, app.pkgBuilds)
 	}
 }
 
@@ -252,7 +263,11 @@ func TestDownloadConcurrencySubprocessPeakMemory(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	invites := make([]string, 50)
+	concurrency := 50
+	if testing.Short() {
+		concurrency = 4
+	}
+	invites := make([]string, concurrency)
 	for i := range invites {
 		invites[i], err = encodeInvite(base, fmt.Sprintf("%064x", i+1))
 		if err != nil {
@@ -264,6 +279,10 @@ func TestDownloadConcurrencySubprocessPeakMemory(t *testing.T) {
 	errs := concurrentDownloads(httpClient, base, t.TempDir(), invites, int(info.Size()))
 	for _, err := range errs {
 		t.Error(err)
+	}
+	if testing.Short() {
+		t.Logf("launcher subprocess PID %d, executable %d bytes, %d CRC-validated archives", proc.Process.Pid, info.Size(), len(invites)-len(errs))
+		return
 	}
 	// The OS high-water mark covers the entire child lifetime (including peaks between polling intervals).
 	peak, err := peakWorkingSet(proc.Process.Pid)

@@ -85,17 +85,20 @@ func TestReviewFinishedLegendCost(t *testing.T) {
 	if !ValidLegends(w.Legends, w, w.Tick) {
 		t.Fatal("invalid historical checkpoint fixture")
 	}
-	for i := 0; i < 200000; i++ {
+	archives, ticks := 200000, 100
+	if testing.Short() {
+		archives, ticks = 5000, 5
+	}
+	for i := 0; i < archives; i++ {
 		w.Cells = append(w.Cells, &CharCell{ID: fmt.Sprintf("archive-%d", i), Kind: "burn"})
 	}
 	w.Step(w.Tick)
 	w.Step(w.Tick + 500) // warm the retained cache after initial settlement
-	const ticks = 100
 	start := time.Now()
 	for i := 0; i < ticks; i++ {
 		w.Step(w.Tick + 500)
 	}
-	avg := time.Since(start) / ticks
+	avg := time.Since(start) / time.Duration(ticks)
 	for _, c := range w.Cells[:affected] {
 		if c.Kind != "burn" || len(c.Path) != 1 || c.Path[0].Reason != "legendBurn" {
 			t.Fatalf("incorrect historical settlement: %+v", c)
@@ -113,19 +116,22 @@ func TestReviewFinishedLegendCost(t *testing.T) {
 		t.Fatalf("historical burn was not reapplied: %+v", atomic)
 	}
 	t.Logf("finished legends: %v/step", avg)
-	if avg >= 2*time.Millisecond {
+	if !raceEnabled && !testing.Short() && avg >= 2*time.Millisecond {
 		t.Fatalf("finished legends scanned the archive: %v/step", avg)
 	}
 }
 
 func TestReviewMassStarvation(t *testing.T) {
-	const n = 1500
+	n, archives := 1500, 20000
+	if testing.Short() {
+		n, archives = 600, 2000
+	}
 	w := NewAmbientWorld("test", 100000, false)
 	now := w.Tick + 500
 	for i := 0; i < n; i++ {
 		reviewFish(w, fmt.Sprintf("fish-%04d", i), float64(i%200*5), float64(i/200*3+10), now)
 	}
-	for i := 0; i < 20000; i++ {
+	for i := 0; i < archives; i++ {
 		w.Cells = append(w.Cells, &CharCell{ID: fmt.Sprintf("archive-%d", i), Kind: "burn"})
 	}
 	w.Step(w.Tick)
@@ -151,7 +157,7 @@ func TestReviewMassStarvation(t *testing.T) {
 		}
 	}
 	t.Logf("%d simultaneous losses: %v", n, elapsed)
-	if !raceEnabled && elapsed >= 15*time.Millisecond {
+	if !raceEnabled && !testing.Short() && elapsed >= 15*time.Millisecond {
 		t.Fatalf("mass starvation took %v", elapsed)
 	}
 }

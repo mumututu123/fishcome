@@ -22,10 +22,20 @@ try {
     $commit = git rev-parse --verify 'HEAD^{commit}'
     if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw '无法确定发行提交' }
     $version = $Tag.Substring(1)
+    if (Test-Path -LiteralPath './go.mod' -PathType Leaf) {
+        $releaseProfile = if (Test-Path -LiteralPath './internal/sim/grid.go' -PathType Leaf) { 'native' } else { 'legacy-go' }
+        $platforms = @('windows', 'linux')
+    } elseif (Test-Path -LiteralPath './launcher/Program.cs' -PathType Leaf) {
+        $releaseProfile = 'legacy-csharp'
+        $platforms = @('windows')
+    } else {
+        throw '无法识别发行提交的项目类型'
+    }
+    $legacy = $releaseProfile -eq 'legacy-csharp'
     if ($EnvironmentFile) {
         [IO.File]::AppendAllLines([IO.Path]::GetFullPath($EnvironmentFile), [string[]]@(
-            "RELEASE_TAG=$Tag", "RELEASE_VERSION=$version", "RELEASE_COMMIT=$commit", "RELEASE_TAG_EXISTS=$($tagExists.ToString().ToLowerInvariant())"
+            "RELEASE_TAG=$Tag", "RELEASE_VERSION=$version", "RELEASE_COMMIT=$commit", "RELEASE_TAG_EXISTS=$($tagExists.ToString().ToLowerInvariant())", "RELEASE_PROFILE=$releaseProfile"
         ), (New-Object Text.UTF8Encoding($false)))
     }
-    [PSCustomObject]@{ Tag = $Tag; Version = $version; Commit = $commit; TagExists = $tagExists }
+    [PSCustomObject]@{ Tag = $Tag; Version = $version; Commit = $commit; TagExists = $tagExists; ReleaseProfile = $releaseProfile; Legacy = $legacy; Platforms = $platforms }
 } finally { Pop-Location }

@@ -46,9 +46,13 @@ func mergeFixture(root string, n, start int) *AmbientWorld {
 }
 
 func TestMergeScale(t *testing.T) {
-	a, b := mergeFixture("a", 2500, 0), mergeFixture("b", 2500, 2500)
+	half := 2500
+	if testing.Short() {
+		half = 250
+	}
+	a, b := mergeFixture("a", half, 0), mergeFixture("b", half, half)
 	a.Ops["fish-00000"].Cost = 15
-	b.Ops["fish-02500"].Cost = 15
+	b.Ops[fmt.Sprintf("fish-%05d", half)].Cost = 15
 	for _, w := range []*AmbientWorld{a, b} {
 		id := "scene-" + w.ID
 		w.Scenes[id] = &SceneState{ID: id, X: 0, Y: 4, PosAt: 1000}
@@ -61,7 +65,9 @@ func TestMergeScale(t *testing.T) {
 	if r.Waiting != 0 || r.FishWaiting != 0 || r.FishMoved == 0 {
 		t.Fatalf("repair %+v", r)
 	}
-	if len(a.Fishes) != 5000 || len(a.Scenes) != 2 || len(a.Cells) != 10004 {
+	wantFish := half * 2
+	wantCells := half*4 + 4
+	if len(a.Fishes) != wantFish || len(a.Scenes) != 2 || len(a.Cells) != wantCells {
 		t.Fatalf("lost creation: fish %d scene %d cells %d", len(a.Fishes), len(a.Scenes), len(a.Cells))
 	}
 	occupied := map[FracKey]bool{}

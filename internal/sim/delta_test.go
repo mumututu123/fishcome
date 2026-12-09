@@ -12,7 +12,11 @@ import (
 func TestStepDelta5006SizeAndLatency(t *testing.T) {
 	w := realisticWorld5000()
 	w.RulesV2 = true
-	for i := 0; i < 20; i++ {
+	warmup := 20
+	if testing.Short() {
+		warmup = 2
+	}
+	for i := 0; i < warmup; i++ {
 		w.Step(w.Tick + 500)
 	}
 	prev, err := NewDeltaTracker(w)
@@ -98,10 +102,14 @@ func TestPoseFrame(t *testing.T) {
 	for i := range trails {
 		trails[i] = uint8(i % 9)
 	}
-	samples := make([]time.Duration, 20)
+	batches, rounds := 20, 20
+	if testing.Short() {
+		batches, rounds = 1, 1
+	}
+	samples := make([]time.Duration, batches)
 	for j := range samples {
 		start := time.Now()
-		for range 20 {
+		for range rounds {
 			p := EncodePoseFrame(w, order, trails, 123)
 			if len(p) != 25+16*len(order) || string(p[:4]) != "FCP1" || binary.LittleEndian.Uint64(p[5:]) != uint64(w.Tick) || binary.LittleEndian.Uint64(p[13:]) != 123 || binary.LittleEndian.Uint32(p[21:]) != uint32(len(order)) {
 				t.Fatal("invalid header")
@@ -114,11 +122,11 @@ func TestPoseFrame(t *testing.T) {
 				}
 			}
 		}
-		samples[j] = time.Since(start) / 20
+		samples[j] = time.Since(start) / time.Duration(rounds)
 	}
 	slices.Sort(samples)
 	t.Logf("pose encode + decode median: %s", samples[len(samples)/2])
-	if !raceEnabled && samples[len(samples)/2] >= time.Millisecond {
+	if !raceEnabled && !testing.Short() && samples[len(samples)/2] >= time.Millisecond {
 		t.Fatal("pose latency exceeds 1ms")
 	}
 }
@@ -220,13 +228,17 @@ func TestPlacementSnapshot5006Latency(t *testing.T) {
 	w := realisticWorld5000()
 	p := NewPlacementSnapshot(w, "local")
 	drawing := []DrawingCell{{X: 0, Y: 0, Ch: "o", Color: "#ffffff"}, {X: 1, Y: 0, Ch: "-", Color: "#ffffff"}}
+	checks := 5000
+	if testing.Short() {
+		checks = 100
+	}
 	start := time.Now()
-	for i := 0; i < 5000; i++ {
+	for i := 0; i < checks; i++ {
 		_ = p.Check("fish", i%WorldWidth, 10, drawing, "", 0)
 	}
-	mean := time.Since(start) / 5000
+	mean := time.Since(start) / time.Duration(checks)
 	t.Logf("5006 fish placement average: %s", mean)
-	if mean >= time.Second/60 {
+	if !raceEnabled && !testing.Short() && mean >= time.Second/60 {
 		t.Fatal("placement exceeds display frame budget")
 	}
 }

@@ -31,6 +31,7 @@ jobs:
       tag_exists: ${{ steps.selection.outputs.tag_exists }}
       platforms: ${{ steps.selection.outputs.platforms }}
       legacy: ${{ steps.selection.outputs.legacy }}
+      release_profile: ${{ steps.selection.outputs.release_profile }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -50,16 +51,82 @@ jobs:
           $release = ./scripts/resolve-release.ps1 -Tag $env:REQUESTED_TAG -EventName $env:EVENT_NAME -EnvironmentFile ''
           "tag=$($release.Tag)" >> $env:GITHUB_OUTPUT
           "tag_exists=$($release.TagExists.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          $legacy = !(Test-Path -LiteralPath './go.mod' -PathType Leaf) -and (Test-Path -LiteralPath './launcher/Program.cs' -PathType Leaf)
-          $platforms = if ($legacy) { '["windows"]' } else { '["windows","linux"]' }
+          $platforms = if ($release.Legacy) { '["windows"]' } else { '["windows","linux"]' }
           "version=$($release.Version)" >> $env:GITHUB_OUTPUT
           "commit=$($release.Commit)" >> $env:GITHUB_OUTPUT
-          "legacy=$($legacy.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "legacy=$($release.Legacy.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "platforms=$platforms" >> $env:GITHUB_OUTPUT
+          "release_profile=$($release.ReleaseProfile)" >> $env:GITHUB_OUTPUT
 
-  verify:
+  go-test-full:
+    name: Go & unit tests (${{ matrix.target }})
     needs: resolve
-    name: Verify (${{ matrix.target }})
+    if: needs.resolve.outputs.release_profile != 'legacy-csharp'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.resolve.outputs.platforms) }}
+    runs-on: ${{ matrix.target == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: tools
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: source/go.mod
+          cache-dependency-path: |
+            source/go.mod
+            source/go.sum
+            tools/scripts/packaging/go.sum
+      - name: Test hot-update process cleanup
+        working-directory: tools
+        run: node --test tests/release-cleanup.test.cjs
+      - name: Install JavaScript dependencies
+        working-directory: source
+        run: npm ci
+      - name: Test game rules
+        working-directory: source
+        run: npm test
+      - name: Check Go code
+        working-directory: source
+        env:
+          RELEASE_TARGET: ${{ matrix.target }}
+          RELEASE_PROFILE: ${{ needs.resolve.outputs.release_profile }}
+        run: |
+          if ($env:RELEASE_TARGET -eq 'linux') {
+            $env:CGO_ENABLED = '1'
+            go test -race -timeout 20m ./...
+            if ($LASTEXITCODE -ne 0) { throw 'Go race tests failed' }
+            if ($env:RELEASE_PROFILE -eq 'native') {
+              $env:CGO_ENABLED = '0'
+              go test -count=1 ./internal/mesh -run '^TestMeshScale(200|500)$'
+              if ($LASTEXITCODE -ne 0) { throw 'Go mesh scale tests failed' }
+            }
+          } else {
+            go test -p 1 -count=1 -timeout 20m ./...
+            if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
+          }
+          go -C ../tools/scripts/packaging test ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging tests failed' }
+
+  package-verify:
+    needs: resolve
+    name: Verify package (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +138,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: tools
+          fetch-depth: 1
           persist-credentials: false
 
       - uses: ./tools/.github/actions/verify-package
@@ -82,6 +150,7 @@ jobs:
           target: ${{ matrix.target }}
           legacy-windows: ${{ needs.resolve.outputs.legacy }}
           require-signing: 'false'
+          skip-unit-tests: ${{ needs.resolve.outputs.release_profile != 'legacy-csharp' && 'true' || 'false' }}
 
       - uses: actions/upload-artifact@v6
         with:
@@ -90,8 +159,110 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  browser-e2e-full:
+    name: Browser E2E (${{ matrix.target }})
+    needs: resolve
+    if: needs.resolve.outputs.release_profile == 'native'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.resolve.outputs.platforms) }}
+    runs-on: ${{ matrix.target == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: source/go.mod
+          cache-dependency-path: |
+            source/go.mod
+            source/go.sum
+      - name: Install JavaScript dependencies
+        working-directory: source
+        run: npm ci
+      - name: Install Chromium
+        working-directory: source
+        run: |
+          $options = @()
+          if ($IsLinux) { $options += '--with-deps' }
+          npx playwright install chromium @options
+      - name: Build shared browser test launcher
+        working-directory: source
+        run: |
+          $env:CGO_ENABLED = '0'
+          $launcher = Join-Path $env:RUNNER_TEMP $(if ($IsWindows) { 'fishcome-test-launcher.exe' } else { 'fishcome-test-launcher' })
+          go build -o $launcher ./launcher
+          if ($LASTEXITCODE -ne 0) { throw 'Browser test launcher build failed' }
+          "TIDE_TEST_LAUNCHER=$launcher" >> $env:GITHUB_ENV
+      - name: Verify migration from browser to native storage
+        working-directory: source
+        run: node tests/browser-migrate-native.cjs
+      - name: Verify browser checkpoint saves
+        working-directory: source
+        run: node tests/browser-save.cjs
+      - name: Verify sea frame rate and camera controls
+        working-directory: source
+        run: node tests/browser-frame-rate.cjs
+      - name: Verify WebGL2 and CPU fallback rendering in Chromium
+        working-directory: source
+        run: node tests/browser-webgl2.cjs
+      - name: Verify diagnostics and backup recovery in Chromium
+        working-directory: source
+        run: node tests/browser-diagnostics.cjs
+      - name: Verify startup and quiet reconnection in Chromium
+        working-directory: source
+        run: node tests/browser-startup-reconnect.cjs
+      - name: Verify archive maintenance keeps background simulation running
+        working-directory: source
+        run: node tests/browser-archive-continuity.cjs
+      - name: Verify feeding, camera input and background steps in Chromium
+        working-directory: source
+        run: node tests/browser-fish-capacity.cjs 1000 10
+      - name: Verify creator beads in Chromium
+        working-directory: source
+        run: node tests/browser-creator-beads.cjs
+      - name: Verify native multi-node browser smoke in Chromium
+        working-directory: source
+        env:
+          TIDE_SKIP_FIREFOX: '1'
+        run: node tests/browser-smoke.cjs
+
+  release-gate:
+    name: Release Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [resolve, go-test-full, package-verify, browser-e2e-full]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check release gate
+        env:
+          RESOLVE_RESULT: ${{ needs.resolve.result }}
+          RELEASE_PROFILE: ${{ needs.resolve.outputs.release_profile }}
+          GO_TEST_RESULT: ${{ needs.go-test-full.result }}
+          PACKAGE_VERIFY_RESULT: ${{ needs.package-verify.result }}
+          BROWSER_E2E_RESULT: ${{ needs.browser-e2e-full.result }}
+        run: |
+          if ($env:RESOLVE_RESULT -ne 'success') { throw 'Release resolution failed' }
+          ./scripts/ci-gate.ps1 -Action release-gate -ReleaseProfile $env:RELEASE_PROFILE -GoTestResult $env:GO_TEST_RESULT -PackageVerifyResult $env:PACKAGE_VERIFY_RESULT -BrowserE2EResult $env:BROWSER_E2E_RESULT
+
   publish:
-    needs: [resolve, verify]
+    needs: [resolve, release-gate]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.release-gate.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

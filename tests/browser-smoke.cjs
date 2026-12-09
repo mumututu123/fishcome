@@ -26,6 +26,13 @@ async function feed(page, { underwater = false } = {}) {
   await page.mouse.click(point.x, point.y); await page.keyboard.press('Escape');
   await page.waitForFunction(before => tide.balance() === before - 1, before);
 }
+const requireFirefox = process.env.TIDE_REQUIRE_FIREFOX === '1';
+const skipFirefox = Boolean(process.env.TIDE_SKIP_FIREFOX);
+const firefoxInstalled = !skipFirefox && fs.existsSync(firefox.executablePath());
+if (requireFirefox) {
+  assert(process.env.TIDE_SKIP_FIREFOX === undefined, 'TIDE_REQUIRE_FIREFOX=1 conflicts with TIDE_SKIP_FIREFOX');
+  assert(firefoxInstalled, 'TIDE_REQUIRE_FIREFOX=1 requires an installed Firefox executable');
+}
 withNativeLaunchers(async ({ launch, browser }) => {
   const aNode = await launch(), bNode = await launch(), cNode = await launch();
   const first = await browser(), second = await browser(), errors = [];
@@ -111,13 +118,14 @@ withNativeLaunchers(async ({ launch, browser }) => {
   assert(zipEntry(bytes, 'www/index.html').length > 0);
   assert(zipEntry(bytes, process.platform === 'win32' ? '鱼来.exe' : 'fishcome').length > 0);
   assert.match(JSON.parse(zipEntry(bytes, 'join.json').toString('utf8')).invite, /^YL1\./);
-  let ff = process.env.TIDE_SKIP_FIREFOX ? 'skipped by test configuration' : 'not installed';
-  if (!process.env.TIDE_SKIP_FIREFOX && fs.existsSync(firefox.executablePath())) {
+  let ff = skipFirefox ? 'skipped by test configuration' : 'not installed';
+  if (firefoxInstalled) {
     const f = await browser(firefox), fp = await open(await launch(), '火狐同事', f);
     ids.push(await draw(fp.p, 'fish', '火口', '火鱼'));
     await connect(fp.p, entries[0].node); entries.push(fp); await merged(4, ids);
     await chat(fp.p, departed.p, '火狐接入中文海'); ff = 'passed';
   }
+  if (requireFirefox) assert.equal(ff, 'passed', 'Required Firefox smoke test did not pass');
   const retained = await state(departed.p);
   for (const e of entries) { await e.p.goto('about:blank'); await e.node.stop(); }
   await pause(1000); await departed.node.start(); await ready(departed.p, departed.node);
