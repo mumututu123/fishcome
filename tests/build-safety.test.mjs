@@ -76,3 +76,18 @@ test('official release keeps signing optional while preserving strict opt-in gua
     if (shouldFail) assert.match(result.stderr + result.stdout, /RELEASE_SIGNING_KEY.*RELEASE_PUBLIC_KEY/);
   }
 });
+
+test('release publish gates on release-gate without inheriting transitive upstream skips', () => {
+  const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
+  const publish = workflow.slice(workflow.indexOf('\n  publish:'));
+  assert.match(
+    publish,
+    /needs:\s*\[resolve,\s*release-gate\]/,
+    'publish must depend on [resolve, release-gate] so unvalidated builds cannot publish'
+  );
+  assert.match(
+    publish,
+    /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.resolve\.result == 'success'\s*&&\s*needs\.release-gate\.result == 'success'\s*\}\}/,
+    'publish must set an explicit status-check if: expression using !cancelled() and needs.release-gate.result == \'success\' so legacy-csharp/legacy-go releases are not skipped when optional upstream jobs are skipped'
+  );
+});

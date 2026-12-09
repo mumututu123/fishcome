@@ -23,7 +23,7 @@ $rootDocs = $protectedDocs + @('游戏简介.md', '热更新设计.md', '稀有�
 
 function Test-DocPath([string]$path) {
     if ($path -cmatch '(?:\A|/)\.{1,2}(?:/|\z)') { return $false }
-    return $path -cin $rootDocs -or $path -cmatch '\Atasks/(?:plan|todo)-[^/\\]+\.md\z' -or $path -cmatch '\Aspec/(?:[^/\\]+/)*[^/\\]+\.md\z'
+    return $path -cin $rootDocs -or $path -cmatch '\Aspec/(?:[^/\\]+/)*[^/\\]+\.md\z'
 }
 
 function Convert-FileList([string]$json) {

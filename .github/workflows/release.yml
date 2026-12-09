@@ -262,6 +262,7 @@ jobs:
 
   publish:
     needs: [resolve, release-gate]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.release-gate.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
