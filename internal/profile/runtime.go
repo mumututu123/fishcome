@@ -1806,6 +1806,7 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 				}
 			}
 			if complete {
+				leaderChanged := r.lastLeader != "" && r.lastLeader != h.From
 				r.World = remote
 				r.order = sim.FishOrder(remote)
 				r.TopologyRev++
@@ -1813,7 +1814,11 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 				if err = r.checkpoint(); err != nil {
 					return err
 				}
-				r.Node.ResetSequence(b.Seq)
+				if leaderChanged {
+					r.Node.ResetStream(b.Seq)
+				} else {
+					r.Node.ResetSequence(b.Seq)
+				}
 				r.publish(true, nil)
 			} else {
 				needJoin = true

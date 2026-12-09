@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Renderer } from '../www/renderer.js';
 import { SeaFrames } from '../www/frame-rate.js';
+import { ViewSnapshotCache } from '../www/render/view-adapter.js';
+import { hash } from '../www/world-hash.js';
 
 test('默认海景和跟随镜头显示刚结算的鱼位，指定帧率能看到中间鱼位', () => {
   const fish = { id: 'a', x: 11, y: 12, facing: 1 };
@@ -113,4 +115,43 @@ test('切回时绘制线程先接上页面已有的鱼位，已同步的低帧�
   frames.committed();
   next(1100);
   assert.deepEqual(draws, [3000, 3000], '后台保持同步时，切回一帧后应继续遵守每秒一帧');
+});
+
+test('确定性测试鱼 ID 在连续 16 个游动周期内永不进入静止或趋光停顿', () => {
+  const id = '00000000-0000-4000-8000-000000000266';
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  const traits = ['quiet', 'social', 'deep', 'curious'];
+  assert.equal(traits[hash('habit:' + id) % 4], 'curious');
+  for (let phase = 0; phase < 16; phase++) {
+    const r = hash(id + ':' + phase) % 9;
+    const dx = (r % 3) - 1, dy = Math.floor(r / 3) - 1;
+    assert(dx !== 0 || dy !== 0, `phase ${phase} must not be stationary`);
+    if (phase % 3 === 0) assert.notEqual(dx, 0, `phase ${phase} must keep horizontal motion under light weather`);
+  }
+});
+
+test('ViewSnapshotCache 静止鱼不产生虚假插值，游动鱼在中点产生精确中间坐标', () => {
+  const cache = new ViewSnapshotCache();
+  const data = {
+    tick: 1000,
+    terrainDepths: Array(1000).fill(90),
+    fishes: {
+      still: { id: 'still', x: 100, y: 20, facing: 1 },
+      mover: { id: 'mover', x: 200, y: 20, facing: 1 },
+    },
+    chars: {
+      c1: { id: 'c1', kind: 'fish', entity: 'still', x: 0, y: 0, ch: 'o', color: '#ffffff' },
+      c2: { id: 'c2', kind: 'fish', entity: 'mover', x: 0, y: 0, ch: '>', color: '#79b8ff' },
+    },
+    scenes: {}, rocks: {}, bubbles: {}, population: { predators: {}, illnesses: {} },
+  };
+  const swims = new Map([['mover', 5]]); // dx=+1, dy=0
+  const mid = cache.extract(data, { revision: 1, swims, swimProgress: 0.5, now: 1000 });
+  const stillMid = mid.fishes.find(f => f.id === 'still');
+  const moverMid = mid.fishes.find(f => f.id === 'mover');
+  assert.deepEqual([stillMid.x, stillMid.y], [100, 20], '静止鱼不能被错误插值');
+  assert.deepEqual([moverMid.x, moverMid.y], [199.5, 20], '向右游动的鱼在中点应位于 x-0.5');
+  const end = cache.extract(data, { revision: 1, swims, swimProgress: 1, now: 1500 });
+  const moverEnd = end.fishes.find(f => f.id === 'mover');
+  assert.deepEqual([moverEnd.x, moverEnd.y], [200, 20], '步末必须落回确认坐标');
 });

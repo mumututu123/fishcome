@@ -849,15 +849,13 @@ func TestRuntimeTopologyTickPreservesSwimTrails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	// Place multiple small fast fish so at least one swims within the sample
-	// window even if individual fish start in a 12-second stationary wander epoch.
-	for i, pos := range [][2]int{{380, 20}, {360, 24}, {400, 18}} {
-		if err = r.SubmitOp(&sim.Operation{
-			Kind: "fish", Name: fmt.Sprintf("鱼%d", i+1), Gender: "male", X: pos[0], Y: pos[1], Cost: 2,
-			Cells: []sim.DrawingCell{{X: 0, Y: 0, Ch: "o", Color: "#ffffff"}, {X: 1, Y: 0, Ch: ">", Color: "#ffffff"}},
-		}); err != nil {
-			t.Fatal(err)
-		}
+	// Use a deterministic fish ID verified to have Personality == "curious"
+	// and non-zero horizontal WanderDirection on phase 0 so step 1 always swims.
+	if err = r.SubmitOp(&sim.Operation{
+		ID: "00000000-0000-4000-8000-000000000266", Kind: "fish", Name: "快鱼", Gender: "male", X: 380, Y: 20, Cost: 2,
+		Cells: []sim.DrawingCell{{X: 0, Y: 0, Ch: "o", Color: "#ffffff"}, {X: 1, Y: 0, Ch: ">", Color: "#ffffff"}},
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// Drop a surface food cell so every 500ms step triggers a view topology change.
 	x := 10
@@ -870,25 +868,23 @@ func TestRuntimeTopologyTickPreservesSwimTrails(t *testing.T) {
 	ch, unsub := r.Subscribe()
 	defer unsub()
 	<-ch // initial snapshot
-	sawTopologyWithTrail := false
-	for i := 1; i <= 40 && !sawTopologyWithTrail; i++ {
-		if err = r.Advance(now.Add(time.Duration(i)*500*time.Millisecond), true, float64(i)*0.5); err != nil {
-			t.Fatal(err)
-		}
-		u := <-ch
-		if len(u.State) == 0 || len(u.Pose) < 25 {
-			continue
-		}
-		count := int(binary.LittleEndian.Uint32(u.Pose[21:25]))
-		for j := 0; j < count; j++ {
-			if u.Pose[25+j*16+13] != 4 {
-				sawTopologyWithTrail = true
-				break
-			}
+	if err = r.Advance(now.Add(500*time.Millisecond), true, 0.5); err != nil {
+		t.Fatal(err)
+	}
+	u := <-ch
+	if len(u.State) == 0 || len(u.Pose) < 25 {
+		t.Fatalf("expected topology state and pose frame on step 1, got state=%d pose=%d", len(u.State), len(u.Pose))
+	}
+	count := int(binary.LittleEndian.Uint32(u.Pose[21:25]))
+	sawTrail := false
+	for j := 0; j < count; j++ {
+		if u.Pose[25+j*16+13] != 4 {
+			sawTrail = true
+			break
 		}
 	}
-	if !sawTopologyWithTrail {
-		t.Fatal("topology ticks dropped all fish swim trails")
+	if !sawTrail {
+		t.Fatal("topology tick dropped deterministic fish swim trail")
 	}
 }
 

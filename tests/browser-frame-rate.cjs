@@ -45,41 +45,16 @@ async function centerOnFish(page, fishId) {
   await page.locator('#closeInspector').click();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
-async function centerOnMovingFish(page, fallbackId) {
-  // Prefer an owned fish with sustained horizontal motion (not just a transient
-  // crowding nudge or vertical alignment to light depth) and plenty of time left
-  // before its next 12-second wander phase boundary.
-  const movingId = await page.evaluate(async fallback => {
-    const start = performance.now();
-    while (performance.now() - start < 5000) {
-      const data = tide.world.data;
-      const before = Object.fromEntries(Object.values(data.fishes).map(f => [f.id, { x: f.x, y: f.y }]));
-      await new Promise(r => setTimeout(r, 600));
-      const nowData = tide.world.data;
-      const tick = nowData.tick ?? 0;
-      const mine = Object.values(nowData.fishes).filter(f => f.actor === tide.identity.actor);
-      const horizontal = [];
-      const anyMoved = [];
-      for (const f of mine) {
-        const prev = before[f.id];
-        if (!prev) continue;
-        const dx = f.x !== prev.x, dy = f.y !== prev.y;
-        if (!dx && !dy) continue;
-        const created = Number.isFinite(f.created) ? f.created : tick;
-        const phaseElapsed = ((tick - created) % 12000 + 12000) % 12000;
-        const candidate = { id: f.id, phaseElapsed };
-        if (dx) horizontal.push(candidate);
-        else anyMoved.push(candidate);
-      }
-      const pool = horizontal.length ? horizontal : anyMoved;
-      if (pool.length) {
-        pool.sort((a, b) => a.phaseElapsed - b.phaseElapsed);
-        return pool[0].id;
-      }
-    }
-    return fallback;
-  }, fallbackId);
-  await centerOnFish(page, movingId);
+async function detectSoftwareWebGL(page) {
+  return page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2');
+    if (!gl) return false;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /swiftshader|llvmpipe|software|mesa offscreen|basic render driver/i.test(renderer);
+  });
 }
 async function rate(page, fps) {
   await page.locator('#frameRateButton').click();
@@ -97,35 +72,26 @@ async function setRateBySlider(page, fps) {
   await page.keyboard.press('Escape');
   await page.locator('#frameRatePanel').waitFor({ state: 'hidden' });
 }
-async function measure(page, fps, { software3dCI = false, recenterOnMoving = null } = {}) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await page.evaluate(() => drawSamples.length = 0);
-    await pause(software3dCI ? 2000 : 2500);
-    const frames = await page.evaluate(() => drawSamples);
-    assert(frames.length >= 4, 'actual frame samples');
-    const measured = (frames.length - 1) * 1000 / (frames.at(-1).at - frames[0].at);
-    if (fps === 2) {
-      assert(measured >= 1.5 && measured <= 2.5, `default cadence ${measured}: ${JSON.stringify(frames.map(f => [f.tick, f.at]))}`);
-      assert.equal(new Set(frames.map(f => f.tick)).size, frames.length, 'default draws once per pose');
-      assert(frames.every(f => f.firstFishScreen?.atFishPosition === true), 'default presents confirmed fish positions');
-      return measured.toFixed(1);
-    }
-    const minCadence = software3dCI ? 2.5 : fps * 26 / 30;
-    const maxCadence = software3dCI ? fps * 38 / 30 : fps * 34 / 30;
-    assert(measured >= minCadence && measured <= maxCadence, `${fps} fps actual cadence ${measured}: ${JSON.stringify(frames.map(f => [f.tick, f.at]))}`);
-    assert(frames.every(f => f.firstFishScreen != null), `${fps} fps frames must actually draw fish`);
-    const visibleSwimFrames = frames.filter(f => f.anyVisibleSwim).length;
-    if (visibleSwimFrames === 0 && recenterOnMoving && attempt < 2) {
-      // Every visible fish entered a stationary wander/quiet pause during this
-      // window; re-center on an actively moving fish rather than masking an
-      // interpolation defect.
-      await recenterOnMoving();
-      continue;
-    }
-    assert(visibleSwimFrames > 0, `${fps} fps measurement saw no moving visible fish across ${frames.length} frames`);
-    assert(frames.some(f => f.anyInterpolated), `${fps} fps must interpolate fish positions between ticks (frames=${frames.length}, visibleSwimFrames=${visibleSwimFrames}, ticks=${frames[0].tick}..${frames.at(-1).tick})`);
+async function measure(page, fps, { softwareWebgl3d = false } = {}) {
+  await page.evaluate(() => drawSamples.length = 0);
+  await pause(softwareWebgl3d ? 2000 : 2500);
+  const frames = await page.evaluate(() => drawSamples);
+  assert(frames.length >= 4, 'actual frame samples');
+  const measured = (frames.length - 1) * 1000 / (frames.at(-1).at - frames[0].at);
+  if (fps === 2) {
+    assert(measured >= 1.5 && measured <= 2.5, `default cadence ${measured}: ${JSON.stringify(frames.map(f => [f.tick, f.at]))}`);
+    assert.equal(new Set(frames.map(f => f.tick)).size, frames.length, 'default draws once per pose');
+    assert(frames.every(f => f.firstFishScreen?.atFishPosition === true), 'default presents confirmed fish positions');
     return measured.toFixed(1);
   }
+  const minCadence = softwareWebgl3d ? 2.5 : fps * 26 / 30;
+  const maxCadence = softwareWebgl3d ? fps * 38 / 30 : fps * 34 / 30;
+  assert(measured >= minCadence && measured <= maxCadence, `${fps} fps actual cadence ${measured}: ${JSON.stringify(frames.map(f => [f.tick, f.at]))}`);
+  assert(frames.every(f => f.firstFishScreen != null), `${fps} fps frames must actually draw fish`);
+  const visibleSwimFrames = frames.filter(f => f.anyVisibleSwim).length;
+  assert(visibleSwimFrames > 0, `${fps} fps measurement saw no moving visible fish across ${frames.length} frames`);
+  assert(frames.some(f => f.anyInterpolated), `${fps} fps must interpolate fish positions between ticks (frames=${frames.length}, visibleSwimFrames=${visibleSwimFrames}, ticks=${frames[0].tick}..${frames.at(-1).tick})`);
+  return measured.toFixed(1);
 }
 
 async function checkControls(page, touch = false) {
@@ -169,15 +135,11 @@ async function checkControls(page, touch = false) {
 withNativeLaunchers(async ({ launch }) => {
   const node = await launch();
   await node.command('nick', { nick: '帧率验收' });
-  const fish = await place(node, { kind: 'fish', name: '蓝鱼', gender: 'male', x: 379, y: 23,
-    cells: Array.from('>o<', (ch, x) => ({ x, y: 0, ch, color: '#79b8ff' })), cost: 3 });
-  // Place companion fast fish spaced around the viewport so at least one visible
-  // fish keeps swimming even if others have the "quiet" trait or enter a 12-second
-  // stationary wander epoch (total cost: 3 + 6 * 2 = 15, leaving 5 for feeding UI).
-  for (const [i, [x, y]] of [[369, 17], [389, 17], [369, 27], [389, 27], [379, 15], [379, 29]].entries()) {
-    await place(node, { kind: 'fish', name: '伴' + i, gender: i % 2 ? 'female' : 'male', x, y,
-      cells: Array.from('o>', (ch, cx) => ({ x: cx, y: 0, ch, color: '#8be7df' })), cost: 2 });
-  }
+  // Deterministic fish ID verified by tests/frame-rate.test.mjs to have
+  // Personality == "curious" and non-stationary WanderDirection across 16
+  // consecutive 12-second phases (192s), with dx != 0 on every phase % 3 == 0.
+  const fish = await place(node, { id: '00000000-0000-4000-8000-000000000266', kind: 'fish', name: '蓝鱼', gender: 'male', x: 379, y: 23,
+    cells: Array.from('o>', (ch, x) => ({ x, y: 0, ch, color: '#79b8ff' })), cost: 2 });
   // Default CDP context, without Playwright's focus emulation, exercises actual
   // visibilitychange when switching tabs in an isolated Chromium.
   const instance = await chromium.launchServer({ channel: 'chromium', args: ['--remote-debugging-port=0', '--enable-unsafe-swiftshader'] });
@@ -193,9 +155,7 @@ withNativeLaunchers(async ({ launch }) => {
     const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { noDefaults: true });
     const context = browser.contexts()[0], errors = [];
     for (const backend of ['webgl2', 'cpu']) for (const relief of [false, true]) {
-      const software3dCI = Boolean(process.env.CI) && relief;
       const page = await context.newPage();
-      if (software3dCI) await page.setViewportSize({ width: 800, height: 600 });
       page.on('pageerror', error => errors.push(error.message));
       const poses = observePoses(page);
       await page.route('**/render/index.js', async route => {
@@ -207,26 +167,27 @@ withNativeLaunchers(async ({ launch }) => {
       await page.goto(node.base + (backend === 'cpu' ? '/?renderer=cpu' : '/'));
       await page.waitForFunction(() => window.tide && drawSamples.length > 0);
       assert.equal(await page.evaluate(() => tide.view.backend), backend);
+      const softwareWebgl3d = backend === 'webgl2' && relief && await detectSoftwareWebGL(page);
+      if (softwareWebgl3d) await page.setViewportSize({ width: 800, height: 600 });
       const toggle = page.locator('#scene3dToggle');
       if ((await toggle.getAttribute('aria-pressed') === 'true') !== relief) await toggle.click();
       await page.waitForFunction(relief => (drawSamples.at(-1)?.mode === '3d') === relief, relief);
       await centerOnFish(page, fish.id);
       const defaultFps = await measure(page, 2);
       if (backend === 'webgl2' && !relief) await checkControls(page);
-      const recenterOnMoving = () => centerOnMovingFish(page, fish.id);
-      await recenterOnMoving();
+      await centerOnFish(page, fish.id);
       let rates;
-      if (software3dCI) {
-        // Under headless CI SwiftShader software WebGL, 30/60fps 3D floods the
-        // CPU GPU-command queue and starves Playwright UI interaction; verify
+      if (softwareWebgl3d) {
+        // Under software WebGL (e.g. SwiftShader/llvmpipe), 30/60fps 3D floods
+        // the CPU GPU-command queue and starves Playwright UI interaction; verify
         // continuous interpolation at 6fps, then return to 2fps before UI steps.
         await setRateBySlider(page, 6);
-        rates = [await measure(page, 6, { software3dCI, recenterOnMoving })];
+        rates = [await measure(page, 6, { softwareWebgl3d })];
         await rate(page, 2);
       } else {
-        await rate(page, 30); rates = [await measure(page, 30, { recenterOnMoving })];
-        await recenterOnMoving();
-        await rate(page, 60); rates.push(await measure(page, 60, { recenterOnMoving }));
+        await rate(page, 30); rates = [await measure(page, 30)];
+        await centerOnFish(page, fish.id);
+        await rate(page, 60); rates.push(await measure(page, 60));
       }
       if (backend === 'webgl2' && !relief) {
         await page.reload(); await page.waitForFunction(() => window.tide && drawSamples.length);
@@ -247,9 +208,9 @@ withNativeLaunchers(async ({ launch }) => {
       await page.mouse.move(point.x, point.y); await page.mouse.down(); await page.mouse.move(point.x + 36, point.y + 5, { steps: 3 }); await page.mouse.up();
       await page.waitForFunction(x => tide.view.camera.x !== x, before.camera.x);
       const changed = await page.waitForFunction(({ frame, at }) => drawSamples.find(f => f.at >= at && f.left !== frame.left), mark);
-      assert((await changed.jsonValue()).at - mark.at < (software3dCI ? 800 : 350), 'camera pan wakes the canvas even at 1 fps');
+      assert((await changed.jsonValue()).at - mark.at < (softwareWebgl3d ? 800 : 350), 'camera pan wakes the canvas even at 1 fps');
       await page.locator('#zoomIn').click(); await page.waitForFunction(scale => tide.view.scale !== scale, before.scale);
-      if (!software3dCI) await rate(page, 60);
+      if (!softwareWebgl3d) await rate(page, 60);
       await page.locator('#myFish').click(); await page.locator(`.fishCard[data-fish="${fish.id}"]`).click();
       await page.locator('#followFish').click();
       await page.waitForFunction(id => tide.view.followingFish === id, fish.id);

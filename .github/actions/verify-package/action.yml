@@ -10,9 +10,9 @@ inputs:
   target:
     description: Target platform, windows or linux.
     required: true
-  legacy-windows:
-    description: Whether to use the historical Windows build.
-    default: 'false'
+  release-profile:
+    description: Release profile: native, legacy-go, or legacy-csharp.
+    default: 'native'
   signing-key:
     description: Ed25519 signing key for the release build.
     default: ''
@@ -52,7 +52,7 @@ runs:
       run: node --test tests/release-cleanup.test.cjs
 
     - uses: actions/setup-go@v6
-      if: inputs.legacy-windows != 'true'
+      if: inputs.release-profile != 'legacy-csharp'
       with:
         go-version-file: source/go.mod
         cache-dependency-path: |
@@ -82,7 +82,7 @@ runs:
       run: npm test
 
     - name: Check Go code
-      if: inputs.legacy-windows != 'true' && inputs.skip-unit-tests != 'true'
+      if: inputs.release-profile != 'legacy-csharp' && inputs.skip-unit-tests != 'true'
       shell: pwsh
       working-directory: source
       env:
@@ -116,7 +116,7 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw 'Packaging tests failed' }
 
     - name: Build ZIP
-      if: inputs.legacy-windows != 'true'
+      if: inputs.release-profile != 'legacy-csharp'
       shell: pwsh
       env:
         RELEASE_VERSION: ${{ inputs.version }}
@@ -131,7 +131,7 @@ runs:
         ./tools/build.ps1 -Version $env:RELEASE_VERSION -OutputDirectory ./dist/release -SourceDirectory ./source -TargetOS $env:RELEASE_TARGET
 
     - name: Rebuild historical Windows ZIP
-      if: inputs.legacy-windows == 'true'
+      if: inputs.release-profile == 'legacy-csharp'
       shell: pwsh
       working-directory: source
       env:
@@ -141,10 +141,10 @@ runs:
     - name: Verify extracted package in Chromium
       shell: pwsh
       env:
-        LEGACY_WINDOWS: ${{ inputs.legacy-windows }}
+        RELEASE_PROFILE: ${{ inputs.release-profile }}
         TIDE_TEST_MODULES: ${{ github.workspace }}/source/node_modules
-        RELEASE_PUBLIC_KEY: ${{ inputs.legacy-windows != 'true' && inputs.public-key || '' }}
-      run: ./tools/scripts/test-release.ps1 -ArchivePath $env:RELEASE_ARCHIVE -SourceDirectory ./source -BrowserTestPath ./tools/tests/browser-release.cjs -LegacyWindows:($env:LEGACY_WINDOWS -eq 'true')
+        RELEASE_PUBLIC_KEY: ${{ inputs.release-profile != 'legacy-csharp' && inputs.public-key || '' }}
+      run: ./tools/scripts/test-release.ps1 -ArchivePath $env:RELEASE_ARCHIVE -SourceDirectory ./source -BrowserTestPath ./tools/tests/browser-release.cjs -ReleaseProfile $env:RELEASE_PROFILE
 
     - name: Check packaging cleanup
       shell: pwsh
@@ -153,7 +153,7 @@ runs:
         if ($leftovers.Count) { throw "构建或验证脚本需要清理临时目录：$($leftovers.Name -join '、')" }
 
     - name: Verify launcher hot update
-      if: inputs.legacy-windows != 'true'
+      if: inputs.release-profile != 'legacy-csharp'
       shell: pwsh
       working-directory: source
       env:
@@ -162,7 +162,7 @@ runs:
       run: node tests/hot-update-launcher.cjs
 
     - name: Verify browser hot update
-      if: inputs.legacy-windows != 'true'
+      if: inputs.release-profile != 'legacy-csharp'
       shell: pwsh
       working-directory: source
       env:
@@ -171,7 +171,7 @@ runs:
       run: node tests/hot-update.cjs
 
     - name: Verify hot update from the C# launcher
-      if: inputs.target == 'windows' && inputs.legacy-windows != 'true'
+      if: inputs.target == 'windows' && inputs.release-profile != 'legacy-csharp'
       shell: pwsh
       working-directory: source
       env:

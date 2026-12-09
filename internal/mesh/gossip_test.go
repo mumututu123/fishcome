@@ -530,3 +530,48 @@ func TestGossipResetSequenceForgetsEvictedDeltaIDsForPull(t *testing.T) {
 		t.Fatalf("expected pull recovery of seq 1 then 2, got %v", got)
 	}
 }
+
+func TestGossipResetStreamEvictsBufferedDeltasOnSameSequenceLeaderChange(t *testing.T) {
+	var delivered []string
+	var mu sync.Mutex
+	n := NewNode(Config{
+		ID:                "follower",
+		HeartbeatInterval: time.Hour,
+		OnDelta: func(d Delta) {
+			mu.Lock()
+			delivered = append(delivered, fmt.Sprintf("%d:%s", d.Seq, string(d.Payload)))
+			mu.Unlock()
+		},
+	})
+	defer n.Close()
+	// Prior leader delivered seq=1 and buffered an out-of-order seq=3.
+	if err := n.BroadcastDelta("old-1", 1, []byte("old1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.BroadcastDelta("old-3", 3, []byte("stale-old3")); err != nil {
+		t.Fatal(err)
+	}
+	if n.LastSequence() != 1 || len(n.History(3, 3)) != 1 {
+		t.Fatalf("unexpected pre-handoff state: last=%d history3=%d", n.LastSequence(), len(n.History(3, 3)))
+	}
+	// A new leader installs a snapshot at the EXACT same seq=1. ResetStream must
+	// evict the prior leader's buffered seq=3 so the new leader's seq=2 cannot
+	// flush stale-old3 into the new stream.
+	n.ResetStream(1)
+	if len(n.History(3, 3)) != 0 {
+		t.Fatalf("stale buffered seq=3 survived ResetStream")
+	}
+	if err := n.BroadcastDelta("new-2", 2, []byte("new2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.BroadcastDelta("old-3", 3, []byte("fresh3")); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := append([]string(nil), delivered...)
+	mu.Unlock()
+	want := []string{"1:old1", "2:new2", "3:fresh3"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("delivered = %v, want %v", got, want)
+	}
+}

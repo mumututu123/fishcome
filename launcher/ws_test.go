@@ -1219,7 +1219,9 @@ func TestSuspendAndResumeNativeProfilesReleasesLock(t *testing.T) {
 	if _, err := other.OpenProfile("p-handoff"); !errors.Is(err, profile.ErrProfileLocked) {
 		t.Fatalf("expected ErrProfileLocked while open, got %v", err)
 	}
-	app.suspendNativeProfiles()
+	if err := app.suspendNativeProfiles(); err != nil {
+		t.Fatalf("suspendNativeProfiles failed: %v", err)
+	}
 	if _, err := app.openNativeProfile("p-handoff"); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("expected os.ErrClosed while suspended, got %v", err)
 	}

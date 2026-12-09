@@ -148,7 +148,7 @@ jobs:
           source-ref: ${{ needs.resolve.outputs.commit }}
           version: ${{ needs.resolve.outputs.version }}
           target: ${{ matrix.target }}
-          legacy-windows: ${{ needs.resolve.outputs.legacy }}
+          release-profile: ${{ needs.resolve.outputs.release_profile }}
           require-signing: 'false'
           skip-unit-tests: ${{ needs.resolve.outputs.release_profile != 'legacy-csharp' && 'true' || 'false' }}
 

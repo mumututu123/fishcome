@@ -207,8 +207,8 @@ README.md / spec/SPEC-route-b-prime.md / tasks/test-coverage-map.md  # 同步文
 #### B. `.github/workflows/release.yml`（正式发版全量门禁）
 - **保留 `tools/` 与 `source/` 双检出及 `v*`/`V*` 触发逻辑**。
 - **`resolve` Job 新增 `release_profile` 输出**（在检出 `commit` 后判定）：
-  - `legacy-csharp`：`!go.mod && launcher/Program.cs`（仅 Windows `package-verify`，`legacy-windows: true`，`require-signing: false`）；
-  - `legacy-go`：`go.mod` 存在且 `internal/sim/grid.go` 不存在（如 `v0.2.4`–`v0.2.10`：运行原有 `package-verify` + `go-test-full`，**不强跑当时尚不存在的 Route B' 浏览器脚本**，保证历史 Go 标签可重发）；
+  - `legacy-csharp`：`!go.mod && launcher/Program.cs`（仅 Windows `package-verify`，透传 `release-profile: legacy-csharp`，`require-signing: false`）；
+  - `legacy-go`：`go.mod` 存在且 `internal/sim/grid.go` 不存在（如 `v0.2.4`–`v0.2.10`：透传 `release-profile: legacy-go`，`test-release.ps1` 不传递 `--data-dir`，运行原有 `package-verify` + `go-test-full`，**不强跑当时尚不存在的 Route B' 浏览器脚本**，保证历史 Go 标签可重发）；
   - `native`：`go.mod` 与 `internal/sim/grid.go` 均存在（所有 Route B' 及后续新版本：**强制运行双平台 `go-test-full` + `package-verify` + 全部 10 组双平台 `browser-e2e-full`**，缺少任意脚本直接失败，绝不静默跳过）。
 - **并行验证 Jobs（均检出 `needs.resolve.outputs.commit` 至 `source/`、当前工作流提交至 `tools/`）**：
   1. `go-test-full`（`if: release_profile != 'legacy-csharp'`，双平台，`timeout-minutes: 25`）：`npm test` + `scripts/packaging` + Linux `CGO_ENABLED=1 go test -race -timeout 20m ./...` **且** `CGO_ENABLED=0 go test -count=1 ./internal/mesh -run "^TestMeshScale(200|500)$"` / Windows `go test -p 1 -count=1 -timeout 20m ./...`。

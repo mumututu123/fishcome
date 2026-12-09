@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { browserSuite } from '../scripts/verify-manifest.mjs';
 
 const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
 const script = resolve('build.ps1');
@@ -108,4 +109,67 @@ test('PR check workflow pins head and base SHAs and enforces fail-closed dual-OS
   assert.match(prGate, /name:\s*PR Gate/, 'check.yml must keep the canonical PR Gate check name');
   assert.match(prGate, /if:\s*always\(\)/, 'PR Gate must run with if: always()');
   assert.match(prGate, /needs:\s*\[changes,\s*release-selection,\s*verify\]/, 'PR Gate must aggregate changes, release-selection, and verify');
+});
+
+test('release_profile flows intact through release.yml, verify-package, and test-release.ps1 without passing --data-dir to legacy-go', () => {
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  const action = readFileSync('.github/actions/verify-package/action.yml', 'utf8');
+  const testRelease = readFileSync('scripts/test-release.ps1', 'utf8');
+  assert.match(release, /release-profile:\s*\$\{\{\s*needs\.resolve\.outputs\.release_profile\s*\}\}/);
+  assert.doesNotMatch(release, /legacy-windows:/);
+  assert.match(action, /release-profile:\s*\n\s+description:[^\n]+\n\s+default: 'native'/);
+  assert.doesNotMatch(action, /legacy-windows:/);
+  assert.match(action, /-ReleaseProfile \$env:RELEASE_PROFILE/);
+  assert.match(testRelease, /\$isNative = \$ReleaseProfile -eq 'native'/);
+  assert.match(testRelease, /if \(\$isNative\) \{ \$launcherArgs \+= @\('--data-dir'/);
+
+  // Execute the real argument-resolution logic of test-release.ps1 for all 3 profiles.
+  const probe = `
+$cases = @(
+  @{ Profile = 'native'; ExpectDataDir = $true; ExpectPorts = 2 },
+  @{ Profile = 'legacy-go'; ExpectDataDir = $false; ExpectPorts = 2 },
+  @{ Profile = 'legacy-csharp'; ExpectDataDir = $false; ExpectPorts = 1 }
+)
+foreach ($c in $cases) {
+  $ReleaseProfile = $c.Profile
+  $isLegacyCSharp = $ReleaseProfile -eq 'legacy-csharp'
+  $isNative = $ReleaseProfile -eq 'native'
+  $ports = if ($isLegacyCSharp) { @(39781) } else { @(39781, 39782) }
+  $launcherArgs = @('--headless', '--loopback', '--port', 39781)
+  if ($isNative) { $launcherArgs += @('--data-dir', '"C:\\tmp\\data"') }
+  if (($launcherArgs -contains '--data-dir') -ne $c.ExpectDataDir) { throw "profile $ReleaseProfile data-dir mismatch" }
+  if ($ports.Count -ne $c.ExpectPorts) { throw "profile $ReleaseProfile ports mismatch" }
+}
+`;
+  const ok = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', probe], { encoding: 'utf8' });
+  assert.ifError(ok.error);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+
+  // Reject conflicting -LegacyWindows and -ReleaseProfile native at runtime.
+  const conflict = spawnSync(shell, [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve('scripts/test-release.ps1'),
+    '-ArchivePath', 'fishcome-0.2.10-windows.zip', '-ReleaseProfile', 'native', '-LegacyWindows'
+  ], { encoding: 'utf8' });
+  assert.ifError(conflict.error);
+  assert.notEqual(conflict.status, 0);
+  assert.match(conflict.stdout + conflict.stderr, /LegacyWindows.*ReleaseProfile/);
+});
+
+test('CI workflows stay mechanically synchronized with scripts/verify-manifest.mjs browser suites', () => {
+  const specs = [
+    ['.github/workflows/check.yml', 'pr'],
+    ['.github/workflows/release.yml', 'release'],
+    ['.github/workflows/deep-check.yml', 'deep'],
+  ];
+  for (const [file, profile] of specs) {
+    const text = readFileSync(file, 'utf8');
+    // Extract browser E2E commands from the main Chromium job (exclude Firefox-only smoke job in deep-check).
+    const body = file.endsWith('deep-check.yml') ? text.slice(0, text.indexOf('\n  firefox-smoke:')) : text;
+    const found = [...body.matchAll(/^\s*run:\s*node\s+(tests\/browser-[^\s]+)(.*)$/gm)].map(match => ({
+      script: match[1],
+      args: match[2].trim() ? match[2].trim().split(/\s+/) : [],
+    }));
+    const expected = browserSuite(profile).map(({ script, args }) => ({ script, args }));
+    assert.deepEqual(found, expected, `${file} (${profile}) drifted from scripts/verify-manifest.mjs`);
+  }
 });

@@ -132,19 +132,21 @@ func (u *updater) handoff(state updateRecord) {
 	nonce := updateID()
 	u.app.beginUpdateLeaseGrace(20 * time.Second)
 	u.app.closeListener()
-	u.app.suspendNativeProfiles()
-	cmd := u.childCommand(filepath.Join(state.stage, executableName()), "--handoff-target", u.app.root, "--handoff-parent", strconv.Itoa(os.Getpid()), "--handoff-nonce", nonce)
-	err := cmd.Start()
+	err := u.app.suspendNativeProfiles()
 	if err == nil {
-		exited := make(chan struct{})
-		go func() { cmd.Wait(); close(exited) }()
-		if u.childListening(exited, state.TargetVersion, nonce) {
-			u.app.exit()
-			return
+		cmd := u.childCommand(filepath.Join(state.stage, executableName()), "--handoff-target", u.app.root, "--handoff-parent", strconv.Itoa(os.Getpid()), "--handoff-nonce", nonce)
+		err = cmd.Start()
+		if err == nil {
+			exited := make(chan struct{})
+			go func() { cmd.Wait(); close(exited) }()
+			if u.childListening(exited, state.TargetVersion, nonce) {
+				u.app.exit()
+				return
+			}
+			cmd.Process.Kill()
+			<-exited
+			err = errors.New("新版本未能接管本地地址")
 		}
-		cmd.Process.Kill()
-		<-exited
-		err = errors.New("新版本未能接管本地地址")
 	}
 	os.RemoveAll(state.stage)
 	u.mu.Lock()
