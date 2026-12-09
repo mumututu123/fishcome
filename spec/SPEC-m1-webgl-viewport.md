@@ -1,6 +1,6 @@
 # Spec: Phase M1 — 前端拆解与 WebGL2 统一渲染（`webgl-viewport` 模块契约）
 
-> 上级总规格：[SPEC-route-b-prime.md](SPEC-route-b-prime.md) · 任务清单：[../tasks/todo.md](../tasks/todo.md#L148-L338)
+> 上级总规格：[SPEC-route-b-prime.md](SPEC-route-b-prime.md) · 任务清单：[../tasks/todo.md](../tasks/todo.md#L150-L340)
 
 ## 1. 模块分层与硬边界（零返工前提）
 

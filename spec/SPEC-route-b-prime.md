@@ -60,15 +60,15 @@ pwsh -File ./build.ps1 -Version 0.2.0 -TargetOS linux -OutputDirectory ./dist/re
 # 4. 发行包端到端验收（必填 -ArchivePath）
 pwsh -File ./scripts/test-release.ps1 -ArchivePath ./dist/fishcome-0.1.1-windows.zip
 
-# 5. 核心浏览器回归与压测（注意部分旧脚本仅在 Windows 下用 Edge，跨平台回归用 Playwright Chromium）
+# 5. 核心浏览器回归与压测（原生主线均使用 Playwright Chromium；旧 JS 栈脚本已归类为 LEGACY_BROWSER/BENCH_OR_HELPER，见 tasks/test-coverage-map.md）
 node tests/browser-smoke.cjs
 node tests/hot-update-launcher.cjs
 node tests/browser-frame-rate.cjs
-node tests/browser-bead-sea-3d.cjs
-node tests/browser-dense-peers.cjs 120 --seconds=35 --full-updates=0 --drop
-node tests/benchmark-step.mjs --fish=5000 --warmup=6 --steps=24
+node tests/browser-webgl2.cjs
+powershell -ExecutionPolicy Bypass -File ./scripts/lan-scale-verify.ps1 -Mode local
+go test -bench=. -benchmem ./internal/sim/...
 
-# 6. M0 起新增的统一基线（支持外部真实备份 --checkpoint=... 与合成默认样本）
+# 6. M0 起新增的统一基线（历史 JS 栈脚本；M3 后改用上方 Go/WebGL2 与 lan-scale-verify 口径）
 node tests/baseline-route-b.mjs --quick
 
 # 7. M3 影子回放（需传外部真实备份路径或使用仓库合成夹具）
@@ -104,7 +104,7 @@ d:\Code\fishcome\
 │   ├── app.js                      # 薄装配入口
 │   ├── ui/                         # store / panels / viewport-controller / migrate
 │   └── render/                     # index / view-adapter / glyph-atlas-rgba / webgl2-renderer / webgl2-3d / hit-grid / binary-feed
-└── tests/                          # 既有 105 个测试资产平滑演进 + 新增基准/WebGL2/原生压测/影子回放
+└── tests/                          # 前端契约/渲染单测、原生 E2E、基准与覆盖映射（详见 tasks/test-coverage-map.md）
 ```
 
 ---
@@ -144,7 +144,7 @@ d:\Code\fishcome\
 ### M2：`native-storage-net`（独立建成 Go 多租户持久化与 TCP 39241 底座，零过渡网桥）
 1. **底层密码学与原始字节兼容包**（`internal/crypto/`）：在 M2 即完整实现 JWK→`actorId`、**64 字节 IEEE P1363 raw `(r||s)`** ECDSA P-256 验签（校验原始签名 JSON 字节）与**未压缩原始 JSON 字节 SHA-256** 归档哈希核验，确保迁移校验与历史备份 100% 闭环。
 2. **事务一致的纯 Go 存储引擎**（`internal/store/`）：
-   - 目录结构：`identity.json`、`known.json`、`histories/<cardId>.{json,webp}`、`archives/<sha256>.gz`（原字节透传绝不重编码）、`world/snapshot-<seq>.bin.gz`（原子 `tmp → Sync → Rename`）、`world/wal-<gen>.bin`。
+   - 目录结构：`identity.json`、`known.json`、`histories/<cardId>.{json,webp}`、`archives/<sha256>.gz`（原字节透传绝不重编码）、`snapshot.bin` / `snapshot.prev.bin`（原子 `tmp → Sync → Rename`）、`wal-<gen>.log`。
    - **事务契约**：每个快照记录严格单调 `commitSeq`；后台压实期间新写落入下一代 WAL 不丢失；玩家资产变更（造鱼/造景/投食/聊天/归档/退网）走 50ms 组提交 `Sync()`，被动游动异步缓冲写；启动恢复能区分正常末尾残帧（安全截断）与中段损坏（报警并回退最近有效快照）。
 3. **多租户 Profile 容器、目录锁与无痛身份恢复**（`internal/profile/`）：
    - 默认目录 `%LOCALAPPDATA%\Fishcome\profiles\<profileId>\`（Linux `$XDG_DATA_HOME/fishcome/profiles/<profileId>\`）；支持 `--data-dir` 显式覆盖，且非默认端口（`--port != 39241`）未指定 `--data-dir` 时按端口隔离临时子目录避免测试撞库；每个 Profile 目录加跨进程 OS 文件锁（`LockFileEx`/`flock`）。
@@ -247,11 +247,11 @@ func WorldHashUTF16(u16 []uint16, seed uint32) uint32 {
 
 ## 9. Success Criteria（最终整体验收标准）
 
-- [ ] **M0 通过**：基线脚本固化完成；`www/release.sig` 贯通 GitHub 与同事更新；正式路径三段交接与 `join.json` 保护通过；50 并发 `/download.zip` 峰值内存 <100MB；高分屏 2D 合批与前端 4 处止血全绿。
-- [ ] **M1 通过**：`app.js` 拆解且渲染视图脱离 `engine.js`；WebGL2 2D/3D 在 5,006 鱼 1080p 单帧 <2ms；彩色 Emoji、生僻字与 6000×606 合影完整；双 Canvas CPU 2D/3D 回退通过三浏览器验收。
-- [ ] **M2 通过**：`internal/{crypto,store,profile,mesh}` 独立交付通过 Go 单测与 Linux `-race`；WAL 断电恢复、目录锁、流式 `tide-backup-1`、幂等 IDB 迁移工具与 500 进程网络压测（<300KB/s、切主 <5s、p99 <150ms）全绿。
-- [ ] **M3 通过**：101×1000 Go SoA 引擎 5,006 鱼单步中位 <1.5ms / P99 <3ms；逐块影子回放 0 差异；一体化 `/ws` 切流、前端只读契约与旧管道清理完成（保留 60B 占位文件保 C# CI 全绿）。
-- [ ] **M4 通过**：真实办公内网 50→200→500 人分级验收通过，文档同步完毕。
+- [x] **M0 通过**：基线脚本固化完成；`www/release.sig` 贯通 GitHub 与同事更新；正式路径三段交接与 `join.json` 保护通过；50 并发 `/download.zip` 峰值内存 <100MB；高分屏 2D 合批与前端 4 处止血全绿。
+- [x] **M1 通过**：`app.js` 拆解且渲染视图脱离 `engine.js`；WebGL2 2D/3D 在 5,006 鱼 1080p 单帧 <2ms；彩色 Emoji、生僻字与 6000×606 合影完整；双 Canvas CPU 2D/3D 回退通过 Chromium/Edge 验收（无界面 Firefox 153 SWGL 限制记入实体机补测）。
+- [x] **M2 通过**：`internal/{crypto,store,profile,mesh}` 独立交付通过 Go 单测与远端 Linux `-race`；WAL 断电恢复、目录锁、流式 `tide-backup-1`、幂等 IDB 迁移工具与 500 进程网络压测（<300KB/s、切主 <5s、p99 <150ms）全绿。
+- [x] **M3 通过**：101×1000 Go SoA 引擎 5,006 鱼单步中位 <1.5ms / P99 <3ms；逐块影子回放 0 差异；一体化 `/ws` 切流、前端只读契约、旧管道清理（保留 31 B×2 占位文件保 C# 直升 CI 全绿）与远端双平台 CI 全部通过。
+- [ ] **M4 通过**：本机 50→200→500 分级压测、多进程集群故障切主验收与产品文档同步已完成；待真实企业办公内网多机现场试跑。
 
 ---
 

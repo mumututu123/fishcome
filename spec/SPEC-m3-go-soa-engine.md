@@ -1,6 +1,6 @@
 # Spec: Phase M3 — 全栈 Go 101×1000 SoA 模拟引擎与一体化切流（`go-soa-engine`）
 
-> 上级总规格：[SPEC-route-b-prime.md](SPEC-route-b-prime.md) · 任务清单：[../tasks/todo.md](../tasks/todo.md#L521-L808)
+> 上级总规格：[SPEC-route-b-prime.md](SPEC-route-b-prime.md) · 任务清单：[../tasks/todo.md](../tasks/todo.md#L521-L812)
 > 原则：严格 YAGNI、零 CGO（`CGO_ENABLED=0`）、仅在 Task 22a 引入唯一新增纯 Go 依赖 `github.com/rivo/uniseg`；每块子系统完成后立即对照 JS 跑影子回放，先保证 Step A 旧规则 0 差异，再独立执行 Step B `WORLD_RULES` 升级与 4 项既定缺陷修复，最终经 `/ws` 一次性切流并清理旧前端模拟管道（保留 2 个 ~30 B C# 热更新兼容占位文件）。
 
 ## 1. 模块边界与目录结构
@@ -29,7 +29,7 @@ www/render/binary-feed.js & www/app.js                (Task 24)  一次性切流
 2. **`Overlaps` 稀疏溢出表**：多条历史/合流重叠鱼落在同一格时，`GridOwner[idx] = 0xFFFF`，真实占有列表存入 `Overlaps[idx]`，移除最后一条重叠鱼后归零或回退单槽位。
 3. **`WorldHashUTF16`**（100% 复刻 `www/world-hash.js`）：按 UTF-16 码点（正确合入高/低代理对，孤立代理项保留原码元）执行 `seed = (seed ^ cp) * 16777619`（默认 `seed = 2166136261`）。
 4. **地形**：20 个锚点（跨度 50，深度 `80..100`），线性插值后按 JS `Math.round` 口径（半值向正无穷，非 Go `math.Round` 远离零，仅正数等价）生成 1,000 格 `depths`。
-5. **游动内核**（100% 对齐 `native/swimming.c` + `www/swimming.js`）：
+5. **游动内核**（历史对照基线为原 `native/swimming.c` + `www/swimming.js`，两者已于 Task 25b 退役，冻结影子基准见 `internal/sim/testdata/shadow-*.json.gz`）：
    - 共享 `HullPool` 预编译相对坐标、行扫区间与 8 方向前沿/离格增量集；
    - `speedX = 2 * width / cellCount`（对应 `CONFIG.speed = 2`），`speedY = 2 * height / cellCount`，`cx/cy` 上限 2；
    - 正常整数坐标单鱼走零分配全速路径（含避障、转身扫格与增量占有更新），5,006 鱼纯游动单步 **< 0.8 ms**；小数坐标与繁殖合体走冷分支，保持旧档语义不变。

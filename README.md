@@ -168,8 +168,8 @@
 - `internal/crypto/`：与历史前端字节一致的原始 64 字节 P-256 验签及未压缩归档原文 SHA-256 核验。
 - `internal/store/` 与 `internal/profile/`：单身份目录跨进程文件锁、原子快照（`commitSeq`）+ CRC32 追加日志 + 原字节 `.gz` 归档、在线租约与 240 小时期限、流式 `tide-backup-1` 备份导出导入，以及驱动模拟、存储与网络的 `Runtime`。
 - `internal/mesh/`：复用 TCP 39241 的 HTTP 升级长连接、度 6–8 随机邻接网、O(1) 双代去重、缺失序号拉取补齐与在线租约选主。
-- `launcher/`：静态资源服务、本机 `/ws` 二进制位姿流、`/local/world/*` 查询与命令接口、`/local/migrate/*` 首次升级旧存档幂等迁移、动态多网卡 `YL1` 邀请码、零重压缩预缓存 `/download.zip`、Ed25519 签名验证与三段式正式路径交接热更新、桌面托盘。
-- `www/`：纯视图前端——`www/app.js`、`www/ui/`（视图状态缓存、镜头控制器、虚拟列表与面板、首次升级只读迁移）、`www/render/`（`binary-feed.js`、`view-adapter.js`、多页动态 RGBA 字形图集、`webgl2-renderer.js`、3D 地形与果冻拼豆着色器、局部命中网格、双画布 CPU 2D/3D 回退装配）及创作画板与鱼谱模块。`www/network.js` 与 `www/storage.js` 仅保留 31 字节空注释占位，用于兼容旧版 Windows C# 启动器原地升级。
+- `launcher/`：静态资源服务、本机 `/ws` 二进制位姿流、`/local/world/*` 查询与命令接口、`/local/migrate/*` 首次升级旧存档幂等迁移、动态多网卡 `YL1` 邀请码、零重压缩预缓存 `/download.zip`、Ed25519 签名验证与三段式正式路径交接热更新、可选模型资产局域网按需分发（`assets.go`）、桌面托盘。
+- `www/`：纯视图前端——`www/app.js`、`www/ui/`（视图状态缓存、镜头控制器、虚拟列表与面板、首次升级只读迁移）、`www/render/`（`binary-feed.js`、`view-adapter.js`、多页动态 RGBA 字形图集、`webgl2-renderer.js`、3D 地形与果冻拼豆着色器、局部命中网格、双画布 CPU 2D/3D 回退装配）、创作画板与鱼谱模块，以及默认隐藏关闭的可选浏览器端本地 AI 嘴替（`ai-bot.js`、`ai-panel.js`、`vendor/wllama/`）。`www/network.js` 与 `www/storage.js` 仅保留 31 字节空注释占位，用于兼容旧版 Windows C# 启动器原地升级。
 
 构建需要 Go 1.25 或更高版本（零 CGO，`CGO_ENABLED=0`）。运行 `./build.ps1` 默认按当前系统构建（Windows 在 PowerShell 下生成 `dist/鱼来/鱼来.exe` 与 `fishcome-VERSION-windows.zip`，Linux 使用 `pwsh` 生成 `dist/鱼来/fishcome` 与 `fishcome-VERSION-linux-amd64.zip`），也可通过 `-TargetOS windows` 或 `-TargetOS linux` 指定目标系统。
 

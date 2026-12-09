@@ -47,58 +47,58 @@ M0 (Tasks 1-5): 冻结基线 → 热更新铺路/验签/三段重启 → /downlo
 ## Phase & Task Index（共 34 个细粒度 S/M 任务，详情见 [todo.md](todo.md)）
 
 ### Phase M0: 冻结基线、升级铺路与止血（`update-runway`）
-- [ ] Task 1: 冻结四段性能基线与 50 并发拉包测量脚本（改动前先锁定参照）
-- [ ] Task 2: 放宽热更新白名单、默认锁定官方仓库与内置 `www/release.sig` 轻量验签
-- [ ] Task 3: 热更新三段式正式路径交接重启与事务落盘重试加固
-- [ ] Task 4: `/download.zip` 零重压缩预缓存模板、单路由写超时与并发连接清理
+- [x] Task 1: 冻结四段性能基线与 50 并发拉包测量脚本（改动前先锁定参照）
+- [x] Task 2: 放宽热更新白名单、默认锁定官方仓库与内置 `www/release.sig` 轻量验签
+- [x] Task 3: 热更新三段式正式路径交接重启与事务落盘重试加固
+- [x] Task 4: `/download.zip` 零重压缩预缓存模板、单路由写超时与并发连接清理
 - **Checkpoint M0-A**: Go 启动器热更新、签验与并发分发验收
-- [ ] Task 5: 前端 4 处精确止血（双代 TTL `seen`、全员支持时稳定选主/混合版本沿用旧规则、回声查表、含 `fish-sprites.js` 高分屏 2D 合批）
+- [x] Task 5: 前端 4 处精确止血（双代 TTL `seen`、全员支持时稳定选主/混合版本沿用旧规则、回声查表、含 `fish-sprites.js` 高分屏 2D 合批）
 - **Checkpoint M0-Complete**: M0 构建、双平台 CI 与对比基线验收
 
 ### Phase M1: 前端拆解与 WebGL2 统一渲染（`webgl-viewport`）
-- [ ] Task 6a: 拆出 `viewport-controller.js`、增量 `store.js` 并去除画布上方 `backdrop-filter`
-- [ ] Task 6b: 虚拟化高频面板（我的鱼/聊天/鱼谱）并同步 `ui-contract` 与发行检查
-- [ ] Task 7: 实现多页动态 RGBA 光栅字形图集（全量汉字、组合字与彩色 Emoji，epoch 回收）
-- [ ] Task 8: 建立纯视图渲染契约、实现 WebGL2 2D 实例化渲染器与局部网格命中
+- [x] Task 6a: 拆出 `viewport-controller.js`、增量 `store.js` 并去除画布上方 `backdrop-filter`
+- [x] Task 6b: 虚拟化高频面板（我的鱼/聊天/鱼谱）并同步 `ui-contract` 与发行检查
+- [x] Task 7: 实现多页动态 RGBA 光栅字形图集（全量汉字、组合字与彩色 Emoji，epoch 回收）
+- [x] Task 8: 建立纯视图渲染契约、实现 WebGL2 2D 实例化渲染器与局部网格命中
 - **Checkpoint M1-A**: WebGL2 2D、字形图集、纯视图契约与 UI 虚拟化验收
-- [ ] Task 9a: 实现 WebGL2 3D 静态场景层（10 带海床、~580 多面体岩石、焦散、光柱、水尘）
-- [ ] Task 9b: 实现 WebGL2 3D 动态实体层（果冻拼豆、柔性连桥、挤出立体字、波浪与减弱动态）
-- [ ] Task 10: 接入双 Canvas CPU 2D/3D 自动回退、6000×606 CPU 全景合影与帧率滑杆协同
-- [ ] Task 11: 补齐三浏览器 WebGL2/CPU 软绘回归并接入 CI
+- [x] Task 9a: 实现 WebGL2 3D 静态场景层（10 带海床、~580 多面体岩石、焦散、光柱、水尘）
+- [x] Task 9b: 实现 WebGL2 3D 动态实体层（果冻拼豆、柔性连桥、挤出立体字、波浪与减弱动态）
+- [x] Task 10: 接入双 Canvas CPU 2D/3D 自动回退、6000×606 CPU 全景合影与帧率滑杆协同
+- [x] Task 11: 补齐三浏览器 WebGL2/CPU 软绘回归并接入 CI（Chromium/Edge 与双平台 CI 全绿；无界面 Firefox 153 SWGL 限制待实体机补测）
 - **Checkpoint M1-Complete**: M1 2D/3D <2ms 帧时与全降级验收
 
 ### Phase M2: Go 多租户原生存储与 TCP 39241 底座（`native-storage-net`）
-- [ ] Task 12: 实现 `internal/crypto`（raw 64B P-256 验签、JWK→`actorId`、未压缩 JSON 归档 SHA-256）
-- [ ] Task 13: 实现 `internal/store`（带 `commitSeq` 原子快照、CRC32 追加 WAL 与原字节 `.gz` 冷归档）
-- [ ] Task 14: 实现 `internal/profile` 目录文件锁、多租户隔离、次要身份认领入口与流式 `tide-backup-1`
+- [x] Task 12: 实现 `internal/crypto`（raw 64B P-256 验签、JWK→`actorId`、未压缩 JSON 归档 SHA-256）
+- [x] Task 13: 实现 `internal/store`（带 `commitSeq` 原子快照、CRC32 追加 WAL 与原字节 `.gz` 冷归档）
+- [x] Task 14: 实现 `internal/profile` 目录文件锁、多租户隔离、次要身份认领入口与流式 `tide-backup-1`
 - **Checkpoint M2-A**: 原生密码学校验、WAL 断电恢复与多租户隔离验收
-- [ ] Task 15: 引入 `coder/websocket` 实现 `/ws`、精简在线租约（含休眠双钟保护）与 240h 持久化复活
-- [ ] Task 16: 实现幂等 IndexedDB 冻结校验原子迁移接口（`/local/migrate` 与前端迁移器）
-- [ ] Task 17: 实现复用 TCP 39241 二进制连接池与动态多网卡 `YL1` 选址修复
-- [ ] Task 18: 实现度 6–8 弹性去重网、缺失拉补、守护进程选主与 500 进程本地同步压测
+- [x] Task 15: 引入 `coder/websocket` 实现 `/ws`、精简在线租约（含休眠双钟保护）与 240h 持久化复活
+- [x] Task 16: 实现幂等 IndexedDB 冻结校验原子迁移接口（`/local/migrate` 与前端迁移器）
+- [x] Task 17: 实现复用 TCP 39241 二进制连接池与动态多网卡 `YL1` 选址修复
+- [x] Task 18: 实现度 6–8 弹性去重网、缺失拉补、守护进程选主与 500 进程本地同步压测
 - **Checkpoint M2-Complete**: M2 原生后端底座与 500 进程压测验收
 
 ### Phase M3: 全栈 Go 101×1000 SoA 模拟引擎与一体化切流（`go-soa-engine`）
-- [ ] Task 19a: 实现 101×1000 网格、稀疏重叠溢出表、地形、BFS 造景距与 UTF-16 码点 FNV-1a
-- [ ] Task 19b: 实现 8 方向增量前沿游动、轮廓共享、旧小数坐标冷分支与游动影子回放
-- [ ] Task 20: 实现进食冷却、饥饿/抑郁掉块、公母繁殖鱼谱与精准运动统计（附影子回放）
+- [x] Task 19a: 实现 101×1000 网格、稀疏重叠溢出表、地形、BFS 造景距与 UTF-16 码点 FNV-1a
+- [x] Task 19b: 实现 8 方向增量前沿游动、轮廓共享、旧小数坐标冷分支与游动影子回放
+- [x] Task 20: 实现进食冷却、饥饿/抑郁掉块、公母繁殖鱼谱与精准运动统计（附影子回放）
 - **Checkpoint M3-A**: Go 网格、游动、进食繁殖单步性能（<0.8ms）与影子核对验收
-- [ ] Task 21a: 实现创世初始鱼、海草生长摇摆、生态密度调节与气泡（附影子回放）
-- [ ] Task 21b: 实现抑郁抽签康复、NPC 食肉鱼、海底火山与 2,000 岩石（附影子回放）
-- [ ] Task 21c: 实现熟鱼重逢、常去造景、天气浮游、六大彩蛋、8 随机事件与 3 大异象（附影子回放）
-- [ ] Task 22a: 实现配额账本、推广奖励、造景编辑全规则与 UAX #29 聊天沉积（`rivo/uniseg`）
-- [ ] Task 22b: 实现完整业务级 `MergeWorld`、240h 湮灭与旧根复活纠错
-- [ ] Task 23: 跑通全量真实 5,006 鱼两步验收（Step A 0 差异等价 + Step B `WORLD_RULES` 升级与 4 项规则修复）
+- [x] Task 21a: 实现创世初始鱼、海草生长摇摆、生态密度调节与气泡（附影子回放）
+- [x] Task 21b: 实现抑郁抽签康复、NPC 食肉鱼、海底火山与 2,000 岩石（附影子回放）
+- [x] Task 21c: 实现熟鱼重逢、常去造景、天气浮游、六大彩蛋、8 随机事件与 3 大异象（附影子回放）
+- [x] Task 22a: 实现配额账本、推广奖励、造景编辑全规则与 UAX #29 聊天沉积（`rivo/uniseg`）
+- [x] Task 22b: 实现完整业务级 `MergeWorld`、240h 湮灭与旧根复活纠错
+- [x] Task 23: 跑通全量真实 5,006 鱼两步验收（Step A 0 差异等价 + Step B `WORLD_RULES` 升级与 4 项规则修复）
 - **Checkpoint M3-B**: 全量 5,006 鱼单步 <1.5ms/P99 <3ms 与影子回放零差异验收
-- [ ] Task 24: 一体化 `/ws` 切流（二进制增量帧、位姿流与只读查询契约）切由 Go 引擎权威驱动
-- [ ] Task 25a: 建立旧测试覆盖映射并迁移/替换强绑定旧内部模块的 CI 与单元测试
+- [x] Task 24: 一体化 `/ws` 切流（二进制增量帧、位姿流与只读查询契约）切由 Go 引擎权威驱动
+- [x] Task 25a: 建立旧测试覆盖映射并迁移/替换强绑定旧内部模块的 CI 与单元测试
 - [x] Task 25b: 清理废弃前端管道与 `native/*.c` WASM 链（保留 60B 占位文件保旧 C# 直升 CI）
-- **Checkpoint M3-Complete**: M3 端到端全量回归、Linux `-race` 与双平台发布包验收
+- **Checkpoint M3-Complete**: M3 端到端全量回归、Linux `-race` 与双平台发布包验收（PR #27 CI 全绿）
 
 ### Phase M4: 真实办公内网分级验收（`lan-rollout`）
-- [ ] Task 26: 50→200→500 人真实办公内网分级压测与混沌验收（跨网段/低配机/三浏览器/批量下线）
-- [ ] Task 27: 收口产品文档与发布清单（按实测决定是否将播树剪枝/视口推流纳入 V2）
-- **Checkpoint M4-Final**: 全系统达标，准予正式推广
+- [ ] Task 26: 50→200→500 人真实办公内网分级压测与混沌验收（本机分级压测与多进程集群验收已完成，待真实企业多机内网现场试跑）
+- [x] Task 27: 收口产品文档与发布清单（按实测决定是否将播树剪枝/视口推流纳入 V2）
+- **Checkpoint M4-Final**: 工程与双平台 CI 门禁已达标；待真实企业内网多机现场试跑与人类审核推广
 
 ## Risks and Mitigations
 

@@ -108,7 +108,7 @@
 ---
 
 ### Checkpoint M0-A: After Tasks 1–4
-- [x] `go test -v ./launcher/...` 全绿；Linux CI 已配置强制执行 `CGO_ENABLED=1 go test -race ./...`，实际 Linux 运行待 CI 验证。
+- [x] `go test -v ./launcher/...` 全绿；远端 Linux CI 已实测通过 `CGO_ENABLED=1 go test -race ./...`（PR #27 Run `48200065832`）。
 - [x] 50 并发下载独立启动器进程峰值常驻内存 < 100 MB（见上述子进程测试），热更新后运行路径为正式根目录且 `join.json` 字节不变
 - [x] Windows 与 Linux 发行包均可成功构建（Windows 3.99 MiB，Linux 4.69 MiB，ZIP 内 `fishcome` 权限实测 `0755`）
 
@@ -317,7 +317,7 @@
 
 **Acceptance criteria:**
 - [x] 自动回归覆盖 WebGL2 主路径与强制 CPU 降级路径下的 2D/3D 绘制与点选。
-- [ ] CI 检查流绿灯且总耗时可控（已接入 Chromium 检查，待远端 CI 实际运行）。
+- [x] CI 检查流绿灯且总耗时可控（PR #27 Run `48200065832`：`Verify (windows)` 17m29s、`Verify (linux)` 19m4s、`Test release selection` 14s 全绿）。
 
 **Verification:**
 - [x] Tests pass: `node tests/browser-webgl2.cjs`
@@ -512,7 +512,7 @@
 ---
 
 ### Checkpoint M2-Complete: After Tasks 15–18（M2 原生底座门禁）
-- [x] Windows 本地 `go test ./launcher/... ./internal/...` 全绿（Linux CI `CGO_ENABLED=1 go test -race ./...` 待推送后远端执行）
+- [x] Windows 本地 `go test ./launcher/... ./internal/...` 与远端 Linux CI `CGO_ENABLED=1 go test -race ./...` 全绿（PR #27 Run `48200065832`）
 - [x] 500 节点压测（聚合 TX+RX 231.6 KB/s < 300 KB/s、p99 10.2 ms < 150ms、切主 3.45s < 5s）与 `tests/browser-migrate-native.cjs` 全绿
 - [x] 零破坏现有用户运行（M2 底座随 M3 一并上线，暂不发版）
 
@@ -758,8 +758,8 @@
 **Description:** 按“不丢失原覆盖点”原则建立旧 JS 测试到 Go 单元测试 / 原生 Playwright E2E 的完整映射表；改造依赖旧 Mock Node / IndexedDB / `simulation-worker.js` 的核心 CI 浏览器测试（`browser-frame-rate.cjs`, `browser-bead-sea-3d.cjs`, `hot-update.cjs`, `browser-startup-reconnect.cjs`, `browser-release.cjs`）使其通过真实 Go 守护进程与 `/ws` 验收，并在 Linux CI 加入 `CGO_ENABLED=1 go test -race ./...`。
 
 **Acceptance criteria:**
-- [x] `tests/` 全部文件覆盖状态已建账并接入机械守卫检查：已建立 [测试覆盖映射](test-coverage-map.md)，将 21 个未接入 CI 的历史旧模块浏览器脚本明确标为 `LEGACY_BROWSER`（不计入活跃覆盖），并在 `tests/ui-contract.test.mjs` 守卫全部 `KEEP`/`MIGRATED` 测试无缺失/占位模块引用；未迁移的自动归档淘汰与合影覆盖项已在映射表如实标注。
-- [ ] 双平台 CI 工作流（含 Windows 旧版 C# 热更新测试与 Linux `-race` 竞态检测）全绿（Windows 本机 CI 项已全绿；Linux 原生执行与 `-race` 已写入 `.github/actions/verify-package/action.yml`，待远端 Linux CI 实际运行）。
+- [x] `tests/` 全部文件覆盖状态已建账并接入机械守卫检查：已建立 [测试覆盖映射](test-coverage-map.md)，将 23 个未接入 CI 的历史旧模块浏览器脚本明确标为 `LEGACY_BROWSER`（不计入活跃覆盖），并在 `tests/ui-contract.test.mjs` 守卫全部 `KEEP`/`MIGRATED` 测试无缺失/占位模块引用；未迁移的自动归档淘汰与合影覆盖项已在映射表如实标注。
+- [x] 双平台 CI 工作流（含 Windows 旧版 C# 热更新测试与 Linux `-race` 竞态检测）全绿（PR #27 Run `48200065832` 远端 Windows 与 Linux 全量验证通过）。
 
 **Verification:**
 - [x] 本机验证：`go test ./internal/... ./launcher/...`
@@ -789,7 +789,7 @@
 - [x] Build succeeds: `pwsh -File ./build.ps1` and `pwsh -File ./build.ps1 -TargetOS linux -OutputDirectory ./dist/release-linux -ArchiveDirectory ./dist`
 - [x] Tests pass: `pwsh -File ./scripts/test-release.ps1 -ArchivePath ./dist/fishcome-<ver>-windows.zip`
 
-**本机验收：** [M3 清理后实测基线与命令结果](baseline-m3-post.json)。尚未运行的 Linux 竞态检测及仍待补齐的原生覆盖项见 [测试覆盖映射](test-coverage-map.md)，不以本机通过替代完整发版门禁。
+**本机与 CI 验收：** [M3 清理后实测基线与命令结果](baseline-m3-post.json)。远端 Linux `CGO_ENABLED=1 go test -race ./...` 与双平台发布包验收已于 PR #27 Run `48200065832` 全绿；仍待补齐的 V2 原生覆盖项（自动冷归档淘汰与无界面合影）见 [测试覆盖映射](test-coverage-map.md)。
 
 **Dependencies:** Task 25a
 
@@ -807,7 +807,7 @@
 
 ### Checkpoint M3-Complete: After Tasks 24–25b（M3 发版门禁）
 - [x] 5,006 鱼全规则单步中位 < 1.5 ms / P99 < 3 ms，四段性能对比 Task 1 基线留档
-- [ ] 双平台发布包验收、Linux `-race` 与旧 C# 直升测试全部通过
+- [x] 双平台发布包验收、Linux `-race` 与旧 C# 直升测试全部通过（PR #27 Run `48200065832`）
 - [ ] 提交人类审核后进入 M4
 
 ---
@@ -856,5 +856,5 @@
 ---
 
 ### Checkpoint M4-Final: Complete（最终推广门禁）
-- [ ] M0–M4 全部本机工程验收已通过；待补齐远端 Linux CI `-race` 与真实企业办公内网 50→200→500 多机现场试跑
+- [ ] M0–M4 本机工程验收与远端双平台 CI（含 Linux `-race`）均已全绿；待补齐真实企业办公内网 50→200→500 多机现场试跑
 - [ ] 提交人类审核并准予提交发版 / 全员正式推广

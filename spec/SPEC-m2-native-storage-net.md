@@ -1,6 +1,6 @@
 # Spec: Phase M2 — Go 多租户原生存储与 TCP 39241 底座（`native-storage-net`）
 
-> 上级总规格：[SPEC-route-b-prime.md](SPEC-route-b-prime.md) · 任务清单：[../tasks/todo.md](../tasks/todo.md#L343-L518)
+> 上级总规格：[SPEC-route-b-prime.md](SPEC-route-b-prime.md) · 任务清单：[../tasks/todo.md](../tasks/todo.md#L343-L517)
 > 原则：严格 YAGNI、零 CGO（`CGO_ENABLED=0`）、仅在 Task 15 引入唯一第三方 Go 依赖 `github.com/coder/websocket`；M2 交付独立验证通过的 Go 后端底座，不写一次性 JS↔Go 过渡网桥，待 M3 一次性切流。
 
 ## 1. 模块边界与目录结构
@@ -22,13 +22,13 @@ www/ui/migrate.js      (Task 16) 前端冻结写、分片上传迁移与保留�
 
 #### 2.1 `internal/crypto`
 - **零第三方依赖**，仅用 Go 标准库（`crypto/ecdsa`, `crypto/elliptic`, `crypto/sha256`, `encoding/base64`, `encoding/hex`, `compress/gzip`, `encoding/json`）。
-- **JWK P-256 与 `ActorID`**（100% 匹配 `www/storage.js:181`）：
+- **JWK P-256 与 `ActorID`**（历史对照原 `www/storage.js:181`，M3 切流后该文件已退役为 31 B 兼容占位，现由 `internal/crypto` 权威承接）：
   - `JWK`：`kty: "EC"`, `crv: "P-256"`, `x`, `y`（Base64URL 无填充，解码后各 32 字节；私钥额外含 `d`）。
   - `ActorID(pub JWK) (string, error)`：校验 `crv == "P-256"` 且坐标在曲线上，返回 `hex(sha256(fmt.Sprintf("%s:%s:%s", jwk.Crv, jwk.X, jwk.Y)))`（64 位小写十六进制）。
 - **IEEE P1363 raw 64 字节 `(r || s)` ECDSA P-256 签名与验签**（100% 匹配 WebCrypto `crypto.subtle.sign/verify`）：
   - `SignRaw(priv *ecdsa.PrivateKey, payload []byte) ([]byte, error)`：对 `sha256(payload)` 签名并定长填充输出 64 字节 `r(32B) || s(32B)`。
   - `VerifyRaw(pub *ecdsa.PublicKey, payload, sig []byte) bool`：要求 `len(sig) == 64`，直接对**原始字节流**验签，绝不重新编码或重排 JSON 键序。
-  - `VerifySignedEnvelopeBytes(rawEnvelopeJSON []byte) (EnvelopeMeta, bool)`：支持从原始 JSON 对象中按原字节提取去 `signature` 字段后的原始签名负载或直接校验 `(payloadBytes, rawSig64)`，同时校验 `actor`、`from[:16] == actor[:16]`、`len(id) == 36` 与 `ActorID(key) == actor`（与 `www/storage.js:192-206` 一致）。
+  - `VerifySignedEnvelopeBytes(rawEnvelopeJSON []byte) (EnvelopeMeta, bool)`：支持从原始 JSON 对象中按原字节提取去 `signature` 字段后的原始签名负载或直接校验 `(payloadBytes, rawSig64)`，同时校验 `actor`、`from[:16] == actor[:16]`、`len(id) == 36` 与 `ActorID(key) == actor`（历史对照原 `www/storage.js:192-206`）。
 - **归档原字节校验**（100% 匹配 `www/archive.js:139-165`）：
   - `ArchiveHash(uncompressedJSON []byte) string`：`hex(sha256(uncompressedJSON))`。
   - `VerifyArchiveGzip(gzipBytes []byte, expectedID string, expectedRawSize int) (uncompressed []byte, err error)`：流式解压并强制上限 `min(expectedRawSize, 1024*1024)` 防 gzip 炸弹，核对解压后字节长与 `ArchiveHash(uncompressed) == expectedID`。
