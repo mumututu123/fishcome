@@ -141,7 +141,7 @@ function onState(next) {
   viewStore.resetWorld(world, identity.actor);
   renderer.worldChanged(world);
   pageFrames.setActive(true); pageFrames.committed();
-  renderChat(); update();
+  renderChat(); update({ refresh: false });
 }
 function onPose({ swims, sickFishIds, receivedAt }) {
   renderer.presentSwims(world, swims, receivedAt, sickFishIds);
@@ -155,11 +155,14 @@ function onPose({ swims, sickFishIds, receivedAt }) {
 
 function updateCameraLabels() {
   syncSeaView();
+  renderCameraLabels();
+}
+function renderCameraLabels() {
   $('depthLabel').textContent = `水深 ${Math.max(0, Math.round(renderer.camera.y))} 格 · ${renderer.camera.y < CONFIG.shallow ? '浅水区' : '深水区'}`;
   $('zoomLabel').textContent = Math.round(renderer.scale * 100) + '%';
   if (selected?.kind === 'fish') $('followFish').textContent = trackedFish === selected.id ? '停止跟随' : '跟随观察';
 }
-function update() {
+function update({ refresh = true } = {}) {
   if (!identity) return;
   viewStore.bindWorld(world, identity.actor);
   const counts = viewStore.getCounts(world);
@@ -167,7 +170,8 @@ function update() {
   updateHourProgress();
   $('worldLabel').textContent = world.roots.length > 1 ? `合流之海 · ${world.roots.length} 个起源` : '新生的海';
   updateNetworkLabels();
-  updateCameraLabels();
+  if (refresh) updateCameraLabels();
+  else renderCameraLabels();
   if ($('foodDialog').open) updateFoodBrush();
   if ($('creatorDialog').open) creator?.render();
   if ($('myFishDialog').open) renderMyFishes();
