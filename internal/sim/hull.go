@@ -129,7 +129,10 @@ func compileHull(xy []CellOffset) *Hull {
 		start = end
 	}
 	move := MoveDelta{Enter: make([]CellOffset, 0, len(xy)), Leave: make([]CellOffset, 0, len(xy))}
-	turn := MoveDelta{Enter: make([]CellOffset, 0, len(xy)), Leave: make([]CellOffset, 0, len(xy))}
+	var turn MoveDelta
+	if b.Width < WorldWidth {
+		turn = MoveDelta{Enter: make([]CellOffset, 0, len(xy)), Leave: make([]CellOffset, 0, len(xy))}
+	}
 	for _, facing := range []int16{-1, 1} {
 		fi := facingIndex(int(facing))
 		oriented := make([]CellOffset, len(xy))
@@ -145,12 +148,16 @@ func compileHull(xy []CellOffset) *Hull {
 				move.Enter, move.Leave = move.Enter[:0], move.Leave[:0]
 				turn.Enter, turn.Leave = turn.Enter[:0], turn.Leave[:0]
 				pivot := facing * int16(b.MinX+b.MaxX)
+				canTurn := b.Width < WorldWidth && dx != facing
 				for _, c := range oriented {
 					if !used[CellOffset{c.X - dx, c.Y - dy}] {
 						move.Leave = append(move.Leave, c)
 					}
 					if !used[CellOffset{c.X + dx, c.Y + dy}] {
 						move.Enter = append(move.Enter, c)
+					}
+					if !canTurn {
+						continue
 					}
 					// Reflection is its own inverse. Resolve membership in the
 					// old coordinate set, but store Enter relative to the new origin.

@@ -158,6 +158,14 @@ func TestSwimHullDeltas(t *testing.T) {
 	if h.Bounds.Width != 4 || h.Bounds.Height != 3 {
 		t.Fatal(h.Bounds)
 	}
+	wide := pool.Intern([]CellOffset{{0, 0}, {WorldWidth - 1, 0}})
+	for _, facing := range wide.turnDeltas {
+		for _, delta := range facing {
+			if len(delta.Enter)+len(delta.Leave) != 0 {
+				t.Fatal("full-width bodies use full occupancy; omit their turn deltas")
+			}
+		}
+	}
 	for _, turned := range []bool{false, true} {
 		checkPoseDeltas(t, h, coords, turned)
 	}
@@ -168,6 +176,13 @@ func checkPoseDeltas(t *testing.T, h *Hull, coords []CellOffset, turned bool) {
 	for _, face := range []int{-1, 1} {
 		for dy := -1; dy <= 1; dy++ {
 			for dx := -1; dx <= 1; dx++ {
+				if turned && dx == face {
+					d := h.poseDelta(face, dx, dy, true)
+					if len(d.Enter)+len(d.Leave) != 0 {
+						t.Fatalf("unreachable forward movement after turning: facing %d, dy %d", face, dy)
+					}
+					continue
+				}
 				origin, nextFace := dx, face
 				if turned {
 					origin += face * (h.Bounds.MinX + h.Bounds.MaxX)
