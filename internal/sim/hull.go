@@ -21,6 +21,7 @@ type Hull struct {
 	Duplicate bool
 	// Indexed by facing (-1 = 0, +1 = 1) and trail code (4 is stationary).
 	MoveDeltas [2][9]MoveDelta
+	turnDeltas [2][9]MoveDelta
 	oriented   [2][]CellOffset
 	legacy     bool
 }
@@ -34,6 +35,14 @@ func facingIndex(facing int) int {
 func trailCode(dx, dy int) uint8 { return uint8((dy+1)*3 + dx + 1) }
 func (h *Hull) Delta(facing, dx, dy int) *MoveDelta {
 	return &h.MoveDeltas[facingIndex(facing)][trailCode(dx, dy)]
+}
+
+// dx and dy are the movement after the optional pivot about the body's centre.
+func (h *Hull) poseDelta(facing, dx, dy int, turned bool) *MoveDelta {
+	if turned {
+		return &h.turnDeltas[facingIndex(facing)][trailCode(dx, dy)]
+	}
+	return h.Delta(facing, dx, dy)
 }
 
 // Intern compiles each distinct coordinate multiset only once, independently
@@ -114,16 +123,23 @@ func compileHull(xy []CellOffset) *Hull {
 		h.oriented[fi] = oriented
 		for dy := int16(-1); dy <= 1; dy++ {
 			for dx := int16(-1); dx <= 1; dx++ {
-				if dx == 0 && dy == 0 {
-					continue
-				}
 				d := &h.MoveDeltas[fi][trailCode(int(dx), int(dy))]
+				turn := &h.turnDeltas[fi][trailCode(int(dx), int(dy))]
+				pivot := facing * int16(b.MinX+b.MaxX)
 				for _, c := range oriented {
 					if !used[CellOffset{c.X - dx, c.Y - dy}] {
 						d.Leave = append(d.Leave, c)
 					}
 					if !used[CellOffset{c.X + dx, c.Y + dy}] {
 						d.Enter = append(d.Enter, c)
+					}
+					// Reflection is its own inverse. Resolve membership in the
+					// old coordinate set, but store Enter relative to the new origin.
+					if !used[CellOffset{pivot + dx - c.X, c.Y - dy}] {
+						turn.Leave = append(turn.Leave, c)
+					}
+					if !used[CellOffset{pivot + dx - c.X, c.Y + dy}] {
+						turn.Enter = append(turn.Enter, CellOffset{-c.X, c.Y})
 					}
 				}
 			}
