@@ -180,6 +180,7 @@ type Node struct {
 	lastSeq, highSeq  uint64
 	resyncPending     bool
 	nextSnapshotRetry time.Time
+	pendingTail       uint64 // Highest step or advertisement seen while waiting for a baseline.
 }
 
 func NewNode(cfg Config) *Node {
@@ -709,6 +710,9 @@ func (n *Node) acceptDelta(d Delta, wire []byte, sender *peer) {
 		n.waitForSnapshotLocked()
 		resync = n.cfg.OnResync != nil
 	}
+	if n.resyncPending {
+		n.pendingTail = max(n.pendingTail, d.Seq)
+	}
 	ready := n.drainReadyLocked()
 	waiting := n.resyncPending
 	available := n.highSeq
@@ -760,6 +764,9 @@ func (n *Node) receiveHave(p *peer, wire []byte) {
 	}
 	n.seqMu.Lock()
 	defer n.seqMu.Unlock()
+	if n.resyncPending {
+		n.pendingTail = max(n.pendingTail, d.Seq)
+	}
 	if d.Seq <= n.lastSeq {
 		return
 	}
@@ -861,6 +868,7 @@ func (n *Node) evictHistoryLocked(seq uint64) {
 	}
 	clear(n.history[:])
 	clear(n.haves[:])
+	n.pendingTail = 0
 	n.highSeq = seq
 }
 
@@ -879,8 +887,13 @@ func (n *Node) ResetStream(leader string, seq uint64) {
 func (n *Node) resetSequence(leader string, seq uint64) {
 	n.deliveryMu.Lock()
 	n.seqMu.Lock()
-	if leader != "" && (n.streamLeader != leader || n.resyncPending && seq < n.lastSeq) {
-		// A confirmed rollback cannot inherit the previous baseline's buffered tail.
+	// A step received during confirmation may belong to either baseline.
+	// Discard its payload, but a current snapshot must account for it.
+	var discardedThrough uint64
+	if leader != "" && n.streamLeader == leader && n.resyncPending && seq < n.lastSeq {
+		discardedThrough = n.pendingTail
+		n.evictHistoryLocked(seq)
+	} else if leader != "" && n.streamLeader != leader {
 		n.evictHistoryLocked(seq)
 		n.streamLeader = leader
 	}
@@ -892,13 +905,16 @@ func (n *Node) resetSequence(leader string, seq uint64) {
 	// If the tail no longer fits in history, ask for a current snapshot.
 	// Forget that unreachable tail so the reply can also establish a lower
 	// baseline when the same node has become leader again.
-	request := high-seq > HistorySize
-	if request {
+	gap := high-seq > HistorySize
+	if gap {
 		n.evictHistoryLocked(seq)
 	}
-	n.resyncPending = false
+	request := gap || discardedThrough > seq
+	n.pendingTail = 0
 	if request {
 		n.waitForSnapshotLocked()
+	} else {
+		n.resyncPending = false
 	}
 	ready := n.drainReadyLocked()
 	n.seqMu.Unlock()
@@ -907,7 +923,7 @@ func (n *Node) resetSequence(leader string, seq uint64) {
 	}
 	n.deliveryMu.Unlock()
 	if request && n.cfg.OnResync != nil {
-		n.cfg.OnResync(seq+1, high)
+		n.cfg.OnResync(seq+1, max(high, discardedThrough))
 	}
 }
 

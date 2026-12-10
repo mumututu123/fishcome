@@ -690,18 +690,41 @@ func TestStreamResetDuringDeltaAdmission(t *testing.T) {
 	}
 }
 
-func TestConfirmedRollbackDropsStepsBufferedDuringConfirmation(t *testing.T) {
-	var delivered []string
-	n := NewNode(Config{ID: "node", OnDelta: func(d Delta) { delivered = append(delivered, d.ID) }})
-	defer n.Close()
-	n.ResetStream("a", 3)
-	n.AwaitSnapshot("a", 3)
-	if err := n.BroadcastDelta("earlier-step-2", 2, nil); err != nil {
-		t.Fatal(err)
-	}
-	n.ResetStream("a", 1)
-	if n.LastSequence() != 1 || len(delivered) != 0 || len(n.History(2, 2)) != 0 {
-		t.Fatal("a lower confirmed baseline inherited an ambiguous step")
+func TestConfirmedRollbackRechecksAnAmbiguousTail(t *testing.T) {
+	for _, tc := range []struct {
+		current   uint64
+		advertise bool
+	}{{1, false}, {2, false}, {1, true}, {2, true}} {
+		t.Run(fmt.Sprintf("current-%d/advertise-%t", tc.current, tc.advertise), func(t *testing.T) {
+			var delivered []string
+			requests := 0
+			n := NewNode(Config{ID: "node", HeartbeatInterval: time.Hour,
+				OnDelta:  func(d Delta) { delivered = append(delivered, d.ID) },
+				OnResync: func(_, _ uint64) { requests++ }})
+			defer n.Close()
+			n.ResetStream("a", 3)
+			n.AwaitSnapshot("a", 3)
+			if tc.advertise {
+				wire, err := encodeDelta("in-flight-step-2", 2, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n.receiveHave(&peer{}, wire)
+			} else if err := n.BroadcastDelta("in-flight-step-2", 2, nil); err != nil {
+				t.Fatal(err)
+			}
+			n.ResetStream("a", 1)
+			if n.LastSequence() != 1 || len(delivered) != 0 || len(n.History(2, 2)) != 0 {
+				t.Fatal("a lower confirmed baseline inherited an ambiguous step")
+			}
+			if pending, _, _ := n.NeedsResync(); !pending || requests != 1 {
+				t.Fatal("discarded step 2 may have followed the snapshot; request the publisher's current baseline")
+			}
+			n.ResetStream("a", tc.current)
+			if pending, _, _ := n.NeedsResync(); pending || n.LastSequence() != tc.current || requests != 1 {
+				t.Fatal("a quiet stream must settle whether step 2 was old or current")
+			}
+		})
 	}
 }
 
