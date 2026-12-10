@@ -171,14 +171,15 @@ type Node struct {
 	seen     *DedupCache
 	election *Election
 
-	deliveryMu       sync.Mutex
-	seqMu            sync.Mutex
-	streamLeader     string
-	history          [HistorySize]historyEntry
-	haves            [HistorySize]haveEntry
-	haveWake         chan struct{}
-	lastSeq, highSeq uint64
-	resyncPending    bool
+	deliveryMu        sync.Mutex
+	seqMu             sync.Mutex
+	streamLeader      string
+	history           [HistorySize]historyEntry
+	haves             [HistorySize]haveEntry
+	haveWake          chan struct{}
+	lastSeq, highSeq  uint64
+	resyncPending     bool
+	nextSnapshotRetry time.Time
 }
 
 func NewNode(cfg Config) *Node {
@@ -689,7 +690,8 @@ func (n *Node) acceptDelta(d Delta, wire []byte, sender *peer) {
 		// A step may beat its leader's snapshot. Buffer in that leader's
 		// own history and wait for the baseline before delivering anything.
 		n.evictHistoryLocked(0)
-		n.streamLeader, n.lastSeq, n.resyncPending = leader, 0, true
+		n.streamLeader, n.lastSeq = leader, 0
+		n.waitForSnapshotLocked()
 	}
 	next := n.lastSeq + 1
 	if h := &n.haves[d.Seq%HistorySize]; h.seq == d.Seq && h.id == d.ID {
@@ -704,7 +706,7 @@ func (n *Node) acceptDelta(d Delta, wire []byte, sender *peer) {
 	}
 	resync := newStream && n.cfg.OnResync != nil
 	if n.highSeq > n.lastSeq && n.highSeq-n.lastSeq > HistorySize && !n.resyncPending {
-		n.resyncPending = true
+		n.waitForSnapshotLocked()
 		resync = n.cfg.OnResync != nil
 	}
 	ready := n.drainReadyLocked()
@@ -877,7 +879,8 @@ func (n *Node) ResetStream(leader string, seq uint64) {
 func (n *Node) resetSequence(leader string, seq uint64) {
 	n.deliveryMu.Lock()
 	n.seqMu.Lock()
-	if leader != "" && n.streamLeader != leader {
+	if leader != "" && (n.streamLeader != leader || n.resyncPending && seq < n.lastSeq) {
+		// A confirmed rollback cannot inherit the previous baseline's buffered tail.
 		n.evictHistoryLocked(seq)
 		n.streamLeader = leader
 	}
@@ -894,6 +897,9 @@ func (n *Node) resetSequence(leader string, seq uint64) {
 		n.evictHistoryLocked(seq)
 	}
 	n.resyncPending = false
+	if request {
+		n.waitForSnapshotLocked()
+	}
 	ready := n.drainReadyLocked()
 	n.seqMu.Unlock()
 	for _, d := range ready {
@@ -903,6 +909,27 @@ func (n *Node) resetSequence(leader string, seq uint64) {
 	if request && n.cfg.OnResync != nil {
 		n.cfg.OnResync(seq+1, high)
 	}
+}
+
+func (n *Node) waitForSnapshotLocked() {
+	n.resyncPending = true
+	n.nextSnapshotRetry = n.cfg.Now().Add(n.cfg.LeaseTTL)
+}
+
+// ExpectSnapshot also covers a lost initial request before any step arrives.
+func (n *Node) ExpectSnapshot(leader string) {
+	n.deliveryMu.Lock()
+	defer n.deliveryMu.Unlock()
+	if leader == "" || leader != n.Leader() {
+		return
+	}
+	n.seqMu.Lock()
+	defer n.seqMu.Unlock()
+	if n.streamLeader != leader {
+		n.evictHistoryLocked(0)
+		n.streamLeader, n.lastSeq = leader, 0
+	}
+	n.waitForSnapshotLocked()
 }
 
 // AwaitSnapshot discards an ambiguous or incompatible tail and suspends
@@ -915,7 +942,7 @@ func (n *Node) AwaitSnapshot(leader string, seq uint64) {
 	if n.streamLeader == leader {
 		n.evictHistoryLocked(seq)
 		n.lastSeq = seq
-		n.resyncPending = true
+		n.waitForSnapshotLocked()
 	}
 }
 
@@ -1008,9 +1035,20 @@ func (n *Node) respondPull(p *peer, wire []byte) {
 func (n *Node) retryPull() {
 	n.seqMu.Lock()
 	from, high := n.lastSeq+1, n.highSeq
-	waiting := n.resyncPending
+	if n.resyncPending {
+		now := n.cfg.Now()
+		retry := !now.Before(n.nextSnapshotRetry)
+		if retry {
+			n.nextSnapshotRetry = now.Add(n.cfg.LeaseTTL)
+		}
+		n.seqMu.Unlock()
+		if retry && n.cfg.OnResync != nil {
+			n.cfg.OnResync(from, high)
+		}
+		return
+	}
 	n.seqMu.Unlock()
-	if waiting || from >= high || high-from >= HistorySize {
+	if from >= high || high-from >= HistorySize {
 		return
 	}
 	n.mu.Lock()

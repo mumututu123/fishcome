@@ -86,6 +86,8 @@ type Runtime struct {
 	lastLeader         string
 	streamLeader       string
 	appliedStepSeq     uint64 // Applied to World, independently of mesh delivery to the inbox.
+	snapshotConfirm    *snapshotConfirmation
+	nextLeaderSeq      uint64 // First unused baseline if this process becomes leader again.
 	reconnecting       atomic.Bool
 	reconnectWG        sync.WaitGroup
 }
@@ -429,18 +431,16 @@ func (r *Runtime) Advance(now time.Time, active bool, onlineSeconds float64) err
 		if active && r.Node.Degree() > 0 {
 			if leader := r.Node.Leader(); leader != r.lastLeader {
 				r.lastLeader = leader
-				r.streamLeader = ""
+				r.streamLeader, r.snapshotConfirm = "", nil
 				if leader == r.nodeID {
-					r.streamLeader = r.nodeID
-					r.Node.ResetStream(r.nodeID, r.Node.LastSequence())
 					_ = r.broadcastSnapshot("snapshot")
 				} else if leader != "" {
-					_ = r.broadcast("resync", "follower")
+					_ = r.requestSnapshot(leader)
 				}
 			}
 		} else if r.Node.Degree() == 0 {
 			r.lastLeader = ""
-			r.streamLeader = ""
+			r.streamLeader, r.snapshotConfirm = "", nil
 		}
 	}
 	if !active {
@@ -1034,7 +1034,8 @@ func (r *Runtime) reload() error {
 		r.Node.Close()
 		r.Node = nil
 		r.lastLeader = ""
-		r.streamLeader = ""
+		r.streamLeader, r.snapshotConfirm = "", nil
+		r.nextLeaderSeq = 0
 		r.enableMeshLocked(r.meshAddr)
 	}
 	if err = r.checkpoint(); err != nil {
@@ -1406,33 +1407,6 @@ func snapshotArchiveManifests(archives *sim.ArchiveState, histories map[string]*
 	return chunks
 }
 
-func (r *Runtime) broadcastSnapshot(kind string) error {
-	if r.Node == nil || r.Node.Degree() == 0 {
-		return nil
-	}
-	raw, err := json.Marshal(r.save())
-	if err != nil {
-		return err
-	}
-	zipped, err := sim.EncodeMeshDeltaGzip(raw)
-	if err != nil {
-		return err
-	}
-	chunks := map[string][]byte{}
-	for id := range snapshotArchiveManifests(r.Archives, r.Histories) {
-		gz, err := r.Profile.Store.GetArchiveRaw(id)
-		if err != nil {
-			return err
-		}
-		chunks[id] = gz
-	}
-	return r.broadcast(kind, struct {
-		Data   []byte            `json:"data"`
-		Seq    uint64            `json:"seq"`
-		Chunks map[string][]byte `json:"chunks,omitempty"`
-	}{zipped, r.Node.LastSequence(), chunks})
-}
-
 // Step frames carry the 64-byte P-256 public key and raw signature directly.
 // Base64 would add one third to the measured compressed mesh frame.
 func stepSignatureInput(nodeID, id string, seq uint64, payload []byte) []byte {
@@ -1451,10 +1425,13 @@ func (r *Runtime) broadcastStep(raw []byte) {
 		log.Print(err)
 		return
 	}
-	id, seq := newID(), r.Node.LastSequence()+1
+	id, seq := newID(), r.establishLeaderStream()+1
 	wire, err := r.signedStep(id, seq, zip)
 	if err == nil {
 		err = r.Node.BroadcastDelta(id, seq, wire)
+		if err == nil {
+			r.nextLeaderSeq = seq + 1
+		}
 	}
 	if err != nil {
 		log.Print(err)
@@ -1622,7 +1599,7 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 			// op or chat dropped during a leader inbox overflow is recovered.
 			return errors.Join(r.broadcastSnapshot("snapshot"), r.broadcast("resync", "leader"))
 		}
-		return r.broadcast("resync", "follower")
+		return r.requestSnapshot(r.Node.Leader())
 	}
 	if m.step {
 		// Inbound signatures were checked on admission. Leadership or the
@@ -1631,11 +1608,11 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		if len(m.d.Payload) < 168 || leader == r.nodeID || string(m.d.Payload[4:40]) != leader {
 			return nil
 		}
-		if leader != r.streamLeader || m.d.Seq <= r.appliedStepSeq {
+		if leader != r.streamLeader || r.snapshotConfirm != nil || m.d.Seq <= r.appliedStepSeq {
 			return nil
 		}
 		if m.d.Seq != r.appliedStepSeq+1 {
-			return r.broadcast("resync", "follower")
+			return r.requestSnapshot(leader)
 		}
 		old := r.World.LayoutRevision()
 		viewRev := r.TopologyRev
@@ -1652,7 +1629,7 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		}
 		if err != nil {
 			r.Node.AwaitSnapshot(leader, r.appliedStepSeq)
-			return errors.Join(err, r.broadcast("resync", "follower"))
+			return errors.Join(err, r.requestSnapshot(leader))
 		}
 		r.World = &candidate
 		if _, err = r.persist(topology, false); err != nil {
@@ -1721,11 +1698,7 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 			return r.broadcastSnapshot("snapshot")
 		}
 	case "join", "snapshot":
-		var b struct {
-			Data   []byte            `json:"data"`
-			Seq    uint64            `json:"seq"`
-			Chunks map[string][]byte `json:"chunks"`
-		}
+		var b meshSnapshot
 		if err := json.Unmarshal(envelope.Body, &b); err != nil {
 			return err
 		}
@@ -1816,25 +1789,8 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 			}
 			if !complete {
 				needJoin = true
-			} else if h.From == r.streamLeader && b.Seq < r.appliedStepSeq {
-				// Earlier snapshots still contribute branch and history records.
-				// A lower sequence can also be a new term of the same process.
-				// Confirm its current baseline before using either tail.
-				r.streamLeader = ""
-				r.Node.AwaitSnapshot(h.From, b.Seq)
-				r.meshResync.signal()
-			} else {
-				r.World = remote
-				r.order = sim.FishOrder(remote)
-				r.TopologyRev++
-				if err = r.checkpoint(); err != nil {
-					return err
-				}
-				r.lastLeader = h.From
-				r.streamLeader = h.From
-				r.appliedStepSeq = b.Seq
-				r.Node.ResetStream(h.From, b.Seq)
-				r.publish(true, nil)
+			} else if err = r.installLeaderSnapshot(h.From, b, &saved); err != nil {
+				return err
 			}
 		}
 		if h.Actor != "" {
@@ -1868,7 +1824,9 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 			return nil
 		}
 		if r.Node.IsLeader() {
-			return r.broadcastSnapshot("snapshot")
+			var request snapshotRequest
+			_ = json.Unmarshal(envelope.Body, &request) // Legacy peers send the string "follower".
+			return r.sendSnapshot("snapshot", request.Confirm)
 		}
 	}
 	return nil

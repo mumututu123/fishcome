@@ -690,6 +690,47 @@ func TestStreamResetDuringDeltaAdmission(t *testing.T) {
 	}
 }
 
+func TestConfirmedRollbackDropsStepsBufferedDuringConfirmation(t *testing.T) {
+	var delivered []string
+	n := NewNode(Config{ID: "node", OnDelta: func(d Delta) { delivered = append(delivered, d.ID) }})
+	defer n.Close()
+	n.ResetStream("a", 3)
+	n.AwaitSnapshot("a", 3)
+	if err := n.BroadcastDelta("earlier-step-2", 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	n.ResetStream("a", 1)
+	if n.LastSequence() != 1 || len(delivered) != 0 || len(n.History(2, 2)) != 0 {
+		t.Fatal("a lower confirmed baseline inherited an ambiguous step")
+	}
+}
+
+func TestSnapshotRetryStopsOnAQuietConnectionAfterBaseline(t *testing.T) {
+	now := time.Unix(1000, 0)
+	requests := 0
+	n := NewNode(Config{ID: "node", Now: func() time.Time { return now }, HeartbeatInterval: time.Hour,
+		OnResync: func(_, _ uint64) { requests++ }})
+	defer n.Close()
+	n.ResetStream("leader", 1)
+	n.AwaitSnapshot("leader", 1)
+	n.retryPull()
+	if requests != 0 {
+		t.Fatal("retry fired immediately")
+	}
+	now = now.Add(LeaseTTL)
+	n.retryPull()
+	n.retryPull()
+	if requests != 1 {
+		t.Fatalf("expected one retry, got %d", requests)
+	}
+	n.ResetStream("leader", 1)
+	now = now.Add(LeaseTTL)
+	n.retryPull()
+	if requests != 1 {
+		t.Fatalf("retry continued after installation: %d", requests)
+	}
+}
+
 func TestRejectedStepIsNotReplayedByNextSnapshot(t *testing.T) {
 	var delivered []string
 	n := NewNode(Config{ID: "node", OnDelta: func(d Delta) { delivered = append(delivered, d.ID) }})
