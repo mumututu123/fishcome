@@ -288,6 +288,11 @@ test('settled fish reuse the drawn vertices and painted targets until pose, came
     assert.equal(retained.cells[0], 'a');
     assert.deepEqual([...retained.coordinates.slice(0, 3)], [120, 100, 10]);
     assert.deepEqual(hit(121, 7), { kind: 'fish', id: 'f' });
+    const moved = draw(7.5, { camera: { x: 14, y: 20 } });
+    assert.notDeepEqual(moved, first);
+    assert.deepEqual(hit(81, 7.5), { kind: 'fish', id: 'f' });
+    assert.equal(hit(121, 7.5), null);
+    assert.deepEqual(hit(121, 7), { kind: 'fish', id: 'f' });
     world.fishes.f.x += 4;
     cache.refreshPoses(world);
     assert.notDeepEqual(draw(8), first);
