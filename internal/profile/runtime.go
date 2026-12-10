@@ -85,6 +85,7 @@ type Runtime struct {
 	wasOnline          bool
 	lastLeader         string
 	streamLeader       string
+	appliedStepSeq     uint64 // Applied to World, independently of mesh delivery to the inbox.
 	reconnecting       atomic.Bool
 	reconnectWG        sync.WaitGroup
 }
@@ -426,13 +427,14 @@ func (r *Runtime) Advance(now time.Time, active bool, onlineSeconds float64) err
 			r.startReconnectKnownLocked()
 		}
 		if active && r.Node.Degree() > 0 {
-			if leader := r.Node.Leader(); leader != "" && leader != r.lastLeader {
+			if leader := r.Node.Leader(); leader != r.lastLeader {
 				r.lastLeader = leader
-				if r.Node.IsLeader() {
+				r.streamLeader = ""
+				if leader == r.nodeID {
 					r.streamLeader = r.nodeID
-					r.Node.ResetStream(r.Node.LastSequence())
+					r.Node.ResetStream(r.nodeID, r.Node.LastSequence())
 					_ = r.broadcastSnapshot("snapshot")
-				} else {
+				} else if leader != "" {
 					_ = r.broadcast("resync", "follower")
 				}
 			}
@@ -1032,6 +1034,7 @@ func (r *Runtime) reload() error {
 		r.Node.Close()
 		r.Node = nil
 		r.lastLeader = ""
+		r.streamLeader = ""
 		r.enableMeshLocked(r.meshAddr)
 	}
 	if err = r.checkpoint(); err != nil {
@@ -1130,27 +1133,16 @@ func (r *Runtime) enableMeshLocked(addr string) {
 	if strings.Contains(addr, "?profile=") && r.Identity.Actor != "" {
 		advertisedAddr = addr + "&actor=" + r.Identity.Actor
 	}
-	var nodePtr atomic.Pointer[mesh.Node]
-	node := mesh.NewNode(mesh.Config{ID: r.nodeID, Addr: advertisedAddr, Dial: func(ctx context.Context, p mesh.PeerInfo) (*mesh.Conn, error) {
+	localID := r.nodeID
+	r.Node = mesh.NewNode(mesh.Config{ID: localID, Addr: advertisedAddr, Dial: func(ctx context.Context, p mesh.PeerInfo) (*mesh.Conn, error) {
 		address, err := localMeshAddr(ctx, p.Addr)
 		if err != nil {
 			return nil, err
 		}
 		return mesh.DialUpgrade(ctx, address)
-	}, ValidateDelta: func(d mesh.Delta) bool {
-		if len(d.Payload) < 168 || string(d.Payload[:4]) != "FCS1" {
-			return false
-		}
-		senderNodeID := string(d.Payload[4:40])
-		if cur := nodePtr.Load(); cur != nil {
-			if leader := cur.Leader(); leader != "" && senderNodeID != leader {
-				return false
-			}
-		}
-		return true
+	}, ValidateDelta: func(d mesh.Delta, leader string) bool {
+		return leader != localID && validLeaderStep(d, leader)
 	}, OnPeer: func() { enqueue(meshMessage{join: true}) }, OnDelta: func(d mesh.Delta) { enqueue(meshMessage{d: d, step: true}) }, OnSync: func(d mesh.Delta) { enqueue(meshMessage{d: d}) }, OnResync: func(_, _ uint64) { resync.signal() }})
-	nodePtr.Store(node)
-	r.Node = node
 	go func() {
 		defer close(done)
 		handle := func(m meshMessage) {
@@ -1460,18 +1452,26 @@ func (r *Runtime) broadcastStep(raw []byte) {
 		return
 	}
 	id, seq := newID(), r.Node.LastSequence()+1
-	sig, err := fishcrypto.SignRaw(r.secret, stepSignatureInput(r.nodeID, id, seq, zip))
+	wire, err := r.signedStep(id, seq, zip)
+	if err == nil {
+		err = r.Node.BroadcastDelta(id, seq, wire)
+	}
 	if err != nil {
 		log.Print(err)
-		return
+	}
+}
+func (r *Runtime) signedStep(id string, seq uint64, zip []byte) ([]byte, error) {
+	sig, err := fishcrypto.SignRaw(r.secret, stepSignatureInput(r.nodeID, id, seq, zip))
+	if err != nil {
+		return nil, err
 	}
 	x, err := base64.RawURLEncoding.DecodeString(r.Identity.Pub.X)
 	if err != nil {
-		return
+		return nil, err
 	}
 	y, err := base64.RawURLEncoding.DecodeString(r.Identity.Pub.Y)
 	if err != nil {
-		return
+		return nil, err
 	}
 	wire := make([]byte, 0, 168+len(zip))
 	wire = append(wire, "FCS1"...)
@@ -1480,35 +1480,20 @@ func (r *Runtime) broadcastStep(raw []byte) {
 	wire = append(wire, y...)
 	wire = append(wire, sig...)
 	wire = append(wire, zip...)
-	if err = r.Node.BroadcastDelta(id, seq, wire); err != nil {
-		log.Print(err)
-	}
+	return wire, nil
 }
-func (r *Runtime) verifiedStep(d mesh.Delta) ([]byte, error) {
+func validLeaderStep(d mesh.Delta, leader string) bool {
 	b := d.Payload
-	if len(b) < 168 || string(b[:4]) != "FCS1" {
-		return nil, errors.New("invalid signed step frame")
+	if len(b) < 168 || string(b[:4]) != "FCS1" || string(b[4:40]) != leader {
+		return false
 	}
 	jwk := fishcrypto.JWK{Kty: "EC", Crv: "P-256", X: base64.RawURLEncoding.EncodeToString(b[40:72]), Y: base64.RawURLEncoding.EncodeToString(b[72:104])}
 	actor, err := fishcrypto.ActorID(jwk)
-	if err != nil {
-		return nil, err
-	}
-	nodeID := string(b[4:40])
-	if !strings.HasPrefix(nodeID, actor[:16]+"-") {
-		return nil, errors.New("mesh node identity mismatch")
-	}
-	if nodeID == r.nodeID || nodeID != r.Node.Leader() {
-		return nil, nil
+	if err != nil || !strings.HasPrefix(leader, actor[:16]+"-") {
+		return false
 	}
 	key, err := fishcrypto.ParsePublicKeyJWK(jwk)
-	if err != nil {
-		return nil, err
-	}
-	if !fishcrypto.VerifyRaw(key, stepSignatureInput(nodeID, d.ID, d.Seq, b[168:]), b[104:168]) {
-		return nil, errors.New("invalid step signature")
-	}
-	return sim.DecodeMeshDeltaGzip(b[168:])
+	return err == nil && fishcrypto.VerifyRaw(key, stepSignatureInput(leader, d.ID, d.Seq, b[168:]), b[104:168])
 }
 func (r *Runtime) broadcastCommand(kind string, body any) {
 	if err := r.broadcast(kind, body); err != nil {
@@ -1640,11 +1625,16 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		return r.broadcast("resync", "follower")
 	}
 	if m.step {
-		raw, err := r.verifiedStep(m.d)
-		if err != nil {
-			return err
+		// Inbound signatures were checked on admission. Leadership or the
+		// snapshot baseline may have changed while this step was queued.
+		leader := r.Node.Leader()
+		if len(m.d.Payload) < 168 || leader == r.nodeID || string(m.d.Payload[4:40]) != leader {
+			return nil
 		}
-		if raw == nil {
+		if leader != r.streamLeader || m.d.Seq > r.appliedStepSeq+1 {
+			return r.broadcast("resync", "follower")
+		}
+		if m.d.Seq <= r.appliedStepSeq {
 			return nil
 		}
 		old := r.World.LayoutRevision()
@@ -1652,22 +1642,23 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		oldOrder := r.order
 		prior := sim.CapturePoses(r.World, oldOrder)
 		candidate := *r.World
-		if err = sim.ApplyStepDelta(&candidate, raw); err != nil {
-			return r.broadcast("resync", nil)
+		raw, err := sim.DecodeMeshDeltaGzip(m.d.Payload[168:])
+		if err == nil {
+			err = sim.ApplyStepDelta(&candidate, raw)
 		}
 		topology := old != candidate.LayoutRevision() || len(r.World.Ops) != len(candidate.Ops) || len(r.World.Chats) != len(candidate.Chats)
-		if topology {
-			if err = sim.ValidateRemoteWorld(r.World, &candidate, sim.MergeOptions{Now: r.now, Archives: r.Archives}); err != nil {
-				return err
-			}
+		if err == nil && topology {
+			err = sim.ValidateRemoteWorld(r.World, &candidate, sim.MergeOptions{Now: r.now, Archives: r.Archives})
+		}
+		if err != nil {
+			r.Node.RejectStep(leader, r.appliedStepSeq)
+			return errors.Join(err, r.broadcast("resync", "follower"))
 		}
 		r.World = &candidate
 		if _, err = r.persist(topology, false); err != nil {
 			return err
 		}
-		if r.Node != nil && m.d.Seq > r.Node.LastSequence() {
-			r.Node.ResetSequence(m.d.Seq)
-		}
+		r.appliedStepSeq = m.d.Seq
 		topology = r.TopologyRev != viewRev
 		trails := poseTrailsForOrder(r.World, oldOrder, prior, r.order, sim.PoseTrails(r.World, oldOrder, prior))
 		r.publish(topology, trails)
@@ -1824,20 +1815,16 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 				}
 			}
 			if complete {
-				leaderChanged := r.streamLeader != h.From
 				r.World = remote
 				r.order = sim.FishOrder(remote)
 				r.TopologyRev++
-				r.lastLeader = h.From
-				r.streamLeader = h.From
 				if err = r.checkpoint(); err != nil {
 					return err
 				}
-				if leaderChanged {
-					r.Node.ResetStream(b.Seq)
-				} else {
-					r.Node.ResetSequence(b.Seq)
-				}
+				r.lastLeader = h.From
+				r.streamLeader = h.From
+				r.appliedStepSeq = b.Seq
+				r.Node.ResetStream(h.From, b.Seq)
 				r.publish(true, nil)
 			} else {
 				needJoin = true

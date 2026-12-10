@@ -660,12 +660,12 @@ func TestRuntimeMeshOverflowRequestsFullResync(t *testing.T) {
 	// An explicit mesh history gap from the active leader while the queue is
 	// still full must also retain the wake; the authoritative snapshot must
 	// reset that sequence.
-	leaderPubX, _ := base64.RawURLEncoding.DecodeString(leader.Identity.Pub.X)
-	leaderPubY, _ := base64.RawURLEncoding.DecodeString(leader.Identity.Pub.Y)
-	leaderGap := append([]byte("FCS1"+leader.nodeID), leaderPubX...)
-	leaderGap = append(leaderGap, leaderPubY...)
-	leaderGap = append(leaderGap, make([]byte, 64)...)
-	if err = leader.Node.BroadcastDelta(newID(), leader.Node.LastSequence()+mesh.HistorySize+1, leaderGap); err != nil {
+	gapID, gapSeq := newID(), leader.Node.LastSequence()+mesh.HistorySize+1
+	leaderGap, err := leader.signedStep(gapID, gapSeq, nil)
+	if err == nil {
+		err = leader.Node.BroadcastDelta(gapID, gapSeq, leaderGap)
+	}
+	if err != nil {
 		follower.mu.Unlock()
 		t.Fatal(err)
 	}
@@ -879,6 +879,8 @@ func TestRuntimeTopologyTickPreservesSwimTrails(t *testing.T) {
 	ch, unsub := r.Subscribe()
 	defer unsub()
 	<-ch // initial snapshot
+	order := sim.FishOrder(r.World)
+	before := sim.CapturePoses(r.World, order)
 	if err = r.Advance(now.Add(500*time.Millisecond), true, 0.5); err != nil {
 		t.Fatal(err)
 	}
@@ -887,15 +889,17 @@ func TestRuntimeTopologyTickPreservesSwimTrails(t *testing.T) {
 		t.Fatalf("expected topology state and pose frame on step 1, got state=%d pose=%d", len(u.State), len(u.Pose))
 	}
 	count := int(binary.LittleEndian.Uint32(u.Pose[21:25]))
-	sawTrail := false
-	for j := 0; j < count; j++ {
-		if u.Pose[25+j*16+13] != 4 {
-			sawTrail = true
-			break
-		}
+	want := sim.PoseTrails(r.World, order, before)
+	if !slices.ContainsFunc(want, func(trail uint8) bool { return trail != 4 }) {
+		t.Fatal("fixture must exercise real fish movement during the topology change")
 	}
-	if !sawTrail {
-		t.Fatal("topology tick dropped deterministic fish swim trail")
+	if count != len(order) || len(u.Pose) != 25+16*count {
+		t.Fatalf("invalid pose frame for %d fish", len(order))
+	}
+	for i, id := range order {
+		if got := u.Pose[25+i*16+13]; got != want[i] {
+			t.Errorf("topology frame lost movement of %s: trail %d, want %d", id, got, want[i])
+		}
 	}
 }
 
@@ -906,23 +910,21 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	defer a.Close()
 	b := openRegressionRuntime(t, m, "node-b", now)
 	defer b.Close()
-	a.EnableMesh("node-a-addr")
-	b.EnableMesh("node-b-addr")
 	leader, follower := a, b
-	if b.nodeID < a.nodeID {
-		leader, follower = b, a
-	}
+	// Drive snapshots explicitly so automatic join replies cannot race the
+	// handoff under test. Only the sending node is eligible for election.
+	peer := mesh.NewNode(mesh.Config{ID: leader.nodeID, Online: true})
+	defer peer.Close()
+	follower.EnableMesh("node-b-addr")
 	c1, c2 := net.Pipe()
 	attachErr := make(chan error, 1)
-	go func() { attachErr <- leader.Node.Attach(context.Background(), mesh.NewConn(c1)) }()
+	go func() { attachErr <- peer.Attach(context.Background(), mesh.NewConn(c1)) }()
 	if err := follower.Node.Attach(context.Background(), mesh.NewConn(c2)); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-attachErr; err != nil {
 		t.Fatal(err)
 	}
-	leader.Node.SetOnline(true)
-	follower.Node.SetOnline(true)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && follower.Node.Leader() != leader.nodeID {
 		time.Sleep(10 * time.Millisecond)
@@ -936,6 +938,7 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	// the new leader before the new leader's seq=1 snapshot arrives.
 	follower.mu.Lock()
 	follower.streamLeader = "old-leader"
+	follower.appliedStepSeq = 12
 	follower.lastLeader = leader.nodeID
 	if err := follower.Node.BroadcastDelta("old-1", 1, []byte("old1")); err != nil {
 		follower.mu.Unlock()
@@ -969,29 +972,73 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	envID := newID()
-	snapRaw, err := leader.signEnvelope("snapshot", envID, struct {
-		Data []byte `json:"data"`
-		Seq  uint64 `json:"seq"`
-	}{Data: zipped, Seq: 1})
+	applySnapshot := func(seq uint64) {
+		t.Helper()
+		id := newID()
+		raw, err := leader.signEnvelope("snapshot", id, struct {
+			Data []byte `json:"data"`
+			Seq  uint64 `json:"seq"`
+		}{Data: zipped, Seq: seq})
+		if err == nil {
+			err = follower.receiveMesh(meshMessage{d: mesh.Delta{ID: id, Payload: raw}})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The last step from the new leader can arrive before its snapshot.
+	// With no subsequent traffic it must still reach the follower's World.
+	leader.tracker, err = sim.NewDeltaTracker(leader.World)
 	if err != nil {
 		t.Fatal(err)
 	}
-	follower.mu.Lock()
-	err = follower.receiveMesh(meshMessage{d: mesh.Delta{ID: envID, Payload: snapRaw}})
-	follower.mu.Unlock()
+	leader.World.Step(now.Add(500 * time.Millisecond).UnixMilli())
+	rawStep, err := leader.persist(false, false)
 	if err != nil {
-		t.Fatalf("receiveMesh snapshot failed: %v", err)
+		t.Fatal(err)
 	}
+	compressed, err := sim.EncodeMeshDeltaGzip(rawStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := newID()
+	wire, err := leader.signedStep(id, 2, compressed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := mesh.Delta{ID: id, Seq: 2, Payload: wire}
+	if validLeaderStep(step, "") || validLeaderStep(step, follower.nodeID) || !validLeaderStep(step, leader.nodeID) {
+		t.Fatal("only the elected sender's signed step may enter mesh history")
+	}
+	step.Seq++
+	if validLeaderStep(step, leader.nodeID) {
+		t.Fatal("admission must verify the signature for this sequence")
+	}
+	if err = peer.BroadcastDelta(id, 2, wire); err != nil {
+		t.Fatal(err)
+	}
+	waitRegressionMesh(t, func() bool {
+		history := follower.Node.History(2, 2)
+		return len(history) == 1 && history[0].ID == id
+	})
+	install := func() {
+		follower.mu.Lock()
+		defer follower.mu.Unlock()
+		applySnapshot(1)
+	}
+	install()
 	if len(follower.Node.History(3, 3)) != 0 {
 		t.Fatal("ResetStream did not evict stale seq=3 when Advance had already updated lastLeader")
 	}
-	follower.mu.Lock()
-	gotStreamLeader := follower.streamLeader
-	follower.mu.Unlock()
-	if gotStreamLeader != leader.nodeID {
-		t.Fatalf("streamLeader = %q, want %q", gotStreamLeader, leader.nodeID)
+	caughtUp := func() bool {
+		follower.mu.Lock()
+		defer follower.mu.Unlock()
+		return follower.streamLeader == leader.nodeID && follower.appliedStepSeq == 2 && follower.World.Tick == leader.World.Tick
 	}
+	waitRegressionMesh(t, caughtUp)
+	// A delayed snapshot on this same stream must also replay the tail.
+	install()
+	waitRegressionMesh(t, caughtUp)
 }
 
 func openRegressionRuntime(t *testing.T, m *Manager, id string, now time.Time) *Runtime {
