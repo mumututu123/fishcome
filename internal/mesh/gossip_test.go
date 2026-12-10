@@ -698,7 +698,7 @@ func TestRejectedStepIsNotReplayedByNextSnapshot(t *testing.T) {
 	if err := n.BroadcastDelta("wrong-base", 2, nil); err != nil {
 		t.Fatal(err)
 	}
-	n.RejectStep("leader", 1)
+	n.AwaitSnapshot("leader", 1)
 	n.ResetStream("leader", 1)
 	if err := n.BroadcastDelta("correct-base", 2, nil); err != nil {
 		t.Fatal(err)

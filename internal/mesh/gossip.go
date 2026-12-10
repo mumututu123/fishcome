@@ -905,16 +905,16 @@ func (n *Node) resetSequence(leader string, seq uint64) {
 	}
 }
 
-// RejectStep drops the incompatible tail when a delivered step cannot be
-// applied to the consumer's world. A fresh snapshot resumes delivery.
-func (n *Node) RejectStep(leader string, applied uint64) {
+// AwaitSnapshot discards an ambiguous or incompatible tail and suspends
+// delivery until the consumer installs a fresh baseline.
+func (n *Node) AwaitSnapshot(leader string, seq uint64) {
 	n.deliveryMu.Lock()
 	defer n.deliveryMu.Unlock()
 	n.seqMu.Lock()
 	defer n.seqMu.Unlock()
 	if n.streamLeader == leader {
-		n.evictHistoryLocked(applied)
-		n.lastSeq = applied
+		n.evictHistoryLocked(seq)
+		n.lastSeq = seq
 		n.resyncPending = true
 	}
 }

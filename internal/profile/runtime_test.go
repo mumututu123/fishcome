@@ -913,7 +913,12 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	leader, follower := a, b
 	// Drive snapshots explicitly so automatic join replies cannot race the
 	// handoff under test. Only the sending node is eligible for election.
-	peer := mesh.NewNode(mesh.Config{ID: leader.nodeID, Online: true})
+	requests := make(chan struct{}, 16)
+	peer := mesh.NewNode(mesh.Config{ID: leader.nodeID, Online: true, OnSync: func(d mesh.Delta) {
+		if h, ok := fishcrypto.VerifyEnvelopeJSON(d.Payload); ok && h.Kind == "resync" {
+			requests <- struct{}{}
+		}
+	}})
 	defer peer.Close()
 	follower.EnableMesh("node-b-addr")
 	c1, c2 := net.Pipe()
@@ -972,13 +977,15 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	applySnapshot := func(seq uint64) {
+	install := func(seq uint64, data []byte) {
 		t.Helper()
 		id := newID()
 		raw, err := leader.signEnvelope("snapshot", id, struct {
 			Data []byte `json:"data"`
 			Seq  uint64 `json:"seq"`
-		}{Data: zipped, Seq: seq})
+		}{Data: data, Seq: seq})
+		follower.mu.Lock()
+		defer follower.mu.Unlock()
 		if err == nil {
 			err = follower.receiveMesh(meshMessage{d: mesh.Delta{ID: id, Payload: raw}})
 		}
@@ -1021,12 +1028,7 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 		history := follower.Node.History(2, 2)
 		return len(history) == 1 && history[0].ID == id
 	})
-	install := func() {
-		follower.mu.Lock()
-		defer follower.mu.Unlock()
-		applySnapshot(1)
-	}
-	install()
+	install(1, zipped)
 	if len(follower.Node.History(3, 3)) != 0 {
 		t.Fatal("ResetStream did not evict stale seq=3 when Advance had already updated lastLeader")
 	}
@@ -1036,9 +1038,42 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 		return follower.streamLeader == leader.nodeID && follower.appliedStepSeq == 2 && follower.World.Tick == leader.World.Tick
 	}
 	waitRegressionMesh(t, caughtUp)
-	// A delayed snapshot on this same stream must also replay the tail.
-	install()
-	waitRegressionMesh(t, caughtUp)
+	// A lower snapshot from the same process could be delayed, or the
+	// node could have been re-elected. Ask the sender even if no steps follow.
+	latest, err := json.Marshal(leader.save())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := sim.EncodeMeshDeltaGzip(latest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, confirmedSeq := range []uint64{3, 1} {
+		install(3, current) // Sequence 3 is known only from a snapshot.
+		for len(requests) > 0 {
+			<-requests
+		}
+		install(1, zipped)
+		if len(follower.Node.History(2, 2)) != 0 {
+			t.Fatal("a possible new term must not replay the old term's step 2")
+		}
+		select {
+		case <-requests:
+		case <-time.After(2 * time.Second):
+			t.Fatal("no request for a current snapshot after an ambiguous rollback")
+		}
+		wantTick, reply := leader.World.Tick, current
+		if confirmedSeq == 1 {
+			wantTick, reply = now.UnixMilli(), zipped
+		}
+		install(confirmedSeq, reply)
+		follower.mu.Lock()
+		gotTick, gotSeq := follower.World.Tick, follower.appliedStepSeq
+		follower.mu.Unlock()
+		if gotTick != wantTick || gotSeq != confirmedSeq || follower.Node.LastSequence() != confirmedSeq {
+			t.Fatalf("current snapshot confirmed %d/%d, follower has %d/%d", wantTick, confirmedSeq, gotTick, gotSeq)
+		}
+	}
 }
 
 func openRegressionRuntime(t *testing.T, m *Manager, id string, now time.Time) *Runtime {

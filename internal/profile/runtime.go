@@ -1631,11 +1631,11 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		if len(m.d.Payload) < 168 || leader == r.nodeID || string(m.d.Payload[4:40]) != leader {
 			return nil
 		}
-		if leader != r.streamLeader || m.d.Seq > r.appliedStepSeq+1 {
-			return r.broadcast("resync", "follower")
-		}
-		if m.d.Seq <= r.appliedStepSeq {
+		if leader != r.streamLeader || m.d.Seq <= r.appliedStepSeq {
 			return nil
+		}
+		if m.d.Seq != r.appliedStepSeq+1 {
+			return r.broadcast("resync", "follower")
 		}
 		old := r.World.LayoutRevision()
 		viewRev := r.TopologyRev
@@ -1651,7 +1651,7 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 			err = sim.ValidateRemoteWorld(r.World, &candidate, sim.MergeOptions{Now: r.now, Archives: r.Archives})
 		}
 		if err != nil {
-			r.Node.RejectStep(leader, r.appliedStepSeq)
+			r.Node.AwaitSnapshot(leader, r.appliedStepSeq)
 			return errors.Join(err, r.broadcast("resync", "follower"))
 		}
 		r.World = &candidate
@@ -1814,7 +1814,16 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 					complete = false
 				}
 			}
-			if complete {
+			if !complete {
+				needJoin = true
+			} else if h.From == r.streamLeader && b.Seq < r.appliedStepSeq {
+				// Earlier snapshots still contribute branch and history records.
+				// A lower sequence can also be a new term of the same process.
+				// Confirm its current baseline before using either tail.
+				r.streamLeader = ""
+				r.Node.AwaitSnapshot(h.From, b.Seq)
+				r.meshResync.signal()
+			} else {
 				r.World = remote
 				r.order = sim.FishOrder(remote)
 				r.TopologyRev++
@@ -1826,8 +1835,6 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 				r.appliedStepSeq = b.Seq
 				r.Node.ResetStream(h.From, b.Seq)
 				r.publish(true, nil)
-			} else {
-				needJoin = true
 			}
 		}
 		if h.Actor != "" {
