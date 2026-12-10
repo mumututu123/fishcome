@@ -49,6 +49,12 @@ jobs:
           persist-credentials: false
       - run: ./tests/release-workflow.ps1
         shell: pwsh
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Validate workflow and action files
+        run: node --test tests/workflow-config.test.mjs
 
   verify:
     needs: changes
