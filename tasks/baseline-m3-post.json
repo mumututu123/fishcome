@@ -404,7 +404,7 @@
           }
         }
       ],
-      "notes": "Static warm-cache timings are synchronous extraction + WebGL2 draw submission only. Dynamic frames report synchronous submit, gl.finish() wait, and elapsed time through GPU completion separately; historical pose frames also report frozen pose application, swim map preparation and revision rebuild; Go step timing is measured separately. No metric includes compositor presentation.",
+      "notes": "Static warm-cache timings are synchronous extraction and WebGL2 draw submission. Historical finishWaitMs and gpuCompletedMs were timed through the return of Chromium WebGL finish(), which flushes queued work. Framebuffer completion was unverified in this baseline. Dynamic frames also report pose application, swim map preparation and revision rebuild. Go step timing is measured separately. No metric includes compositor presentation.",
       "staticGateMsExclusive": 2,
       "resultCount": 15,
       "passed": 15

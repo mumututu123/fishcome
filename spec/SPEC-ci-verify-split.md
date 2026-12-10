@@ -139,7 +139,7 @@ README.md / spec/SPEC-route-b-prime.md / tasks/test-coverage-map.md  # 同步文
      - 静态 2D 3 组 `[dpr, scale]`（`[1.5, 1]`、`[1.5, .4]`、`[2, .4]`）循环（`:533-558`）：功能模式设 `totalFrames = 4, warmup = 1`（产出 3 个有效样本），统一用 `summarize()` 计算百分位（淘汰硬编码 `samples[24]`/`samples[47]`）；保留 `noError(r.gl)` 与确定性 `maxDrawCalls <= 8` 断言；仅跳过 `staticP50BudgetMs`/`staticP95BudgetMs` 墙钟断言。
      - 3D 1080p 插值循环（`:630-655`）：功能模式设 `totalFrames = 4, warmup = 1`，保留 `noError(r.gl)`、`r.scene3d?.terrainBuildCount === 1`，仅跳过墙钟断言。
      - 动态历史回放循环（`:660-733`，`dpr = 1.5` 与 `2`）：功能模式设 `steadyTotal = 4, steadyWarmup = 1`（3 个有效插值帧）与 `liveTotal = 3`（3 个连续版本重建步），完整保留全部 6 项确定性断言（`swims.size > 0`、`oldPose !== newPose`、每步 `previousStatics !== snapshot.fishGlyphPalette`、`liveSwimmers.some(c => c > 0)`、`fishCount === 5006`、`noError(r.gl)`）。
-   - 两种模式均输出每个渲染阶段实际的 `GL_RENDERER`（标明是否 SwiftShader 软件渲染）、`submitMs`、`finishWaitMs` 与观测帧率，绝不将 `submitMs` 混称为真实屏幕帧时。
+   - 两种模式都记录实际渲染器、提交耗时（`submitMs`）和观测帧率。每帧提交后同步读回一个像素，再开始测下一帧。`finishWaitMs` 包含等待绘制结果和读回的耗时，`gpuCompletedMs` 计到读回返回为止。屏幕合成和显示耗时另计。
    - 完整保留 `verifyApp(browser)` 与全部 9 项独立功能子测试。
 
 2. **`tests/browser-frame-rate.cjs`（Windows 软绘去抖）**：

@@ -326,11 +326,14 @@ async function main() {
       };
       const view = { width: 320, height: 160, camera: { x: 10, y: 20 }, cell: 20, scale: 1, dpr: 1, monument: null };
       const renderer = options => new WebGL2Renderer(document.createElement('canvas'), options);
-      const pixel = (r, x, y) => {
-        const out = new Uint8Array(4);
-        r.gl.readPixels(x, r.canvas.height - 1 - y, 1, 1, r.gl.RGBA, r.gl.UNSIGNED_BYTE, out);
-        return [...out];
+      const sample = new Uint8Array(4);
+      // A synchronous read from the rendered framebuffer drains preceding draws.
+      // Chromium implements WebGL finish() as a flush, so it cannot isolate frames.
+      const readPixel = (gl, x = 0, y = 0) => {
+        gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+        return sample;
       };
+      const pixel = (r, x, y) => [...readPixel(r.gl, x, r.canvas.height - 1 - y)];
       const summarize = samples => {
         check(samples.length > 0 && samples.every(Number.isFinite), 'Invalid timing samples');
         const sorted = [...samples].sort((a, b) => a - b);
@@ -427,6 +430,23 @@ async function main() {
           const over = pixel(r, 170, 90); check(over[2] > covered[2] + 100, `Preview glyph hidden: ${over}`);
           r.draw(view);
           check(pixel(r, 170, 90).every((v, i) => v === background[i]), 'Opaque background did not replace a previously painted glyph');
+          // A partially visible first or last band must cover the previous
+          // framebuffer just as completely as a full-screen opaque base.
+          const gl = r.gl;
+          for (const y of [-25, -.375, 7.625, 35]) {
+            const state = { ...view, width: 83, height: 65, dpr: 1.5, cell: 7.5, worldDepth: 7, camera: { x: 10, y } };
+            r.resize(state);
+            const drawOver = (red, green, blue) => {
+              gl.clearColor(red, green, blue, 1);
+              gl.clear(gl.COLOR_BUFFER_BIT);
+              r.draw(state);
+              const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+              gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+              return pixels;
+            };
+            const reference = drawOver(4 / 255, 18 / 255, 31 / 255);
+            check(drawOver(1, 0, 1).every((v, i) => v === reference[i]), `Background left an uncovered pixel at y=${y}`);
+          }
           noError(r.gl);
         } finally { r.dispose(); }
       });
@@ -523,7 +543,7 @@ async function main() {
           const start = performance.now();
           r.draw({ ...state, sceneCells });
           const submitted = performance.now();
-          gl.finish();
+          readPixel(gl);
           const completed = performance.now();
           const stats = r.stats();
           check(stats.glyphs === count, `Not all unique glyphs submitted: ${JSON.stringify(stats)}`);
@@ -569,7 +589,7 @@ async function main() {
               const snapshot = cache.extract(data, { ...state, now: data.tick + i * 4 }, { revision: data.tick });
               r.draw(snapshot, i * 4);
               const submitted = performance.now();
-              r.gl.finish();
+              readPixel(r.gl);
               const completed = performance.now();
               if (i >= warmup) {
                 samples.push(submitted - t); finishWait.push(completed - submitted); frameTimes.push(at); calls.push(r.stats().drawCalls);
@@ -661,7 +681,7 @@ async function main() {
             const start = performance.now();
             r.draw(snapshot, i * 16);
             const submitted = performance.now();
-            r.gl.finish();
+            readPixel(r.gl);
             if (i >= warmup) { submit.push(submitted - start); finish.push(performance.now() - start); frameTimes.push(at); calls.push(r.stats().drawCalls); }
           }
           const timing = { fish: 5006, width: 1920, height: 1080, dpr: 1.5, scale: .4, ...rendererInfo(r.gl),
@@ -709,7 +729,7 @@ async function main() {
               const start = performance.now(), snapshot = extract(progress), rebuilt = performance.now();
               r.draw(snapshot);
               const submitted = performance.now();
-              r.gl.finish();
+              readPixel(r.gl);
               const completed = performance.now();
               return { at, snapshot, timing: { cacheExtractionMs: rebuilt - start, drawSubmitMs: submitted - rebuilt,
                 frameSubmitMs: submitted - start, finishWaitMs: completed - submitted, gpuCompletedMs: completed - start } };
@@ -729,7 +749,7 @@ async function main() {
               const rebuildStart = performance.now(), snapshot = extract(.5), rebuilt = performance.now();
               r.draw(snapshot);
               const submitted = performance.now();
-              r.gl.finish();
+              readPixel(r.gl);
               const completed = performance.now();
               check(previousStatics !== snapshot.fishGlyphPalette, 'Simulation revision reused stale static structures');
               previousStatics = snapshot.fishGlyphPalette;
@@ -753,12 +773,13 @@ async function main() {
         });
       }
       return { mode: functional ? 'functional' : 'full',
-        measurement: 'Renderer is GL_RENDERER (unmasked when available). Static 2D submitMs includes synchronous extraction + draw submission; 3D submitMs measures draw submission. finishWaitMs measures gl.finish() waiting separately. Dynamic frames also report frozen pose application, swim map preparation and revision rebuild. observedFps is the measured requestAnimationFrame sampling cadence, not screen presentation. Go step timing is measured separately. No metric includes compositor presentation.',
+        measurement: 'Static 2D submitMs includes extraction and draw submission. 3D submitMs measures draw submission. finishWaitMs includes waiting for the rendered framebuffer and synchronously reading one pixel. gpuCompletedMs is elapsed time through that readback. Dynamic frames also report pose replay, swim map preparation and revision rebuild. observedFps measures requestAnimationFrame sampling cadence. Go step timing is measured separately. No metric includes compositor presentation.',
         results, timings, dynamicTimings };
     }, { payload: JSON.stringify(data), isCI: Boolean(process.env.CI), functional });
     console.log(JSON.stringify(report, null, 2));
     assert.deepEqual(errors, []);
-    assert(report.results.every(result => result.pass), 'WebGL2 regression failures');
+    const failures = report.results.filter(result => !result.pass);
+    if (failures.length) assert.fail(failures.map(result => `${result.name} — ${result.error}`).join('\n'));
     console.log('PASS: Chromium WebGL2 glyph, bleed, draw order, multi-page, hit and frame-time verification');
   } finally {
     await browser?.close();

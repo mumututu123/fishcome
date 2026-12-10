@@ -4,7 +4,7 @@ import { checkGL } from './gl-resources.js';
 import { GLYPH_FRAGMENT } from './glyph-fragment.js';
 import { GlyphAtlasRGBA, MAX_ATLAS_PAGES } from './glyph-atlas-rgba.js';
 import { HitGrid } from './hit-grid.js';
-import { normalizeViewSnapshot, EYES } from './view-adapter.js';
+import { fishPoseVersion, normalizeViewSnapshot, EYES } from './view-adapter.js';
 import { deltaX, wrapX } from '../geography.js';
 
 const RECT_VERTEX = `#version 300 es
@@ -110,6 +110,16 @@ class InstanceBatch {
       this.data = larger;
     }
     return i;
+  }
+  append(data) {
+    const end = this.used + data.length;
+    if (end > this.data.length) {
+      const larger = new Float32Array(Math.max(end, this.data.length * 2));
+      larger.set(this.data);
+      this.data = larger;
+    }
+    this.data.set(data, this.used);
+    this.used = end;
   }
   draw(width, height) {
     if (!this.used) return false;
@@ -221,7 +231,11 @@ export class WebGL2Renderer {
   }
   background(v) {
     const w = this.width, h = this.height, s = this.size, top = this.screenY(0);
-    this.rect(0, 0, w, h, 4, 18, 31);
+    // Opaque water bands cover the middle. Overlap their edges by one CSS
+    // pixel so fractional camera positions round identically at every DPR.
+    this.rect(0, 0, w, Math.min(h, top + 1), 4, 18, 31);
+    const bottom = Math.max(0, top + Math.ceil(v.worldDepth / 3) * 3 * s);
+    this.rect(0, bottom, w, h - bottom, 4, 18, 31);
     for (let row = 0; row < v.worldDepth; row += 3) {
       const d = row / v.worldDepth;
       this.rect(0, top + row * s, w, 3 * s + 1, Math.round(26 - d * 23), Math.round(79 - d * 61), Math.round(108 - d * 74));
@@ -407,6 +421,38 @@ export class WebGL2Renderer {
     if (fn != null && typeof fn !== 'function') throw new TypeError('WebGL2Renderer.setTargetValidator requires a function or null');
     this.targetValidator = fn ?? null;
   }
+  drawFish2D(v) {
+    const pose = v.observedFish == null && !v.sickFishIds.size && fishPoseVersion(v.fishes, v.fishGlyphPalette);
+    const cached = this.fishLayer;
+    const sameView = pose && cached?.pose === pose && cached.size === this.size && cached.dpr === this.dpr &&
+      cached.x === this.cameraX && cached.y === this.cameraY && cached.width === this.width && cached.height === this.height;
+    if (sameView && cached.vertices && cached.evictions === this.atlas.evictions) {
+      // Pin the retained UVs until these instances have been submitted.
+      for (const entry of cached.entries) entry.epoch = this.atlas.epoch;
+      if (cached.vertices.length && this.rects.used) this.flushRects();
+      this.glyphs.append(cached.vertices);
+      this.glyphCount += cached.vertices.length / this.glyphs.stride;
+      this.order = cached.order;
+      this.hitGrid.current.fishSource = cached.hits;
+      return;
+    }
+    const start = this.glyphs.used, flushes = this.atlas.flushes;
+    for (const fish of v.fishes) if (fish.id !== v.observedFish) this.fish(v, fish);
+    if (v.observedFish != null) for (const fish of v.fishes) if (fish.id === v.observedFish) this.fish(v, fish);
+    // Capture only a repeated, settled view. A moving camera or interpolated
+    // pose keeps streaming its normal batch without making an extra copy.
+    if (sameView && this.atlas.flushes === flushes) {
+      cached.vertices = this.glyphs.data.slice(start, this.glyphs.used);
+      cached.entries = this.paletteEntries.filter(Boolean);
+      cached.evictions = this.atlas.evictions;
+      cached.hits = this.hitGrid.current;
+      cached.order = this.order;
+      cached.hits.retained = true;
+    } else {
+      this.fishLayer = pose ? { pose, size: this.size, dpr: this.dpr, x: this.cameraX, y: this.cameraY,
+        width: this.width, height: this.height } : null;
+    }
+  }
   setMode(mode) {
     this.mode = mode === '3d' ? '3d' : '2d';
   }
@@ -447,8 +493,6 @@ export class WebGL2Renderer {
     this.paletteEntries.length = 0;
     this.hitGrid.beginFrame({ revision: v.revision ?? ++this.frame, at: now, paintedLeft: this.left, paintedTop: top,
       paintedSize: s, width: this.width, height: this.height, monument: v.monument });
-    // The first opaque background rect covers the entire framebuffer; a
-    // second full-surface clear would duplicate work at high DPR.
     if (this.is3d) {
       this.drawCalls += this.scene3d.drawBackdrop(v);
       this.drawCalls += this.scene3d.drawWaterLight(v, now);
@@ -480,10 +524,7 @@ export class WebGL2Renderer {
     (this.sickDrawn ??= new Set()).clear();
     (this.sickPositions ??= []).length = 0;
     if (this.is3d) this.entities3d.fish(v);
-    else {
-    for (const fish of v.fishes) if (fish.id !== v.observedFish) this.fish(v, fish);
-    if (v.observedFish != null) for (const fish of v.fishes) if (fish.id === v.observedFish) this.fish(v, fish);
-    }
+    else this.drawFish2D(v);
     for (const c of v.consumables) {
       const x = this.screenX(c.x), y = this.screenY(c.y);
       if (!this.visible(x, y)) continue;
@@ -563,6 +604,7 @@ export class WebGL2Renderer {
     return { drawCalls: this.drawCalls, glyphs: this.glyphCount, atlas: this.atlas.stats(), frames: this.hitGrid.frames.length };
   }
   dispose() {
+    this.fishLayer = null;
     if (this.disposed) return;
     this.disposed = true;
     this.gl.useProgram(null);

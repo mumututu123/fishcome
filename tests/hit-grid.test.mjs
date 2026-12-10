@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve, basename } from 'node:path';
 import { HitGrid } from '../www/render/hit-grid.js';
-import { adaptWorldToViewSnapshot, normalizeViewSnapshot, swimPose, cellPosition, createLiveTargetValidator } from '../www/render/view-adapter.js';
+import { adaptWorldToViewSnapshot, normalizeViewSnapshot, swimPose, cellPosition, createLiveTargetValidator, ViewSnapshotCache } from '../www/render/view-adapter.js';
 import { WebGL2Renderer } from '../www/render/webgl2-renderer.js';
 
 test('all pure rendering modules and their recursive dependencies exclude simulation modules', () => {
@@ -266,6 +266,52 @@ const fishRun = (id, cell, ch, x = 10, y = 20, facing = 1, cx = 0, cy = 0) => ({
 });
 const sceneCell = (id, entity, x, y, ch) => ({ id, entity, x, y, ch, color: '#fff' });
 
+test('settled fish reuse the drawn vertices and painted targets until pose, camera or topology changes', () => {
+  const { createRenderer, draws } = webglFixture({ pageSize: 32, maxPages: 1 });
+  const r = createRenderer(), cache = new ViewSnapshotCache();
+  const world = { fishes: { f: { x: 10, y: 20, facing: 1 } },
+    chars: { a: { kind: 'fish', entity: 'f', id: 'a', x: 0, y: 0, ch: 'A', color: '#fff' } } };
+  let revision = 1;
+  function draw(at, changes) {
+    draws.length = 0;
+    r.draw(cache.extract(world, view({ weather: null, legend: null, event: null, friendSignals: [], ...changes }), { revision }), at);
+    return draws.flatMap(draw => draw.instances).filter(item => item.kind === 'glyph').map(item => [item.ch, item.centerX]);
+  }
+  const hit = (x, at) => r.hit(x, 101, { at, validate: allow });
+  try {
+    const first = draw(1);
+    for (let at = 2; at <= 7; at++) assert.deepEqual(draw(at), first);
+    const retained = r.hitGrid.frames.find(frame => frame.fishSource);
+    assert(retained, 'Stable frames must reuse painted fish');
+    assert.equal(retained.count, 1);
+    assert.equal(retained.owners[0], 'f');
+    assert.equal(retained.cells[0], 'a');
+    assert.deepEqual([...retained.coordinates.slice(0, 3)], [120, 100, 10]);
+    assert.deepEqual(hit(121, 7), { kind: 'fish', id: 'f' });
+    world.fishes.f.x += 4;
+    cache.refreshPoses(world);
+    assert.notDeepEqual(draw(8), first);
+    assert.equal(hit(121, 8), null);
+    assert.deepEqual(hit(161, 8), { kind: 'fish', id: 'f' });
+    assert.deepEqual(hit(121, 7), { kind: 'fish', id: 'f' });
+    draw(9, { camera: { x: 14, y: 20 } });
+    assert.deepEqual(hit(121, 9), { kind: 'fish', id: 'f' });
+    assert.deepEqual(hit(161, 8), { kind: 'fish', id: 'f' });
+    world.chars.a.ch = 'B';
+    revision++;
+    assert(draw(10).some(([ch]) => ch === 'B'));
+    draw(11);
+    assert(draw(12, { sickFishIds: new Set(['f']) }).some(([ch]) => ch === '郁'));
+    draw(13);
+    draw(14);
+    // Both glyphs need the only slot. The old UV must be submitted before
+    // food replaces it, and the next frame must recapture the fish.
+    assert.deepEqual(draw(15, { consumables: [{ x: 14, y: 20, ch: 'F', color: '#aaa' }] }).map(([ch]) => ch), ['B', 'F']);
+    assert.deepEqual(draw(16).map(([ch]) => ch), ['B']);
+    assert.deepEqual(hit(161, 15), { kind: 'fish', id: 'f' });
+  } finally { r.dispose(); }
+});
+
 test('renderer requires a live validator for hand-built snapshots', () => {
   const renderer = webglFixture().createRenderer();
   renderer.draw(view({ fishes: [fishRun('living', 'cell', 'L')] }), 100);
@@ -374,7 +420,14 @@ test('submitted glyphs and colored rectangles retain painter order across scene,
     preview: { x: 10, y: 20, cells: [{ x: 0, y: 0, ch: 'P', color: '#fff' }, { x: 1, y: 0, ch: 'R', color: '#fff' }] },
   }));
   const submitted = draws.flatMap(draw => draw.instances);
-  const rectLabels = new Map([['4,18,31', 'background'], ['183,247,222', 'sceneBorder'],
+  const { width, height } = view();
+  const water = submitted.slice(0, submitted.findIndex(item => item.kind === 'glyph'))
+    .filter(item => item.x === 0 && item.width === width && item.alpha === 1);
+  assert(water.every(item => item.height < height), 'Underwater bands should not redraw a full-screen base');
+  for (let y = 0; y < height; y++) {
+    assert(water.some(item => item.y <= y && y < item.y + item.height), `Background row ${y} missing before entities`);
+  }
+  const rectLabels = new Map([['183,247,222', 'sceneBorder'],
     ['154,238,224', 'observed'], ['132,162,179', 'expiredBorder'], ['159,236,217', 'previewFill']]);
   const order = submitted.flatMap(item => {
     if (item.kind === 'glyph') return [item.ch];
@@ -383,7 +436,7 @@ test('submitted glyphs and colored rectangles retain painter order across scene,
     if (label === 'observed') return [item.alpha < .2 ? 'observedFill' : 'observedBorder'];
     return [label];
   });
-  assert.deepEqual(order, ['background', '岩', '鲨', '幽', 'S', ...Array(4).fill('sceneBorder'),
+  assert.deepEqual(order, ['岩', '鲨', '幽', 'S', ...Array(4).fill('sceneBorder'),
     'T', ...Array(4).fill('sceneBorder'), 'N', 'observedFill', 'O', ...Array(4).fill('observedBorder'),
     'observedFill', 'Q', ...Array(4).fill('observedBorder'), 'V', 'F', ...Array(4).fill('expiredBorder'),
     'W', 'J', '郁', '光', 'B', 'G', 'E', 'M', 'previewFill', 'P', 'previewFill', 'R']);

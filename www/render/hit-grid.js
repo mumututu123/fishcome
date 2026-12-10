@@ -14,15 +14,22 @@ const eventPriority = ({ kind, id }) => {
 class PaintedFrame {
   heads = new Int32Array(0);
   links = new Int32Array(2048);
-  coordinates = new Float64Array(4096);
-  cells = [];
-  owners = [];
+  ownCoordinates = new Float64Array(4096);
+  ownCells = [];
+  ownOwners = [];
   scenes = new Map();
   events = [];
-  count = 0;
+  ownCount = 0;
+
+  get count() { return (this.fishSource ?? this).ownCount; }
+  get coordinates() { return (this.fishSource ?? this).ownCoordinates; }
+  get cells() { return (this.fishSource ?? this).ownCells; }
+  get owners() { return (this.fishSource ?? this).ownOwners; }
 
   reset(metadata, bucketSize) {
-    this.count = this.linksUsed = 0;
+    this.ownCount = this.linksUsed = 0;
+    this.indexed = false;
+    this.fishSource = null;
     this.scenes.clear();
     this.events.length = 0;
     Object.assign(this, metadata);
@@ -35,20 +42,32 @@ class PaintedFrame {
     } : null;
     this.columns = Math.ceil(this.width / bucketSize);
     this.rows = Math.ceil(this.height / bucketSize);
-    const size = this.columns * this.rows;
-    if (this.heads.length < size) this.heads = new Int32Array(size);
-    this.heads.fill(-1, 0, size);
+  }
+  indexCells(bucketSize) {
+    if (this.indexed) return;
+    const buckets = this.columns * this.rows;
+    if (this.heads.length < buckets) this.heads = new Int32Array(buckets);
+    this.heads.fill(-1, 0, buckets);
+    for (let i = 0; i < this.count; i++) {
+      const offset = i * 4, x = this.coordinates[offset], y = this.coordinates[offset + 1], size = this.coordinates[offset + 2];
+      const left = Math.max(0, Math.floor(x / bucketSize)), right = Math.min(this.columns - 1, Math.ceil((x + size) / bucketSize) - 1);
+      const top = Math.max(0, Math.floor(y / bucketSize)), bottom = Math.min(this.rows - 1, Math.ceil((y + size) / bucketSize) - 1);
+      for (let row = top; row <= bottom; row++) for (let column = left; column <= right; column++) {
+        this.link(row * this.columns + column, i);
+      }
+    }
+    this.indexed = true;
   }
   appendCell(pixelX, pixelY, size, cellId, fishId, drawOrder) {
-    const i = this.count++, offset = i * 4;
-    if (offset >= this.coordinates.length) {
-      const grown = new Float64Array(this.coordinates.length * 2);
-      grown.set(this.coordinates);
-      this.coordinates = grown;
+    const i = this.ownCount++, offset = i * 4;
+    if (offset >= this.ownCoordinates.length) {
+      const grown = new Float64Array(this.ownCoordinates.length * 2);
+      grown.set(this.ownCoordinates);
+      this.ownCoordinates = grown;
     }
-    const data = this.coordinates;
+    const data = this.ownCoordinates;
     data[offset] = pixelX; data[offset + 1] = pixelY; data[offset + 2] = size; data[offset + 3] = drawOrder;
-    this.cells[i] = cellId; this.owners[i] = fishId;
+    this.ownCells[i] = cellId; this.ownOwners[i] = fishId;
     return i;
   }
   link(bucket, cell) {
@@ -75,20 +94,17 @@ export class HitGrid {
     this.current = null;
   }
   beginFrame(metadata) {
-    const frame = this.frames[this.next] ?? new PaintedFrame();
+    const previous = this.frames[this.next];
+    const frame = previous && !previous.retained ? previous : new PaintedFrame();
     frame.reset(metadata, this.bucketSize);
     this.current = frame;
     return frame;
   }
   addFishCell(pixelX, pixelY, size, cellId, fishId, drawOrder) {
-    const f = this.current, b = this.bucketSize;
-    const left = Math.max(0, Math.floor(pixelX / b)), right = Math.min(f.columns - 1, Math.ceil((pixelX + size) / b) - 1);
-    const top = Math.max(0, Math.floor(pixelY / b)), bottom = Math.min(f.rows - 1, Math.ceil((pixelY + size) / b) - 1);
-    if (right < left || bottom < top) return;
-    const i = f.appendCell(pixelX, pixelY, size, cellId, fishId, drawOrder);
-    for (let row = top; row <= bottom; row++) for (let column = left; column <= right; column++) {
-      f.link(row * f.columns + column, i);
-    }
+    const f = this.current;
+    if (pixelX >= f.columns * this.bucketSize || pixelY >= f.rows * this.bucketSize ||
+      pixelX + size <= 0 || pixelY + size <= 0) return;
+    f.appendCell(pixelX, pixelY, size, cellId, fishId, drawOrder);
   }
   addSceneCell(worldX, worldY, cellId, sceneId) {
     this.current.scenes.set(worldKey(worldX, worldY), { kind: 'scene', id: sceneId, cell: cellId, owner: sceneId });
@@ -97,7 +113,7 @@ export class HitGrid {
     this.current.events.push({ kind, id, minX, minY, maxX, maxY });
   }
   endFrame() {
-    this.current.cells.length = this.current.owners.length = this.current.count;
+    this.current.ownCells.length = this.current.ownOwners.length = this.current.ownCount;
     this.current.events.sort((a, b) => eventPriority(a) - eventPriority(b));
     this.frames[this.next] = this.current;
     this.next = (this.next + 1) % this.maxFrames;
@@ -116,21 +132,23 @@ export class HitGrid {
     const wx = wrapX(Math.floor(f.paintedLeft + x / f.paintedSize)), wy = Math.floor(f.paintedTop + y / f.paintedSize);
     const m = f.monument;
     if (m && wrapX(wx - m.x) < m.w && wy >= m.y && wy < m.y + m.h) return { kind: 'monument' };
-    const head = f.heads[Math.floor(y / this.bucketSize) * f.columns + Math.floor(x / this.bucketSize)];
+    const fish = f.fishSource ?? f;
+    fish.indexCells(this.bucketSize);
+    const head = fish.heads[Math.floor(y / this.bucketSize) * fish.columns + Math.floor(x / this.bucketSize)];
     if (head >= 0) {
       // The renderer normally appends by draw order; the API also accepts
       // arbitrary order values, so sort only the actual overlapping targets.
       const hits = [];
-      const data = f.coordinates;
-      for (let link = head; link >= 0; link = f.links[link + 1]) {
-        const i = f.links[link], offset = i * 4;
+      const data = fish.coordinates;
+      for (let link = head; link >= 0; link = fish.links[link + 1]) {
+        const i = fish.links[link], offset = i * 4;
         const dx = x - data[offset], dy = y - data[offset + 1], size = data[offset + 2];
         if (dx >= 0 && dy >= 0 && dx < size && dy < size) hits.push(i);
       }
       hits.sort((a, b) => data[b * 4 + 3] - data[a * 4 + 3] || b - a);
       for (const i of hits) {
-        const id = f.owners[i];
-        if (validate({ kind: 'fish', id, cell: f.cells[i], owner: id })) return { kind: 'fish', id };
+        const id = fish.owners[i];
+        if (validate({ kind: 'fish', id, cell: fish.cells[i], owner: id })) return { kind: 'fish', id };
       }
     }
     const scene = f.scenes.get(worldKey(wx, wy));
