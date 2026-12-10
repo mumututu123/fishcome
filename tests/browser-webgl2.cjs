@@ -20,6 +20,27 @@ async function freePort() {
   return port;
 }
 
+// Keep the visible frame stable between Playwright sampling it and delivering
+// a trusted pointer event. Native updates and the production hit test stay live.
+function observeClickFrame(SeaRenderHost) {
+  const draw = SeaRenderHost.prototype.draw;
+  SeaRenderHost.prototype.draw = function (world, now = performance.now()) {
+    const target = window.clickTarget;
+    if (target?.point) return;
+    const previous = this.lastFrame;
+    draw.call(this, world, now);
+    const frame = this.lastFrame;
+    if (!target || !frame || frame === previous || frame.mode !== target.mode || frame.backend !== target.backend) return;
+    const { kind, id } = target;
+    const object = kind === 'fish' ? this.fishPose(world, id, now) : world.data.scenes[id];
+    const cell = Object.values(world.data.chars).find(c => c.kind === kind && c.entity === id);
+    if (!object || !cell) throw new Error('Missing click fixture ' + id);
+    // Derive the expected position independently of the renderer’s hit grid.
+    const p = this.screen(object.x + (object.facing ?? 1) * cell.x, object.y + cell.y);
+    target.point = { x: p.x + frame.size / 2, y: p.y + frame.size / 2, tick: frame.tick };
+  };
+}
+
 async function verifyApp(browser) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'fishcome-webgl2-'));
   let launcher, exited, context;
@@ -98,32 +119,47 @@ async function verifyApp(browser) {
       scene: await place({ kind: 'scene', x: 385, y: 26,
         cells: Array.from('AB', (ch, x) => ({ x, y: 0, ch, color: '#a5dc86' })), cost: 2 })
     };
+    await page.route('**/render/index.js', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: await response.text() + '\n(' + observeClickFrame.toString() + ')(SeaRenderHost);' });
+    });
     const toggle = page.locator('#scene3dToggle');
     async function mode(enabled) {
       if ((await toggle.getAttribute('aria-pressed') === 'true') !== enabled) await toggle.click();
       await page.waitForFunction(enabled => document.querySelector('#scene3dToggle').getAttribute('aria-pressed') === String(enabled), enabled);
     }
-    async function click(kind) {
+    async function click(kind, backend, mode) {
       const id = ids[kind];
-      const point = await page.evaluate(async ({ kind, id }) => {
-        const { deltaX } = await import('/geography.js');
-        const data = tide.world.data, view = tide.view, object = (kind === 'fish' ? data.fishes : data.scenes)[id];
-        const cell = Object.values(data.chars).find(c => c.kind === kind && c.entity === id);
-        const size = 18 * view.scale;
-        return { x: innerWidth / 2 + (deltaX(object.x + (object.facing ?? 1) * cell.x, view.camera.x) + .5) * size,
-          y: innerHeight / 2 + (object.y + cell.y - view.camera.y + .5) * size };
-      }, { kind, id });
-      await page.mouse.click(point.x, point.y);
-      await page.waitForFunction(id => tide.view.selected?.id === id, id, { timeout: 4000 });
+      await page.evaluate(target => { window.clickTarget = target; }, { kind, id, backend, mode });
+      try {
+        const sample = await page.waitForFunction(() => window.clickTarget.point, null, { timeout: 4000 });
+        const point = await sample.jsonValue();
+        const surface = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, point);
+        const context = JSON.stringify({ kind, id, backend, mode, point, surface });
+        assert.equal(surface, 'sea', 'Click must reach the visible canvas: ' + context);
+        if (kind === 'fish' && backend === 'webgl2' && mode === '3d') {
+          // Advance both inputs while the previous picture is still on screen.
+          await page.waitForFunction(tick => tide.world.data.tick > tick, point.tick, { timeout: 4000 });
+          const cameraX = await page.evaluate(() => tide.view.camera.x);
+          await page.mouse.move(point.x, point.y);
+          await page.mouse.down();
+          await page.mouse.move(point.x + 90, point.y);
+          await page.mouse.up();
+          assert.notEqual(await page.evaluate(() => tide.view.camera.x), cameraX, 'Drag must move the camera');
+        }
+        await page.mouse.click(point.x, point.y);
+        // Pointer-up updates selection synchronously. Report the actual hit on a miss.
+        assert.equal(await page.evaluate(() => tide.view.selected?.id), id, 'Wrong selection: ' + context);
+      } finally {
+        await page.evaluate(() => { window.clickTarget = null; });
+      }
       await page.locator('#closeInspector').click();
     }
     async function exercise(backend, enabled) {
       await mode(enabled);
-      // Let the newly selected renderer present before using the real input surface.
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await page.evaluate(() => tide.view.backend), backend);
       assert(!page.workers().some(worker => worker.url().endsWith('/render-owner.js')));
-      await click('fish'); await click('scene');
+      for (const kind of ['fish', 'scene']) await click(kind, backend, enabled ? '3d' : '2d');
     }
     const previousSockets = sockets.length;
     await page.goto(origin + '/index.html');
