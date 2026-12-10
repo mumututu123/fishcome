@@ -3,11 +3,20 @@
     [ValidateRange(1, 65534)][int]$Port = 39781,
     [string]$SourceDirectory = '',
     [string]$BrowserTestPath = '',
+    [ValidateSet('native', 'legacy-go', 'legacy-csharp')][string]$ReleaseProfile = 'native',
     [switch]$LegacyWindows
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+if ($LegacyWindows) {
+    if ($PSBoundParameters.ContainsKey('ReleaseProfile') -and $ReleaseProfile -ne 'legacy-csharp') {
+        throw '不能同时指定 -LegacyWindows 和非 legacy-csharp 的 -ReleaseProfile'
+    }
+    $ReleaseProfile = 'legacy-csharp'
+}
+$isLegacyCSharp = $ReleaseProfile -eq 'legacy-csharp'
+$isNative = $ReleaseProfile -eq 'native'
 if (-not $SourceDirectory) { $SourceDirectory = Join-Path $PSScriptRoot '..' }
 $projectRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SourceDirectory)
 if (-not $BrowserTestPath) { $BrowserTestPath = Join-Path $projectRoot 'tests/browser-release.cjs' }
@@ -16,7 +25,7 @@ $assetName = [IO.Path]::GetFileName($archivePath)
 if ($assetName -cnotmatch '^fishcome-(.+)-(windows|linux-amd64)\.zip$') { throw '发布包文件名无效' }
 $version, $platform = $Matches[1], $Matches[2]
 $windows = $platform -eq 'windows'
-if ($windows -ne ([IO.Path]::DirectorySeparatorChar -eq '\') -or ($LegacyWindows -and -not $windows)) {
+if ($windows -ne ([IO.Path]::DirectorySeparatorChar -eq '\') -or ($isLegacyCSharp -and -not $windows)) {
     throw '请在发布包实际适用的系统上验证'
 }
 $launcherName = if ($windows) { '鱼来.exe' } else { 'fishcome' }
@@ -39,7 +48,7 @@ try {
 
 try {
     $browserArgs = @("http://127.0.0.1:$Port", $assetName)
-    $ports = if ($LegacyWindows) { @($Port) } else { @($Port, ($Port + 1)) }
+    $ports = if ($isLegacyCSharp) { @($Port) } else { @($Port, ($Port + 1)) }
     foreach ($listenPort in $ports) {
         $instanceRoot = Join-Path $testRoot "instance-$listenPort"
         [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $instanceRoot)
@@ -52,13 +61,15 @@ try {
         $processOptions = @{}
         if ($windows) {
             $processOptions.WindowStyle = 'Hidden'
-            if (-not $LegacyWindows) {
+            if (-not $isLegacyCSharp) {
                 $productVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($launcher).ProductVersion
                 if ($productVersion -cne $version) { throw "启动器的 Windows 产品版本为 $productVersion，发布包版本为 $version" }
             }
         }
         $launcherArgs = @('--headless', '--loopback', '--port', $listenPort)
-        if (-not $LegacyWindows) { $launcherArgs += @('--data-dir', ('"' + (Join-Path $instanceRoot 'data') + '"')) }
+        # Only native Route B' launchers accept --data-dir; legacy Go (v0.2.4-v0.2.10)
+        # and legacy C# launchers fail on unknown flags.
+        if ($isNative) { $launcherArgs += @('--data-dir', ('"' + (Join-Path $instanceRoot 'data') + '"')) }
         $process = Start-Process -FilePath $launcher -ArgumentList $launcherArgs -WorkingDirectory $instanceRoot -PassThru @processOptions
         $processes += $process
         $base = "http://127.0.0.1:$listenPort"

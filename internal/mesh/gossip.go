@@ -119,6 +119,10 @@ type Config struct {
 	// OnDelta, if provided, receives contiguous deltas in sequence order.
 	// It must return promptly and not call BroadcastDelta or Close.
 	OnDelta func(Delta)
+	// ValidateDelta, if provided, filters inbound deltas before dedup,
+	// buffering, or sequence advancement so stale-leader traffic cannot occupy
+	// history slots or advance lastSeq on a new leader's stream.
+	ValidateDelta func(Delta) bool
 	// OnResync asks the consumer to load a snapshot when the gap exceeds
 	// HistorySize. It runs outside locks; ResetSequence resumes delivery.
 	OnResync func(expectedSeq, availableSeq uint64)
@@ -666,6 +670,9 @@ func (n *Node) BroadcastDelta(msgID string, seq uint64, payload []byte) error {
 }
 
 func (n *Node) acceptDelta(d Delta, wire []byte, sender *peer) {
+	if sender != nil && n.cfg.ValidateDelta != nil && !n.cfg.ValidateDelta(d) {
+		return
+	}
 	if n.seen.Seen(d.ID) {
 		return
 	}
@@ -826,31 +833,34 @@ func (n *Node) drainReadyLocked() []Delta {
 	return ready
 }
 
-// ResetSequence acknowledges a snapshot applied through seq and delivers
-// any following contiguous buffered deltas.
+func (n *Node) evictHistoryLocked(seq uint64) {
+	for i := range n.history {
+		if id := n.history[i].delta.ID; id != "" {
+			n.seen.Forget(id)
+		}
+	}
+	for i := range n.haves {
+		if id := n.haves[i].id; id != "" {
+			n.seen.Forget(id)
+		}
+	}
+	clear(n.history[:])
+	clear(n.haves[:])
+	n.highSeq = seq
+}
+
+// ResetSequence acknowledges a snapshot applied through seq on the current
+// leader stream and delivers any following contiguous buffered deltas.
 func (n *Node) ResetSequence(seq uint64) {
 	n.deliveryMu.Lock()
 	defer n.deliveryMu.Unlock()
 	n.seqMu.Lock()
 	if seq < n.lastSeq {
-		// A new leader may start from a lower sequence number than the prior
-		// leader, or a snapshot from the current leader may be applied after
-		// its next delta already arrived. Evict cached deltas AND forget their
-		// IDs from the dedup cache so subsequent PullResp recovery is not
-		// dropped for DedupTTL.
-		for i := range n.history {
-			if id := n.history[i].delta.ID; id != "" {
-				n.seen.Forget(id)
-			}
-		}
-		for i := range n.haves {
-			if id := n.haves[i].id; id != "" {
-				n.seen.Forget(id)
-			}
-		}
-		clear(n.history[:])
-		clear(n.haves[:])
-		n.highSeq = seq
+		// A snapshot from the current leader may be applied after its next
+		// delta already arrived, or a lower sequence baseline may be installed.
+		// Evict cached deltas AND forget their IDs from the dedup cache so
+		// subsequent PullResp recovery is not dropped for DedupTTL.
+		n.evictHistoryLocked(seq)
 	}
 	n.lastSeq = seq
 	if seq > n.highSeq {
@@ -862,6 +872,19 @@ func (n *Node) ResetSequence(seq uint64) {
 	for _, d := range ready {
 		n.cfg.OnDelta(d)
 	}
+}
+
+// ResetStream switches the delivery baseline to seq on a new leader stream,
+// unconditionally evicting any buffered deltas/haves from the prior stream
+// even when the new leader shares the same or higher sequence number.
+func (n *Node) ResetStream(seq uint64) {
+	n.deliveryMu.Lock()
+	defer n.deliveryMu.Unlock()
+	n.seqMu.Lock()
+	n.evictHistoryLocked(seq)
+	n.lastSeq = seq
+	n.resyncPending = false
+	n.seqMu.Unlock()
 }
 
 func cloneDelta(d Delta) Delta {

@@ -258,13 +258,15 @@ func (app *launcher) closeNativeProfilesLocked() error {
 	return err
 }
 
-func (app *launcher) suspendNativeProfiles() {
+func (app *launcher) suspendNativeProfiles() error {
 	app.nativeMu.Lock()
 	defer app.nativeMu.Unlock()
 	app.nativeSuspended = true
 	if err := app.closeNativeProfilesLocked(); err != nil {
 		log.Print(err)
+		return err
 	}
+	return nil
 }
 
 func (app *launcher) resumeNativeProfiles() {

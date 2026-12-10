@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { browserSuite } from './verify-manifest.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const windows = process.platform === 'win32';
@@ -51,20 +52,10 @@ function browserTests() {
   const launcher = path.join(dir, `fishcome-test-launcher${windows ? '.exe' : ''}`);
   try {
     run('Build shared test launcher', 'go', ['build', '-o', launcher, './launcher'], { CGO_ENABLED: '0' });
-    const env = { TIDE_TEST_LAUNCHER: launcher };
-    const browsers = [
-      ['tests/browser-migrate-native.cjs'],
-      ['tests/browser-save.cjs'],
-      ['tests/browser-frame-rate.cjs'],
-      perf ? ['tests/browser-webgl2.cjs'] : ['tests/browser-webgl2.cjs', '--mode=functional'],
-      ['tests/browser-diagnostics.cjs'],
-      ['tests/browser-startup-reconnect.cjs'],
-      ['tests/browser-archive-continuity.cjs'],
-      ['tests/browser-fish-capacity.cjs', ...(perf ? ['1000', '10'] : ['120', '5'])],
-      ['tests/browser-creator-beads.cjs'],
-      ['tests/browser-smoke.cjs'],
-    ];
-    for (const args of browsers) node(args[0], args, env);
+    const baseEnv = { TIDE_TEST_LAUNCHER: launcher };
+    for (const entry of browserSuite(perf ? 'local-perf' : 'local')) {
+      node(entry.script, [entry.script, ...entry.args], { ...baseEnv, ...entry.env });
+    }
   } finally {
     fs.rmSync(launcher, { force: true });
     fs.rmdirSync(dir);

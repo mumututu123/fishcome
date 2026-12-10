@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { browserSuite } from '../scripts/verify-manifest.mjs';
 
 const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
 const script = resolve('build.ps1');
@@ -108,4 +109,70 @@ test('PR check workflow pins head and base SHAs and enforces fail-closed dual-OS
   assert.match(prGate, /name:\s*PR Gate/, 'check.yml must keep the canonical PR Gate check name');
   assert.match(prGate, /if:\s*always\(\)/, 'PR Gate must run with if: always()');
   assert.match(prGate, /needs:\s*\[changes,\s*release-selection,\s*verify\]/, 'PR Gate must aggregate changes, release-selection, and verify');
+});
+
+test('release_profile flows intact through release.yml, verify-package, and test-release.ps1 without passing --data-dir to legacy-go', () => {
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  const action = readFileSync('.github/actions/verify-package/action.yml', 'utf8');
+  const testRelease = readFileSync('scripts/test-release.ps1', 'utf8');
+  assert.match(release, /release-profile:\s*\$\{\{\s*needs\.resolve\.outputs\.release_profile\s*\}\}/);
+  assert.doesNotMatch(release, /legacy-windows:/);
+  assert.match(action, /release-profile:\s*\n\s+description:[^\n]+\n\s+default: 'native'/);
+  assert.doesNotMatch(action, /legacy-windows:/);
+  assert.match(action, /-ReleaseProfile \$env:RELEASE_PROFILE/);
+  assert.match(testRelease, /\$isNative = \$ReleaseProfile -eq 'native'/);
+  assert.match(testRelease, /if \(\$isNative\) \{ \$launcherArgs \+= @\('--data-dir'/);
+
+  // Guard every GitHub workflow and composite action YAML against unquoted
+  // scalar values containing ": " (YAML mapping-value syntax errors).
+  for (const yamlPath of [
+    '.github/workflows/check.yml',
+    '.github/workflows/release.yml',
+    '.github/workflows/deep-check.yml',
+    '.github/actions/verify-package/action.yml',
+  ]) {
+    const lines = readFileSync(yamlPath, 'utf8').split(/\r?\n/);
+    for (let idx = 0; idx < lines.length; idx++) {
+      const m = lines[idx].match(/^\s*(?:description|name):\s+([^'"|>\[{][^\r\n]*)$/);
+      if (m) assert.doesNotMatch(m[1], /:\s/, `${yamlPath}:${idx + 1} unquoted scalar contains ": "`);
+    }
+  }
+
+  // Reject conflicting -LegacyWindows and -ReleaseProfile native at runtime.
+  const conflict = spawnSync(shell, [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve('scripts/test-release.ps1'),
+    '-ArchivePath', 'fishcome-0.2.10-windows.zip', '-ReleaseProfile', 'native', '-LegacyWindows'
+  ], { encoding: 'utf8' });
+  assert.ifError(conflict.error);
+  assert.notEqual(conflict.status, 0);
+  assert.match(conflict.stdout + conflict.stderr, /LegacyWindows.*ReleaseProfile/);
+});
+
+test('CI workflows stay mechanically synchronized with scripts/verify-manifest.mjs browser suites', () => {
+  const specs = [
+    ['.github/workflows/check.yml', 'pr'],
+    ['.github/workflows/release.yml', 'release'],
+    ['.github/workflows/deep-check.yml', 'deep'],
+  ];
+  for (const [file, profile] of specs) {
+    const text = readFileSync(file, 'utf8');
+    // Extract browser E2E commands from the main Chromium job (exclude Firefox-only smoke job in deep-check).
+    const body = file.endsWith('deep-check.yml') ? text.slice(0, text.indexOf('\n  firefox-smoke:')) : text;
+    const found = [...body.matchAll(/^\s*run:\s*node\s+(tests\/browser-[^\s]+)(.*)$/gm)].map(match => {
+      const before = body.slice(Math.max(0, match.index - 200), match.index);
+      const stepChunk = before.slice(before.lastIndexOf('- name:'));
+      const skipFirefox = /TIDE_SKIP_FIREFOX:\s*'1'/.test(stepChunk);
+      return {
+        script: match[1],
+        args: match[2].trim() ? match[2].trim().split(/\s+/) : [],
+        skipFirefox,
+      };
+    });
+    const expected = browserSuite(profile).map(({ script, args, env }) => ({
+      script,
+      args,
+      skipFirefox: env?.TIDE_SKIP_FIREFOX === '1',
+    }));
+    assert.deepEqual(found, expected, `${file} (${profile}) drifted from scripts/verify-manifest.mjs`);
+  }
 });
