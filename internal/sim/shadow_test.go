@@ -387,9 +387,9 @@ func TestShadowReplay100Steps5006(t *testing.T) {
 			runtime.GC()
 			times := make([]time.Duration, 100)
 			for i := range times {
-				start := time.Now()
+				start := stepClockNow()
 				w.Step(w.Tick + 500)
-				times[i] = time.Since(start)
+				times[i] = stepClockNow() - start
 			}
 			slices.Sort(times)
 			median, p99 := (times[49]+times[50])/2, times[98]

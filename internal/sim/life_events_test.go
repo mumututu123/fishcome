@@ -202,9 +202,9 @@ func TestFullStep5000Latency(t *testing.T) {
 	times := make([]time.Duration, count)
 	for i := range times {
 		prior := w.workspace
-		start := time.Now()
+		start := stepClockNow()
 		w.Step(w.Tick + 500)
-		times[i] = time.Since(start)
+		times[i] = stepClockNow() - start
 		if !raceEnabled && times[i] >= 3*time.Millisecond {
 			t.Logf("slow tick %d %s fish=%d pairs=%d cache rebuild=%t", i, times[i], len(w.Fishes), len(w.Breeding), prior != w.workspace)
 		}
@@ -234,9 +234,9 @@ func BenchmarkFullStep5000(b *testing.B) {
 	times := make([]time.Duration, b.N)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		start := time.Now()
+		start := b.Elapsed()
 		w.Step(w.Tick + 500)
-		times[i] = time.Since(start)
+		times[i] = b.Elapsed() - start
 	}
 	b.StopTimer()
 	slices.Sort(times)

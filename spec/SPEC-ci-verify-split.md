@@ -163,6 +163,8 @@ README.md / spec/SPEC-route-b-prime.md / tasks/test-coverage-map.md  # 同步文
 
 ### 2. Go 测试分级契约（15 处精准规则，全部保留原函数名）
 
+5,006 条鱼的全量模拟和历史回放分别记录每一步的耗时，再计算中位数和 P99。Windows 上逐步采样使用高精度中断时钟，避免系统时钟的刻度左右 1.5 毫秒门槛的判定。
+
 | 测试函数（`file:line`） | `-short` 行为（保留确定性断言） | 全量（非 `-short`）行为 |
 | --- | --- | --- |
 | `sim.TestShadowReplay100Steps5006`（`shadow_test.go:271`） | 仅当 `FISHCOME_SHADOW_CHECKPOINT == ""` 时生效：完整跑完 `"full"` 全部 100 步（含第 50 步合流与归档餐史），进入 `"5006"` 后校验前 **10 步**并立即退出外层解码循环（校验 `counts["full"] == 100 && counts["5006"] == 10`，跳过本分支 `io.EOF` 检查）；跳过 `-cover=false` 子进程重跑与 `-latency` 子测试。若设置了 `FISHCOME_SHADOW_CHECKPOINT`，无视 `-short` 完整回放至 `io.EOF`。 | 100% 保持原样：消费至 `io.EOF`、`full/5006/(checkpoint)` 各 100 步、保留 `-cover=false` 子进程与非竞态延迟门禁。 |
