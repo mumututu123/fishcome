@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sync"
 	"time"
 )
@@ -99,6 +100,14 @@ type PeerInfo struct {
 	Addr   string
 	Degree int
 	At     time.Time
+	// Direct reports carry current links. Only underconnected nodes need
+	// their link lists forwarded by discovery.
+	Neighbors []string `json:"neighbors,omitempty"`
+}
+
+type peerHello struct {
+	PeerInfo
+	OffersSlot bool `json:"offersSlot,omitempty"`
 }
 
 type Delta struct {
@@ -136,8 +145,10 @@ type knownEntry struct {
 }
 
 type peer struct {
-	info PeerInfo
-	conn *Conn
+	info   PeerInfo
+	conn   *Conn
+	report knownEntry // Latest neighbor list received on this specific connection.
+	done   chan struct{}
 }
 
 type historyEntry struct {
@@ -230,7 +241,16 @@ func jsonFrame(kind Kind, value any) Frame {
 func (n *Node) selfInfo() PeerInfo {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return PeerInfo{ID: n.cfg.ID, Addr: n.cfg.Addr, Degree: len(n.peers) + len(n.pending), At: n.cfg.Now()}
+	return n.selfInfoLocked(n.cfg.Now())
+}
+
+func (n *Node) selfInfoLocked(now time.Time) PeerInfo {
+	degree := min(len(n.peers)+len(n.pending), n.cfg.MaxDegree)
+	info := PeerInfo{ID: n.cfg.ID, Addr: n.cfg.Addr, Degree: degree, At: now}
+	for id := range n.peers {
+		info.Neighbors = append(info.Neighbors, id)
+	}
+	return info
 }
 
 func (n *Node) Discover(info PeerInfo) {
@@ -243,6 +263,9 @@ func (n *Node) Discover(info PeerInfo) {
 }
 
 func (n *Node) discoverLocked(info PeerInfo) {
+	if info.Degree >= n.cfg.MinDegree || len(info.Neighbors) > info.Degree {
+		info.Neighbors = nil
+	}
 	if old, ok := n.known[info.ID]; !ok || info.At.After(old.info.At) {
 		n.known[info.ID] = knownEntry{info: info, received: n.cfg.Now()}
 	}
@@ -270,6 +293,11 @@ func (n *Node) Connect(ctx context.Context, addr string) error {
 // Attach exchanges hello frames and admits the connection only if there is
 // space. Ownership of c transfers to Node, including on failure.
 func (n *Node) Attach(ctx context.Context, c *Conn) error {
+	return n.attach(ctx, c, "")
+}
+
+// Only the dialer performing neighbor repair may offer an occupied slot.
+func (n *Node) attach(ctx context.Context, c *Conn, repairID string) error {
 	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
@@ -298,22 +326,36 @@ func (n *Node) Attach(ctx context.Context, c *Conn) error {
 	defer stopNode()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	if !c.TrySend(jsonFrame(KindHello, n.selfInfo())) {
+	self := n.selfInfo()
+	hello := peerHello{PeerInfo: self, OffersSlot: repairID != "" && self.Degree == n.cfg.MaxDegree}
+	if !c.TrySend(jsonFrame(KindHello, hello)) {
 		return errors.New("mesh: cannot send hello")
 	}
 	f, err := c.Read()
 	if err != nil {
 		return err
 	}
-	var info PeerInfo
-	if f.Kind != KindHello || json.Unmarshal(f.Payload, &info) != nil ||
-		info.ID == "" || info.ID == n.cfg.ID || info.Degree < 0 || info.At.IsZero() {
+	var remote peerHello
+	if f.Kind != KindHello || json.Unmarshal(f.Payload, &remote) != nil {
+		return errors.New("mesh: invalid hello")
+	}
+	info := remote.PeerInfo
+	if info.ID == "" || info.ID == n.cfg.ID || info.Degree < 0 || info.At.IsZero() {
 		return errors.New("mesh: invalid hello")
 	}
 	n.mu.Lock()
 	n.discoverLocked(info)
 	_, pending := n.pending[info.ID]
-	if n.closed || len(n.peers)+len(n.pending) >= n.cfg.MaxDegree || n.peers[info.ID] != nil || pending {
+	degree := len(n.peers) + len(n.pending)
+	full := degree >= n.cfg.MaxDegree
+	// A full dialer is offering a transfer. Count reserved connections as
+	// well, so several offers cannot spend neighbors' slots after we reach target.
+	surplusOffer := remote.OffersSlot && degree >= n.cfg.MinDegree
+	var replace *peer
+	if full && hello.OffersSlot && repairID == info.ID && len(n.pending) == 0 {
+		replace = n.sharedSurplusPeerLocked(info, n.cfg.Now())
+	}
+	if n.closed || surplusOffer || (full && replace == nil) || n.peers[info.ID] != nil || pending {
 		n.mu.Unlock()
 		return errors.New("mesh: duplicate peer or degree limit")
 	}
@@ -345,7 +387,25 @@ func (n *Node) Attach(ctx context.Context, c *Conn) error {
 		n.mu.Unlock()
 		return errors.New("mesh: node closed")
 	}
-	p := &peer{info: info, conn: c}
+	// Both endpoints accepted the new link. Only now retire the redundant
+	// edge. Until this point an unsuccessful handshake leaves the graph intact.
+	if replace != nil && len(n.peers) == n.cfg.MaxDegree {
+		replace = n.sharedSurplusPeerLocked(info, n.cfg.Now())
+		if replace == nil {
+			n.mu.Unlock()
+			return errors.New("mesh: shared path changed during admission")
+		}
+		replace.conn.Close()
+		n.mu.Unlock()
+		<-replace.done // Its reader retires the old slot and accounts for all bytes.
+		n.mu.Lock()
+		if n.closed {
+			n.mu.Unlock()
+			return errors.New("mesh: node closed")
+		}
+	}
+	info.Neighbors = nil // Discovery tracks current links separately from the handshake.
+	p := &peer{info: info, conn: c, done: make(chan struct{})}
 	delete(n.pending, info.ID)
 	n.peers[info.ID] = p
 	n.wg.Add(1)
@@ -425,6 +485,7 @@ func (n *Node) flood(f Frame, except string) {
 
 func (n *Node) readPeer(p *peer) {
 	defer n.wg.Done()
+	defer close(p.done)
 	defer func() {
 		p.conn.Close()
 		p.conn.Wait()
@@ -470,7 +531,15 @@ func (n *Node) readPeer(p *peer) {
 			}
 		case KindPeerList:
 			var infos []PeerInfo
-			if json.Unmarshal(f.Payload, &infos) == nil && len(infos) <= peerSampleSize+1 {
+			if json.Unmarshal(f.Payload, &infos) == nil && len(infos) > 0 && len(infos) <= peerSampleSize+1 {
+				// The first entry is the sender's own current report. Forwarded
+				// gossip may suggest a dial, but cannot authorize removing a link.
+				self := infos[0]
+				if self.ID == p.info.ID && len(self.Neighbors) <= self.Degree && len(self.Neighbors) <= n.cfg.MaxDegree {
+					n.mu.Lock()
+					p.report = knownEntry{info: self, received: n.cfg.Now()}
+					n.mu.Unlock()
+				}
 				for _, info := range infos {
 					n.Discover(info)
 				}
@@ -523,7 +592,7 @@ func (n *Node) advertisePeers() {
 	now := n.cfg.Now()
 	n.mu.Lock()
 	list := make([]PeerInfo, 1, peerSampleSize+1)
-	list[0] = PeerInfo{ID: n.cfg.ID, Addr: n.cfg.Addr, Degree: len(n.peers) + len(n.pending), At: now}
+	list[0] = n.selfInfoLocked(now)
 	// Map iteration supplies a cheap bounded rotating sample; keep source
 	// timestamps intact so repeated gossip cannot make dead peers fresh.
 	for _, entry := range n.known {
@@ -538,10 +607,32 @@ func (n *Node) advertisePeers() {
 	n.flood(jsonFrame(KindPeerList, list), "")
 }
 
+// If the requester P and this full node N both connect to V, replacing N–V
+// with N–P keeps V reachable via P. Require a recent surplus at V so the
+// transfer can bring P to the target without taking V below it.
+func (n *Node) sharedSurplusPeerLocked(info PeerInfo, now time.Time) *peer {
+	if info.Degree >= n.cfg.MinDegree || len(info.Neighbors) > info.Degree {
+		return nil
+	}
+	var choice *peer
+	bestDegree := n.cfg.MinDegree
+	for _, id := range info.Neighbors {
+		p := n.peers[id]
+		if p == nil || p.report.info.Degree <= bestDegree || now.Sub(p.report.received) >= 2*n.cfg.LeaseTTL {
+			continue
+		}
+		if slices.Contains(p.report.info.Neighbors, info.ID) {
+			choice, bestDegree = p, p.report.info.Degree
+		}
+	}
+	return choice
+}
+
 func (n *Node) candidate() (PeerInfo, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.closed || len(n.peers)+len(n.pending) >= n.cfg.MaxDegree {
+	full := len(n.peers)+len(n.pending) >= n.cfg.MaxDegree
+	if n.closed || (full && len(n.pending) != 0) {
 		return PeerInfo{}, false
 	}
 	now := n.cfg.Now()
@@ -552,6 +643,9 @@ func (n *Node) candidate() (PeerInfo, bool) {
 		_, pending := n.pending[id]
 		if info.Addr == "" || info.Degree >= n.cfg.MaxDegree || n.peers[id] != nil ||
 			pending || now.Sub(entry.received) >= 2*n.cfg.LeaseTTL {
+			continue
+		}
+		if full && n.sharedSurplusPeerLocked(info, now) == nil {
 			continue
 		}
 		count++
@@ -576,7 +670,7 @@ func (n *Node) replenish() {
 		ctx, cancel := context.WithTimeout(n.ctx, n.cfg.HeartbeatInterval)
 		c, err := n.cfg.Dial(ctx, p)
 		if err == nil {
-			err = n.Attach(ctx, c)
+			err = n.attach(ctx, c, p.ID)
 		}
 		cancel()
 		if err != nil {
