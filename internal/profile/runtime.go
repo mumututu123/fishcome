@@ -86,6 +86,7 @@ type Runtime struct {
 	lastLeader         string
 	streamLeader       string
 	appliedStepSeq     uint64 // Applied to World, independently of mesh delivery to the inbox.
+	streamRevision     uint64 // Sender's revision at the last installed snapshot from streamLeader.
 	snapshotConfirm    *snapshotConfirmation
 	nextLeaderSeq      uint64 // First unused baseline if this process becomes leader again.
 	reconnecting       atomic.Bool
@@ -425,22 +426,13 @@ func (r *Runtime) Advance(now time.Time, active bool, onlineSeconds float64) err
 	r.wasOnline = active
 	if r.Node != nil {
 		r.Node.SetOnline(active)
-		if becameOnline && r.Node.Degree() == 0 && len(r.known) > 0 {
-			r.startReconnectKnownLocked()
-		}
-		if active && r.Node.Degree() > 0 {
-			if leader := r.Node.Leader(); leader != r.lastLeader {
-				r.lastLeader = leader
-				r.streamLeader, r.snapshotConfirm = "", nil
-				if leader == r.nodeID {
-					_ = r.broadcastSnapshot("snapshot")
-				} else if leader != "" {
-					_ = r.requestSnapshot(leader)
-				}
+		if r.Node.Degree() == 0 {
+			r.observeLeader("")
+			if becameOnline && len(r.known) > 0 {
+				r.startReconnectKnownLocked()
 			}
-		} else if r.Node.Degree() == 0 {
-			r.lastLeader = ""
-			r.streamLeader, r.snapshotConfirm = "", nil
+		} else if active {
+			r.observeLeader(r.Node.Leader())
 		}
 	}
 	if !active {
@@ -1712,6 +1704,17 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		}
 		if saved.Checkpoint == nil {
 			return errors.New("missing mesh world")
+		}
+		// A sender's revision is monotonic within its process, even if an
+		// older launcher reuses step sequences. Ignore superseded snapshots
+		// before merging, saving archives or notifying local subscribers.
+		if h.Kind == "snapshot" && h.From == r.streamLeader && saved.Revision < r.streamRevision {
+			// Even an obsolete low sequence may be the only signal from a
+			// quiet legacy leader. Reconcile against its current world.
+			if b.Seq < r.appliedStepSeq && h.From == r.Node.Leader() {
+				r.confirmLowerSnapshot(h.From, b, saved.Revision)
+			}
+			return nil
 		}
 		remote := saved.Checkpoint.World
 		if len(b.Chunks) > 0 {

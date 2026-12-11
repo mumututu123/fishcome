@@ -275,45 +275,52 @@ test('settled fish reuse the drawn vertices and painted targets until pose, came
   function draw(at, changes) {
     draws.length = 0;
     r.draw(cache.extract(world, view({ weather: null, legend: null, event: null, friendSignals: [], ...changes }), { revision }), at);
-    return draws.flatMap(draw => draw.instances).filter(item => item.kind === 'glyph').map(item => [item.ch, item.centerX]);
+    return draws.flatMap(draw => draw.instances).filter(item => item.kind === 'glyph')
+      .map(item => [item.ch, item.centerX, item.centerY]);
   }
-  const hit = (x, at) => r.hit(x, 101, { at, validate: allow });
+  const hit = (x, y, at) => r.hit(x, y, { at, validate: allow });
   try {
     const first = draw(1);
-    for (let at = 2; at <= 7; at++) assert.deepEqual(draw(at), first);
-    const retained = r.hitGrid.frames.find(frame => frame.fishSource);
-    assert(retained, 'Stable frames must reuse painted fish');
-    assert.equal(retained.count, 1);
-    assert.equal(retained.owners[0], 'f');
-    assert.equal(retained.cells[0], 'a');
-    assert.deepEqual([...retained.coordinates.slice(0, 3)], [120, 100, 10]);
-    assert.deepEqual(hit(121, 7), { kind: 'fish', id: 'f' });
-    const moved = draw(7.5, { camera: { x: 14, y: 20 } });
-    assert.notDeepEqual(moved, first);
-    assert.deepEqual(hit(81, 7.5), { kind: 'fish', id: 'f' });
-    assert.equal(hit(121, 7.5), null);
-    assert.deepEqual(hit(121, 7), { kind: 'fish', id: 'f' });
+    const fish = { kind: 'fish', id: 'f' };
+    for (const [at, camera, x, y] of [[7, { x: 14, y: 20 }, 85, 105], [14, { x: 10, y: 24 }, 125, 65]]) {
+      // Warm the original view through a full history rotation before each independent pan.
+      for (let t = at - 5; t <= at; t++) assert.deepEqual(draw(t), first);
+      const grid = r.hitGrid, latest = grid.frames[(grid.next + grid.maxFrames - 1) % grid.maxFrames];
+      assert(latest.fishSource, 'The frame immediately before the pan must reuse painted fish');
+      assert.equal(latest.count, 1);
+      assert.equal(latest.owners[0], 'f');
+      assert.equal(latest.cells[0], 'a');
+      assert.deepEqual([...latest.coordinates.slice(0, 3)], [120, 100, 10]);
+      const moved = draw(at + .5, { camera });
+      assert.deepEqual(moved.map(([ch]) => ch), ['A']);
+      assert(Math.hypot(moved[0][1] - x, moved[0][2] - y) < .0001,
+        `Expected the painted fish at (${x}, ${y}), got ${moved[0].slice(1)}`);
+      assert.deepEqual(hit(x, y, at + .5), fish);
+      assert.equal(hit(125, 105, at + .5), null);
+      assert.deepEqual(hit(125, 105, at), fish);
+      assert.equal(hit(x, y, at), null);
+    }
     world.fishes.f.x += 4;
     cache.refreshPoses(world);
-    assert.notDeepEqual(draw(8), first);
-    assert.equal(hit(121, 8), null);
-    assert.deepEqual(hit(161, 8), { kind: 'fish', id: 'f' });
-    assert.deepEqual(hit(121, 7), { kind: 'fish', id: 'f' });
-    draw(9, { camera: { x: 14, y: 20 } });
-    assert.deepEqual(hit(121, 9), { kind: 'fish', id: 'f' });
-    assert.deepEqual(hit(161, 8), { kind: 'fish', id: 'f' });
+    assert.notDeepEqual(draw(15), first);
+    assert.equal(hit(121, 101, 15), null);
+    assert.deepEqual(hit(161, 101, 15), fish);
+    assert.deepEqual(hit(121, 101, 14), fish);
+    draw(16, { camera: { x: 14, y: 20 } });
+    assert.deepEqual(hit(121, 101, 16), fish);
+    assert.deepEqual(hit(161, 101, 15), fish);
     world.chars.a.ch = 'B';
     revision++;
-    assert(draw(10).some(([ch]) => ch === 'B'));
-    draw(11);
-    assert(draw(12, { sickFishIds: new Set(['f']) }).some(([ch]) => ch === '郁'));
-    draw(13);
-    draw(14);
+    assert(draw(17).some(([ch]) => ch === 'B'));
+    draw(18);
+    assert(draw(19, { sickFishIds: new Set(['f']) }).some(([ch]) => ch === '郁'));
+    draw(20);
+    draw(21);
     // Both glyphs need the only slot. The old UV must be submitted before
     // food replaces it, and the next frame must recapture the fish.
-    assert.deepEqual(draw(15, { consumables: [{ x: 14, y: 20, ch: 'F', color: '#aaa' }] }).map(([ch]) => ch), ['B', 'F']);
-    assert.deepEqual(draw(16).map(([ch]) => ch), ['B']);
-    assert.deepEqual(hit(161, 15), { kind: 'fish', id: 'f' });
+    assert.deepEqual(draw(22, { consumables: [{ x: 14, y: 20, ch: 'F', color: '#aaa' }] }).map(([ch]) => ch), ['B', 'F']);
+    assert.deepEqual(draw(23).map(([ch]) => ch), ['B']);
+    assert.deepEqual(hit(161, 101, 22), fish);
   } finally { r.dispose(); }
 });
 

@@ -6,6 +6,23 @@ import (
 	"fishcome/internal/sim"
 )
 
+func (r *Runtime) observeLeader(leader string) {
+	if leader == r.lastLeader {
+		return
+	}
+	// End our publishing term, but keep a follower's applied baseline across
+	// a disconnect. A returning sender still has to confirm a lower sequence.
+	if r.streamLeader == r.nodeID {
+		r.streamLeader = ""
+	}
+	r.lastLeader, r.snapshotConfirm = leader, nil
+	if leader == r.nodeID {
+		_ = r.broadcastSnapshot("snapshot")
+	} else if leader != "" {
+		_ = r.requestSnapshot(leader)
+	}
+}
+
 // A re-elected process must not reuse a sequence it already advertised.
 func (r *Runtime) establishLeaderStream() uint64 {
 	seq := r.Node.LastSequence()
@@ -104,6 +121,17 @@ func (r *Runtime) sendSnapshot(kind, replyTo string) error {
 	return r.broadcast(kind, meshSnapshot{Data: zipped, Seq: seq, Chunks: chunks, ReplyTo: &replyTo})
 }
 
+func (r *Runtime) confirmLowerSnapshot(leader string, b meshSnapshot, revision uint64) {
+	if r.snapshotConfirm != nil {
+		return
+	}
+	r.snapshotConfirm = &snapshotConfirmation{
+		token: newID(), revision: max(revision, r.streamRevision), legacy: b.ReplyTo == nil,
+	}
+	r.Node.AwaitSnapshot(leader, r.appliedStepSeq)
+	r.meshResync.signal()
+}
+
 func (r *Runtime) installLeaderSnapshot(leader string, b meshSnapshot, saved *runtimeSave) error {
 	remote := saved.Checkpoint.World
 	if leader == r.streamLeader && b.Seq < r.appliedStepSeq {
@@ -112,11 +140,7 @@ func (r *Runtime) installLeaderSnapshot(leader string, b meshSnapshot, saved *ru
 			return err
 		}
 		if !confirmed {
-			if r.snapshotConfirm == nil {
-				r.snapshotConfirm = &snapshotConfirmation{token: newID(), revision: saved.Revision, legacy: b.ReplyTo == nil}
-				r.Node.AwaitSnapshot(leader, r.appliedStepSeq)
-				r.meshResync.signal()
-			}
+			r.confirmLowerSnapshot(leader, b, saved.Revision)
 			return nil
 		}
 	}
@@ -127,7 +151,7 @@ func (r *Runtime) installLeaderSnapshot(leader string, b meshSnapshot, saved *ru
 		return err
 	}
 	r.lastLeader, r.streamLeader, r.snapshotConfirm = leader, leader, nil
-	r.appliedStepSeq = b.Seq
+	r.appliedStepSeq, r.streamRevision = b.Seq, saved.Revision
 	r.Node.ResetStream(leader, b.Seq)
 	r.publish(true, nil)
 	return nil
