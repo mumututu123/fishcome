@@ -63,8 +63,13 @@ withNativeLaunchers(async ({ launch, browser }) => {
 
   // No-reload launcher restart E2E: keep tab B open without reload or manual connect.
   await second.stop();
+  const offlineMessage = '伙伴重启期间保存的消息';
+  await chat(a, a, offlineMessage);
   await second.start();
-  await b.waitForFunction(() => tide.network.peers.length > 0, { timeout: 20000 });
+  const restartedNode = (await second.query('peers')).nodeId;
+  assert.notEqual(restartedNode, initialNode);
+  await b.waitForFunction(id => tide.network.node === id && tide.network.peers.length > 0, restartedNode, { timeout: 20000 });
+  await b.locator('#chatMessages .message').filter({ hasText: offlineMessage }).waitFor();
   await chat(a, b, '无刷新重启自动重连消息');
   // HTTP endpoints (diagnostics scan) must succeed with the auto-refreshed launcher token.
   await b.keyboard.press('Control+Shift+D');

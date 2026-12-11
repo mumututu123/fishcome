@@ -82,7 +82,7 @@ type Runtime struct {
 	closed             bool
 	replacementPending bool
 	pendingInvite      string
-	wasOnline          bool
+	nextReconnect      time.Time
 	lastLeader         string
 	streamLeader       string
 	appliedStepSeq     uint64 // Applied to World, independently of mesh delivery to the inbox.
@@ -422,13 +422,16 @@ func (r *Runtime) Advance(now time.Time, active bool, onlineSeconds float64) err
 		return err
 	}
 	r.now = now.UnixMilli()
-	becameOnline := active && !r.wasOnline
-	r.wasOnline = active
 	if r.Node != nil {
 		r.Node.SetOnline(active)
-		if r.Node.Degree() == 0 {
+		isolated := r.Node.Degree() == 0
+		if !active || !isolated {
+			r.nextReconnect = time.Time{}
+		}
+		if isolated {
 			r.observeLeader("")
-			if becameOnline && len(r.known) > 0 {
+			if active && len(r.known) > 0 && !now.Before(r.nextReconnect) {
+				r.nextReconnect = now.Add(mesh.LeaseTTL)
 				r.startReconnectKnownLocked()
 			}
 		} else if active {
