@@ -162,14 +162,19 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	waitRegressionMesh(t, caughtUp)
 	// A lower snapshot from the same process could be delayed, or the
 	// node could have been re-elected. Ask the sender even if no steps follow.
-	latest, err := json.Marshal(leader.save())
-	if err != nil {
-		t.Fatal(err)
+	encodeSnapshot := func(s runtimeSave) []byte {
+		t.Helper()
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := sim.EncodeMeshDeltaGzip(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
 	}
-	current, err := sim.EncodeMeshDeltaGzip(latest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current := encodeSnapshot(leader.save())
 	// Sequence and topology revision can advance independently. Model an older
 	// clock at the same sender revision, so revision alone cannot settle these
 	// confirmations. A legacy branch merge must then advance beyond this revision.
@@ -178,14 +183,7 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 		t.Fatal(err)
 	}
 	older.Revision = leader.TopologyRev
-	rawOlder, err := json.Marshal(older)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ambiguous, err := sim.EncodeMeshDeltaGzip(rawOlder)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ambiguous := encodeSnapshot(older)
 	for _, confirmedSeq := range []uint64{3, 1} {
 		install(3, current, &ordinary) // Sequence 3 is known only from a snapshot.
 		for len(requests) > 0 {
@@ -256,8 +254,6 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	}
 	install(1, zipped, nil)
 	assertLegacyPending()
-	install(1, current, nil) // Same world and revision as the last accepted snapshot.
-	assertLegacyPending()
 
 	var envelope struct{ Body meshSnapshot }
 	if err := json.Unmarshal(join.Payload, &envelope); err != nil {
@@ -280,14 +276,14 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	if leader.TopologyRev <= older.Revision {
 		t.Fatal("processing a legacy join must advance the sender revision")
 	}
-	merged, err := json.Marshal(leader.save())
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := sim.EncodeMeshDeltaGzip(merged)
-	if err != nil {
-		t.Fatal(err)
-	}
+	merged := leader.save()
+	stale := merged
+	stale.Revision = older.Revision
+	// Isolate the revision check: both payloads contain the complete merged
+	// world, but only the one with a newer revision confirms our join.
+	install(1, encodeSnapshot(stale), nil)
+	assertLegacyPending()
+	payload := encodeSnapshot(merged)
 	install(1, payload, nil)
 	follower.mu.Lock()
 	baseline, tick, waiting := follower.appliedStepSeq, follower.World.Tick, follower.snapshotConfirm != nil
