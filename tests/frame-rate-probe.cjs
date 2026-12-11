@@ -32,8 +32,8 @@ async function controlSwim(page, fishId) {
 }
 
 // Offsets are measured in cells relative to the confirmed endpoint. Reject
-// both endpoints, overshoot, motion on the wrong axis and invisible targets.
-function paintedSwim(frames, steps, lowCadence) {
+// both endpoints, overshoot and motion on the wrong axis in the hit geometry.
+function hasInterpolatedHit(frames, steps, lowCadence) {
   const previous = new Map();
   for (const { offset, tick } of frames) {
     const dx = steps.get(tick);
@@ -47,4 +47,58 @@ function paintedSwim(frames, steps, lowCadence) {
   return false;
 }
 
-module.exports = { controlSwim, paintedSwim };
+// Sample the output surface separately from the timed live-socket presentations.
+async function checkSwimPixels({ backend, mode }) {
+  const [{ SeaRenderHost }, { World, CONFIG }] = await Promise.all([import('/render/index.js'), import('/engine.js')]);
+  const world = new World(Date.now(), 'swim-pixel-check');
+  const fish = { id: 'target', x: 380, y: 23, facing: 1, cx: 0, cy: 0 };
+  world.data.fishes.target = fish;
+  for (const [x, color] of ['#ff00ff', '#00ff00'].entries()) {
+    const id = 'cell' + x;
+    world.data.chars[id] = { id, kind: 'fish', entity: fish.id, x, y: 0, ch: '█', color };
+  }
+  const canvas = document.body.appendChild(document.createElement('canvas'));
+  const host = new SeaRenderHost(canvas, { forceCpu: backend === 'cpu' });
+  try {
+    await host.setMode(mode);
+    host.camera = { x: fish.x, y: fish.y };
+    host.frameRate = 30;
+    const start = 1000;
+    host.presentSwims(world, new Map([[fish.id, 5]]), start);
+    const sample = document.createElement('canvas');
+    sample.width = host.cell * 4;
+    sample.height = host.cell * 3;
+    const ctx = sample.getContext('2d', { willReadFrequently: true });
+    const centers = [];
+    for (const fraction of [.25, .75, 1]) {
+      host.draw(world, start + CONFIG.step * fraction);
+      if (host.backend !== backend || !!host.scene3d !== (mode === '3d')) throw Error(backend + ' ' + mode + ' renderer unavailable');
+      const surface = host.webglCanvas ?? canvas;
+      const scale = surface.width / host.width;
+      ctx.drawImage(surface, (host.width / 2 - 2 * host.cell) * scale, (host.height / 2 - host.cell) * scale,
+        sample.width * scale, sample.height * scale, 0, 0, sample.width, sample.height);
+      const pixels = ctx.getImageData(0, 0, sample.width, sample.height).data;
+      let x = 0, y = 0, count = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] <= pixels[i + 1] + 50 || pixels[i + 2] <= pixels[i + 1] + 50) continue;
+        x += (i / 4) % sample.width;
+        y += Math.floor(i / 4 / sample.width);
+        count++;
+      }
+      if (!count) throw Error(backend + ' ' + mode + ' missing target pixels at ' + fraction);
+      centers.push({ x: x / count, y: y / count, fraction });
+    }
+    const end = centers.at(-1);
+    for (const point of centers.slice(0, -1)) {
+      const expected = host.cell * (1 - point.fraction);
+      if (Math.abs(end.x - point.x - expected) > 1.25 || Math.abs(end.y - point.y) > 1.25) {
+        throw Error(backend + ' ' + mode + ' incorrect target pixel positions ' + JSON.stringify(centers));
+      }
+    }
+  } finally {
+    host.dispose();
+    canvas.remove();
+  }
+}
+
+module.exports = { controlSwim, hasInterpolatedHit, checkSwimPixels };

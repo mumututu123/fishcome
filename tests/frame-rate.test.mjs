@@ -117,15 +117,15 @@ test('切回时绘制线程先接上页面已有的鱼位，已同步的低帧�
   assert.deepEqual(draws, [3000, 3000], '后台保持同步时，切回一帧后应继续遵守每秒一帧');
 });
 
-test('浏览器验收只把两个鱼位之间实际画出的点算作插值', () => {
+test('浏览器帧率采样能识别沿游动方向插值的命中坐标', () => {
   for (const dx of [-1, 1]) {
     const steps = new Map([[500, dx]]);
     const frames = (...remaining) => remaining.map(r => ({ tick: 500, offset: { x: -dx * r, y: 0 } }));
-    assert.equal(probe.paintedSwim(frames(.75, .25), steps, false), true);
-    assert.equal(probe.paintedSwim(frames(.5, .5, .5), steps, false), false);
-    assert.equal(probe.paintedSwim(frames(.25, .75), steps, false), false);
-    assert.equal(probe.paintedSwim(frames(1, 0, -.5, 2), steps, true), false);
-    assert.equal(probe.paintedSwim(frames(.5), steps, true), true);
+    assert.equal(probe.hasInterpolatedHit(frames(.75, .25), steps, false), true);
+    assert.equal(probe.hasInterpolatedHit(frames(.5, .5, .5), steps, false), false);
+    assert.equal(probe.hasInterpolatedHit(frames(.25, .75), steps, false), false);
+    assert.equal(probe.hasInterpolatedHit(frames(1, 0, -.5, 2), steps, true), false);
+    assert.equal(probe.hasInterpolatedHit(frames(.5), steps, true), true);
   }
 });
 

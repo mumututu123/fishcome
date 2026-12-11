@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { withNativeLaunchers, place, observePoses, pause, chromium } = require('./native-browser.cjs');
-const { controlSwim, paintedSwim } = require('./frame-rate-probe.cjs');
+const { controlSwim, hasInterpolatedHit, checkSwimPixels } = require('./frame-rate-probe.cjs');
 
 // Observe actual presentations, not requestAnimationFrame callbacks that can
 // fire even when the renderer skips a frame.
@@ -90,10 +90,10 @@ async function measure(page, fps, motion, { softwareWebgl3d = false } = {}) {
   const minCadence = softwareWebgl3d ? 2.5 : fps * 26 / 30;
   const maxCadence = softwareWebgl3d ? fps * 38 / 30 : fps * 34 / 30;
   assert(measured >= minCadence && measured <= maxCadence, `${fps} fps actual cadence ${measured}: ${JSON.stringify(frames.map(f => [f.tick, f.at]))}`);
-  assert(frames.every(f => f.firstFishScreen != null), `${fps} fps frames must actually draw fish`);
+  assert(frames.every(f => f.firstFishScreen != null), `${fps} fps frames must contain fish hit coordinates`);
   assert(motion.steps.size >= 2, `${fps} fps measurement needs two native pose ticks for the target fish`);
-  assert(paintedSwim(frames, motion.steps, softwareWebgl3d),
-    `${fps} fps must paint the target fish moving toward its confirmed position`);
+  assert(hasInterpolatedHit(frames, motion.steps, softwareWebgl3d),
+    `${fps} fps target fish hit coordinates must move toward the confirmed position`);
   return measured.toFixed(1);
 }
 
@@ -232,6 +232,15 @@ withNativeLaunchers(async ({ launch }) => {
       await other.close(); await page.close();
       console.log(`${backend} ${relief ? '3D' : '2D'}: ${[defaultFps, ...rates].join('/')} fps, camera/follow/visibility passed`);
     }
+    const pixelPage = await context.newPage();
+    try {
+      await pixelPage.setViewportSize({ width: 320, height: 200 });
+      await pixelPage.goto(node.base + '/welcome.html');
+      for (const backend of ['cpu', 'webgl2']) for (const mode of ['2d', '3d']) {
+        await pixelPage.evaluate(checkSwimPixels, { backend, mode });
+      }
+      console.log('Target fish pixels interpolate in CPU and WebGL2 flat and relief modes');
+    } finally { await pixelPage.close(); }
     const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     try {
       const page = await mobile.newPage();
