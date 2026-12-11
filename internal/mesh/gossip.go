@@ -119,12 +119,11 @@ type Config struct {
 	// OnDelta, if provided, receives contiguous deltas in sequence order.
 	// It must return promptly and not call BroadcastDelta or Close.
 	OnDelta func(Delta)
-	// ValidateDelta, if provided, filters inbound deltas before dedup,
-	// buffering, or sequence advancement so stale-leader traffic cannot occupy
-	// history slots or advance lastSeq on a new leader's stream.
-	ValidateDelta func(Delta) bool
-	// OnResync asks the consumer to load a snapshot when the gap exceeds
-	// HistorySize. It runs outside locks; ResetSequence resumes delivery.
+	// ValidateDelta checks a previously unseen inbound frame against the
+	// elected leader under the delivery lock. It must not call back into Node.
+	ValidateDelta func(d Delta, leader string) bool
+	// OnResync asks for a snapshot when a new leader or an unrecoverable
+	// gap is observed. It runs outside locks.
 	OnResync func(expectedSeq, availableSeq uint64)
 	// OnSync handles unordered application messages (branch exchange, commands and resync requests).
 	OnSync func(Delta)
@@ -172,13 +171,16 @@ type Node struct {
 	seen     *DedupCache
 	election *Election
 
-	deliveryMu       sync.Mutex
-	seqMu            sync.Mutex
-	history          [HistorySize]historyEntry
-	haves            [HistorySize]haveEntry
-	haveWake         chan struct{}
-	lastSeq, highSeq uint64
-	resyncPending    bool
+	deliveryMu        sync.Mutex
+	seqMu             sync.Mutex
+	streamLeader      string
+	history           [HistorySize]historyEntry
+	haves             [HistorySize]haveEntry
+	haveWake          chan struct{}
+	lastSeq, highSeq  uint64
+	resyncPending     bool
+	nextSnapshotRetry time.Time
+	pendingTail       uint64 // Highest step or advertisement seen while waiting for a baseline.
 }
 
 func NewNode(cfg Config) *Node {
@@ -670,14 +672,28 @@ func (n *Node) BroadcastDelta(msgID string, seq uint64, payload []byte) error {
 }
 
 func (n *Node) acceptDelta(d Delta, wire []byte, sender *peer) {
-	if sender != nil && n.cfg.ValidateDelta != nil && !n.cfg.ValidateDelta(d) {
-		return
+	n.deliveryMu.Lock()
+	var leader string
+	if sender != nil && n.cfg.ValidateDelta != nil {
+		leader = n.Leader()
+		if n.seen.contains(d.ID) || !n.cfg.ValidateDelta(d, leader) {
+			n.deliveryMu.Unlock()
+			return
+		}
 	}
 	if n.seen.Seen(d.ID) {
+		n.deliveryMu.Unlock()
 		return
 	}
-	n.deliveryMu.Lock()
 	n.seqMu.Lock()
+	newStream := leader != "" && leader != n.streamLeader
+	if newStream {
+		// A step may beat its leader's snapshot. Buffer in that leader's
+		// own history and wait for the baseline before delivering anything.
+		n.evictHistoryLocked(0)
+		n.streamLeader, n.lastSeq = leader, 0
+		n.waitForSnapshotLocked()
+	}
 	next := n.lastSeq + 1
 	if h := &n.haves[d.Seq%HistorySize]; h.seq == d.Seq && h.id == d.ID {
 		*h = haveEntry{}
@@ -689,10 +705,13 @@ func (n *Node) acceptDelta(d Delta, wire []byte, sender *peer) {
 	if d.Seq > n.highSeq {
 		n.highSeq = d.Seq
 	}
-	var resync bool
+	resync := newStream && n.cfg.OnResync != nil
 	if n.highSeq > n.lastSeq && n.highSeq-n.lastSeq > HistorySize && !n.resyncPending {
-		n.resyncPending = true
+		n.waitForSnapshotLocked()
 		resync = n.cfg.OnResync != nil
+	}
+	if n.resyncPending {
+		n.pendingTail = max(n.pendingTail, d.Seq)
 	}
 	ready := n.drainReadyLocked()
 	waiting := n.resyncPending
@@ -745,6 +764,9 @@ func (n *Node) receiveHave(p *peer, wire []byte) {
 	}
 	n.seqMu.Lock()
 	defer n.seqMu.Unlock()
+	if n.resyncPending {
+		n.pendingTail = max(n.pendingTail, d.Seq)
+	}
 	if d.Seq <= n.lastSeq {
 		return
 	}
@@ -846,45 +868,98 @@ func (n *Node) evictHistoryLocked(seq uint64) {
 	}
 	clear(n.history[:])
 	clear(n.haves[:])
+	n.pendingTail = 0
 	n.highSeq = seq
 }
 
 // ResetSequence acknowledges a snapshot applied through seq on the current
 // leader stream and delivers any following contiguous buffered deltas.
 func (n *Node) ResetSequence(seq uint64) {
+	n.resetSequence("", seq)
+}
+
+// ResetStream installs a leader snapshot. Retain steps already buffered from
+// that leader, including those that arrived before the snapshot.
+func (n *Node) ResetStream(leader string, seq uint64) {
+	n.resetSequence(leader, seq)
+}
+
+func (n *Node) resetSequence(leader string, seq uint64) {
 	n.deliveryMu.Lock()
-	defer n.deliveryMu.Unlock()
 	n.seqMu.Lock()
-	if seq < n.lastSeq {
-		// A snapshot from the current leader may be applied after its next
-		// delta already arrived, or a lower sequence baseline may be installed.
-		// Evict cached deltas AND forget their IDs from the dedup cache so
-		// subsequent PullResp recovery is not dropped for DedupTTL.
+	// A step received during confirmation may belong to either baseline.
+	// Discard its payload, but a current snapshot must account for it.
+	var discardedThrough uint64
+	if leader != "" && n.streamLeader == leader && n.resyncPending && seq < n.lastSeq {
+		discardedThrough = n.pendingTail
 		n.evictHistoryLocked(seq)
+	} else if leader != "" && n.streamLeader != leader {
+		n.evictHistoryLocked(seq)
+		n.streamLeader = leader
 	}
 	n.lastSeq = seq
 	if seq > n.highSeq {
 		n.highSeq = seq
 	}
-	n.resyncPending = false
+	high := n.highSeq
+	// If the tail no longer fits in history, ask for a current snapshot.
+	// Forget that unreachable tail so the reply can also establish a lower
+	// baseline when the same node has become leader again.
+	gap := high-seq > HistorySize
+	if gap {
+		n.evictHistoryLocked(seq)
+	}
+	request := gap || discardedThrough > seq
+	n.pendingTail = 0
+	if request {
+		n.waitForSnapshotLocked()
+	} else {
+		n.resyncPending = false
+	}
 	ready := n.drainReadyLocked()
 	n.seqMu.Unlock()
 	for _, d := range ready {
 		n.cfg.OnDelta(d)
 	}
+	n.deliveryMu.Unlock()
+	if request && n.cfg.OnResync != nil {
+		n.cfg.OnResync(seq+1, max(high, discardedThrough))
+	}
 }
 
-// ResetStream switches the delivery baseline to seq on a new leader stream,
-// unconditionally evicting any buffered deltas/haves from the prior stream
-// even when the new leader shares the same or higher sequence number.
-func (n *Node) ResetStream(seq uint64) {
+func (n *Node) waitForSnapshotLocked() {
+	n.resyncPending = true
+	n.nextSnapshotRetry = n.cfg.Now().Add(n.cfg.LeaseTTL)
+}
+
+// ExpectSnapshot also covers a lost initial request before any step arrives.
+func (n *Node) ExpectSnapshot(leader string) {
+	n.deliveryMu.Lock()
+	defer n.deliveryMu.Unlock()
+	if leader == "" || leader != n.Leader() {
+		return
+	}
+	n.seqMu.Lock()
+	defer n.seqMu.Unlock()
+	if n.streamLeader != leader {
+		n.evictHistoryLocked(0)
+		n.streamLeader, n.lastSeq = leader, 0
+	}
+	n.waitForSnapshotLocked()
+}
+
+// AwaitSnapshot discards an ambiguous or incompatible tail and suspends
+// delivery until the consumer installs a fresh baseline.
+func (n *Node) AwaitSnapshot(leader string, seq uint64) {
 	n.deliveryMu.Lock()
 	defer n.deliveryMu.Unlock()
 	n.seqMu.Lock()
-	n.evictHistoryLocked(seq)
-	n.lastSeq = seq
-	n.resyncPending = false
-	n.seqMu.Unlock()
+	defer n.seqMu.Unlock()
+	if n.streamLeader == leader {
+		n.evictHistoryLocked(seq)
+		n.lastSeq = seq
+		n.waitForSnapshotLocked()
+	}
 }
 
 func cloneDelta(d Delta) Delta {
@@ -898,8 +973,7 @@ func (n *Node) LastSequence() uint64 {
 	return n.lastSeq
 }
 
-// NeedsResync reports whether a sequence gap exceeded HistorySize and requires
-// snapshot synchronization followed by ResetSequence.
+// NeedsResync reports whether delivery is waiting for a snapshot baseline.
 func (n *Node) NeedsResync() (pending bool, expectedSeq, availableSeq uint64) {
 	n.seqMu.Lock()
 	defer n.seqMu.Unlock()
@@ -977,9 +1051,20 @@ func (n *Node) respondPull(p *peer, wire []byte) {
 func (n *Node) retryPull() {
 	n.seqMu.Lock()
 	from, high := n.lastSeq+1, n.highSeq
-	waiting := n.resyncPending
+	if n.resyncPending {
+		now := n.cfg.Now()
+		retry := !now.Before(n.nextSnapshotRetry)
+		if retry {
+			n.nextSnapshotRetry = now.Add(n.cfg.LeaseTTL)
+		}
+		n.seqMu.Unlock()
+		if retry && n.cfg.OnResync != nil {
+			n.cfg.OnResync(from, high)
+		}
+		return
+	}
 	n.seqMu.Unlock()
-	if waiting || from >= high || high-from >= HistorySize {
+	if from >= high || high-from >= HistorySize {
 		return
 	}
 	n.mu.Lock()

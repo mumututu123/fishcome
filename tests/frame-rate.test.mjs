@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Renderer } from '../www/renderer.js';
 import { SeaFrames } from '../www/frame-rate.js';
 import { ViewSnapshotCache } from '../www/render/view-adapter.js';
-import { hash } from '../www/world-hash.js';
+import probe from './frame-rate-probe.cjs';
 
 test('默认海景和跟随镜头显示刚结算的鱼位，指定帧率能看到中间鱼位', () => {
   const fish = { id: 'a', x: 11, y: 12, facing: 1 };
@@ -117,16 +117,15 @@ test('切回时绘制线程先接上页面已有的鱼位，已同步的低帧�
   assert.deepEqual(draws, [3000, 3000], '后台保持同步时，切回一帧后应继续遵守每秒一帧');
 });
 
-test('确定性测试鱼 ID 在连续 16 个游动周期内永不进入静止或趋光停顿', () => {
-  const id = '00000000-0000-4000-8000-000000000266';
-  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-  const traits = ['quiet', 'social', 'deep', 'curious'];
-  assert.equal(traits[hash('habit:' + id) % 4], 'curious');
-  for (let phase = 0; phase < 16; phase++) {
-    const r = hash(id + ':' + phase) % 9;
-    const dx = (r % 3) - 1, dy = Math.floor(r / 3) - 1;
-    assert(dx !== 0 || dy !== 0, `phase ${phase} must not be stationary`);
-    if (phase % 3 === 0) assert.notEqual(dx, 0, `phase ${phase} must keep horizontal motion under light weather`);
+test('浏览器验收只把两个鱼位之间实际画出的点算作插值', () => {
+  for (const dx of [-1, 1]) {
+    const steps = new Map([[500, dx]]);
+    const frames = (...remaining) => remaining.map(r => ({ tick: 500, offset: { x: -dx * r, y: 0 } }));
+    assert.equal(probe.paintedSwim(frames(.75, .25), steps, false), true);
+    assert.equal(probe.paintedSwim(frames(.5, .5, .5), steps, false), false);
+    assert.equal(probe.paintedSwim(frames(.25, .75), steps, false), false);
+    assert.equal(probe.paintedSwim(frames(1, 0, -.5, 2), steps, true), false);
+    assert.equal(probe.paintedSwim(frames(.5), steps, true), true);
   }
 });
 

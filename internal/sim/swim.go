@@ -163,10 +163,14 @@ func (m *swimGeometry) fits(p Pose) bool {
 	}
 	if m.integer {
 		coords := h.oriented[facingIndex(int(p.Facing))]
-		if m.frontier && p.Facing == m.before.Facing {
+		if m.frontier {
+			turned := p.Facing != m.before.Facing
 			dx, dy := int(p.X-m.before.X), int(p.Y-m.before.Y)
+			if turned {
+				dx -= int(m.before.Facing) * (h.Bounds.MinX + h.Bounds.MaxX)
+			}
 			if dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1 {
-				coords = h.Delta(int(p.Facing), dx, dy).Enter
+				coords = h.poseDelta(int(m.before.Facing), dx, dy, turned).Enter
 			}
 		}
 		return m.clearOffsets(int(p.X), int(p.Y), coords, FlagMoves)
@@ -368,11 +372,16 @@ func advanceSwimmingTrace(g *Grid, s *SwimmerTable, slot uint16, dx, dy int, avo
 		p.X = WrapXFloat(p.X)
 	}
 	if !samePosition(before, p) {
-		if m.integer && probes == nil && h.Bounds.Width < WorldWidth && p.Facing == before.Facing &&
+		origin := before.X
+		turned := p.Facing != before.Facing
+		if turned {
+			origin = pivot
+		}
+		if m.integer && probes == nil && h.Bounds.Width < WorldWidth && (!turned || m.frontier) &&
 			before.Y+float64(h.Bounds.MinY) >= 0 && before.Y+float64(h.Bounds.MaxY) < WorldDepth &&
 			p.Y+float64(h.Bounds.MinY) >= 0 && p.Y+float64(h.Bounds.MaxY) < WorldDepth &&
-			unwrapped-before.X == float64(moveX) && p.Y-before.Y == float64(moveY) {
-			d := h.Delta(int(p.Facing), moveX, moveY)
+			unwrapped-origin == float64(moveX) && p.Y-before.Y == float64(moveY) {
+			d := h.poseDelta(int(before.Facing), moveX, moveY, turned)
 			for _, c := range d.Leave {
 				g.removeIndex((int(before.Y)+int(c.Y))*WorldWidth+WrapX(int(before.X)+int(c.X)), slot)
 			}

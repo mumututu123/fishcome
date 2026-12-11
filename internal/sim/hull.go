@@ -12,6 +12,23 @@ type SweepSpan struct{ First, Last, Y int16 }
 // Enter relative to the new origin. They contain only changed cells.
 type MoveDelta struct{ Enter, Leave []CellOffset }
 
+// All four immutable lists for a direction share one right-sized allocation.
+// The compiler reuses its working slices across directions and both facings.
+func storeDeltas(move, turn MoveDelta) (MoveDelta, MoveDelta) {
+	cells := make([]CellOffset, len(move.Enter)+len(move.Leave)+len(turn.Enter)+len(turn.Leave))
+	take := func(src []CellOffset) []CellOffset {
+		if len(src) == 0 {
+			return nil
+		}
+		n := copy(cells, src)
+		dst := cells[:n:n]
+		cells = cells[n:]
+		return dst
+	}
+	return MoveDelta{Enter: take(move.Enter), Leave: take(move.Leave)},
+		MoveDelta{Enter: take(turn.Enter), Leave: take(turn.Leave)}
+}
+
 type Bounds struct{ MinX, MaxX, MinY, MaxY, Width, Height int }
 
 type Hull struct {
@@ -21,6 +38,7 @@ type Hull struct {
 	Duplicate bool
 	// Indexed by facing (-1 = 0, +1 = 1) and trail code (4 is stationary).
 	MoveDeltas [2][9]MoveDelta
+	turnDeltas [2][9]MoveDelta
 	oriented   [2][]CellOffset
 	legacy     bool
 }
@@ -34,6 +52,14 @@ func facingIndex(facing int) int {
 func trailCode(dx, dy int) uint8 { return uint8((dy+1)*3 + dx + 1) }
 func (h *Hull) Delta(facing, dx, dy int) *MoveDelta {
 	return &h.MoveDeltas[facingIndex(facing)][trailCode(dx, dy)]
+}
+
+// dx and dy are the movement after the optional pivot about the body's centre.
+func (h *Hull) poseDelta(facing, dx, dy int, turned bool) *MoveDelta {
+	if turned {
+		return &h.turnDeltas[facingIndex(facing)][trailCode(dx, dy)]
+	}
+	return h.Delta(facing, dx, dy)
 }
 
 // Intern compiles each distinct coordinate multiset only once, independently
@@ -102,6 +128,11 @@ func compileHull(xy []CellOffset) *Hull {
 		h.Sweeps = append(h.Sweeps, SweepSpan{int16(first), int16(b.MinX + b.MaxX - first), xy[start].Y})
 		start = end
 	}
+	move := MoveDelta{Enter: make([]CellOffset, 0, len(xy)), Leave: make([]CellOffset, 0, len(xy))}
+	var turn MoveDelta
+	if b.Width < WorldWidth {
+		turn = MoveDelta{Enter: make([]CellOffset, 0, len(xy)), Leave: make([]CellOffset, 0, len(xy))}
+	}
 	for _, facing := range []int16{-1, 1} {
 		fi := facingIndex(int(facing))
 		oriented := make([]CellOffset, len(xy))
@@ -114,18 +145,31 @@ func compileHull(xy []CellOffset) *Hull {
 		h.oriented[fi] = oriented
 		for dy := int16(-1); dy <= 1; dy++ {
 			for dx := int16(-1); dx <= 1; dx++ {
-				if dx == 0 && dy == 0 {
-					continue
-				}
-				d := &h.MoveDeltas[fi][trailCode(int(dx), int(dy))]
+				move.Enter, move.Leave = move.Enter[:0], move.Leave[:0]
+				turn.Enter, turn.Leave = turn.Enter[:0], turn.Leave[:0]
+				pivot := facing * int16(b.MinX+b.MaxX)
+				canTurn := b.Width < WorldWidth && dx != facing
 				for _, c := range oriented {
 					if !used[CellOffset{c.X - dx, c.Y - dy}] {
-						d.Leave = append(d.Leave, c)
+						move.Leave = append(move.Leave, c)
 					}
 					if !used[CellOffset{c.X + dx, c.Y + dy}] {
-						d.Enter = append(d.Enter, c)
+						move.Enter = append(move.Enter, c)
+					}
+					if !canTurn {
+						continue
+					}
+					// Reflection is its own inverse. Resolve membership in the
+					// old coordinate set, but store Enter relative to the new origin.
+					if !used[CellOffset{pivot + dx - c.X, c.Y - dy}] {
+						turn.Leave = append(turn.Leave, c)
+					}
+					if !used[CellOffset{pivot + dx - c.X, c.Y + dy}] {
+						turn.Enter = append(turn.Enter, CellOffset{-c.X, c.Y})
 					}
 				}
+				dir := trailCode(int(dx), int(dy))
+				h.MoveDeltas[fi][dir], h.turnDeltas[fi][dir] = storeDeltas(move, turn)
 			}
 		}
 	}

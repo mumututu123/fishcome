@@ -37,7 +37,7 @@ Mixed files remain active; worker, replica and simulation assertions are now cov
 | `browser-fish-collision.cjs` | `LEGACY_BROWSER` | Historical pre-M3 browser script (imports retired `engine.js`/stubbed `storage.js`/`network.js`; not active coverage). Collisions, billing, merge, restart and leader takeover covered by `sim.TestSwimOverlapsAndBounds`, `sim.TestSwimHullDeltas`, `sim.TestMergeGeometryTieAndUproot`, `sim.TestMergeFullSea`, `sim.TestLedgerFishAndFood`, `profile.TestRuntimeLifecycleAndPersistence`, `launcher.TestRuntimeTwoNodeTCPMeshSync`, `browser-smoke.cjs`. |
 | `browser-fish-gender.cjs` | `LEGACY_BROWSER` | Historical pre-M3 browser script (serves `www/index.html` with legacy `/local/` mock lacking `/ws`; not active coverage). Gender rules/controls covered by `sim.TestLedgerValidation`, `sim.TestFeedingCheckpointOptionalFields`, `served-ui.cjs`, `ui-contract.test.mjs`. |
 | `browser-fish-profile.cjs` | `LEGACY_BROWSER` | Historical pre-M3 browser script (imports retired `engine.js`/`breeding.js`/`seaweed.js`/stubbed `storage.js`/`network.js`; not active coverage). Name/pedigree logic and panel rendering covered by `fish-profile.test.mjs`, `ui-panels.test.mjs`, `ui-store.test.mjs`, `sim.TestStatusTravelAndProfile`, `sim.TestBreedingIDAndOwnerChoice`. |
-| `browser-frame-rate.cjs` | `MIGRATED` | Real nick/op/FCP1, WebGL2/CPU 2D/3D cadence 2/30/60, camera/follow and visibility recovery in all four combinations; `software3dCI` uses an 800x600 viewport and real `#frameRateSlider` 6 fps cadence. frame-rate.test.mjs retains scheduler behavior. Former artificial worker catch-up and step-duration override no longer apply. |
+| `browser-frame-rate.cjs` | `MIGRATED` | Native launcher and actual presentations across WebGL2/CPU and 2D/3D. Controlled horizontal pose steps verify visible interpolation. Software WebGL2 3D uses the slider at 6 fps. Camera, follow and visibility checks use native poses. |
 | `browser-genesis.cjs` | `LEGACY_BROWSER` | Historical pre-M3 browser script (imports retired `engine.js`/`genesis.js`/`seaweed.js`/stubbed `storage.js`/`network.js`; not active coverage). Genesis rules covered by `sim.TestGenesisDeterministic`, `sim.TestEcologyShadowReplay`, `sim.TestAnnihilationGenesisOrderAndLegacyTerrain`, `sim.TestMergeAndAnnihilationRejectInvalidProofsAndOrigins`. |
 | `browser-geography.cjs` | `LEGACY_BROWSER` | Historical pre-M3 browser script (imports retired `engine.js`/stubbed `storage.js`/`network.js`; not active coverage). Seam/terrain rules and viewport rendering covered by `sim.TestTerrainNodeParity`, `sim.TestTerrainCoordinates`, `sim.TestSwimOverlapsAndBounds`, `sim.TestMergeValidation`, `sim.TestAnnihilationGenesisOrderAndLegacyTerrain`, `geography.test.mjs`, `viewport.test.mjs`, `browser-webgl2.cjs`. |
 | `browser-invite.cjs` | `LEGACY_BROWSER` | Historical pre-M3 browser script (imports stubbed `storage.js`; not active coverage). Invite codec, address privacy and portable ZIP covered by `invite.test.mjs`, `launcher.TestInviteRefreshMetaAndInvite`, `launcher.TestInvitesPublishOnlyUsableAddresses`, `browser-release.cjs`, `served-ui.cjs`. |
@@ -74,6 +74,7 @@ Mixed files remain active; worker, replica and simulation assertions are now cov
 | `fish-status.test.mjs` | `KEEP` | Native sim.TestStatusTravelAndProfile, sim.TestStatusCooldown, sim.TestStarvationContourAndFragments, sim.TestFeedingShadowReplay cover time/movement/hunger; keep browser 24h meal stats, owner list/filter and cache. |
 | `fixtures/crash-launcher.go` | `BENCH_OR_HELPER` | Controlled handoff failure fixture for release regression. |
 | `frame-rate.test.mjs` | `KEEP` | Scheduler default, explicit rate, visibility/catch-up. |
+| `frame-rate-probe.cjs` | `BENCH_OR_HELPER` | Supplies controlled motion on the native socket and checks painted positions against the two endpoints. |
 | `geography.test.mjs` | `KEEP` | Shared wrap/delta/terrain helpers and nickname UI; native sim.TestTerrainNodeParity, sim.TestTerrainCoordinates, sim.TestGridFlagsAndDistance, sim.TestSwimShadowReplay, sim.TestSceneryOperations, sim.TestMergeValidation cover data. |
 | `glyph-atlas.test.mjs` | `KEEP` | Glyph atlas allocation, bleed and cache contracts. |
 | `hit-grid.test.mjs` | `KEEP` | Visual hit order, seam/coordinates. |
@@ -106,6 +107,7 @@ Mixed files remain active; worker, replica and simulation assertions are now cov
 | `viewport-controller.test.mjs` | `KEEP` | Drag/cancel/capture/layout/input lifecycle. |
 | `viewport.test.mjs` | `KEEP` | Sprite cache, viewport/index order, seam/interpolation/hits. |
 | `webgl2-3d.test.mjs` | `KEEP` | 3D terrain/atlas allocation, resource errors, topology caching. |
+| `workflow-config.test.mjs` | `KEEP` | Parses workflow and action YAML and checks the browser suites for PR, release and deep verification. |
 | `zip-entry.cjs` | `BENCH_OR_HELPER` | Release ZIP inspection. |
 
 ## Native CI gates

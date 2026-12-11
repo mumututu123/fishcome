@@ -158,18 +158,42 @@ func TestSwimHullDeltas(t *testing.T) {
 	if h.Bounds.Width != 4 || h.Bounds.Height != 3 {
 		t.Fatal(h.Bounds)
 	}
+	wide := pool.Intern([]CellOffset{{0, 0}, {WorldWidth - 1, 0}})
+	for _, facing := range wide.turnDeltas {
+		for _, delta := range facing {
+			if len(delta.Enter)+len(delta.Leave) != 0 {
+				t.Fatal("full-width bodies use full occupancy; omit their turn deltas")
+			}
+		}
+	}
+	for _, turned := range []bool{false, true} {
+		checkPoseDeltas(t, h, coords, turned)
+	}
+}
+
+func checkPoseDeltas(t *testing.T, h *Hull, coords []CellOffset, turned bool) {
+	t.Helper()
 	for _, face := range []int{-1, 1} {
 		for dy := -1; dy <= 1; dy++ {
 			for dx := -1; dx <= 1; dx++ {
-				if dx == 0 && dy == 0 {
+				if turned && dx == face {
+					d := h.poseDelta(face, dx, dy, true)
+					if len(d.Enter)+len(d.Leave) != 0 {
+						t.Fatalf("unreachable forward movement after turning: facing %d, dy %d", face, dy)
+					}
 					continue
+				}
+				origin, nextFace := dx, face
+				if turned {
+					origin += face * (h.Bounds.MinX + h.Bounds.MaxX)
+					nextFace = -face
 				}
 				old, next := map[CellOffset]bool{}, map[CellOffset]bool{}
 				for _, c := range coords {
 					old[CellOffset{c.X * int16(face), c.Y}] = true
-					next[CellOffset{c.X*int16(face) + int16(dx), c.Y + int16(dy)}] = true
+					next[CellOffset{c.X*int16(nextFace) + int16(origin), c.Y + int16(dy)}] = true
 				}
-				d := h.Delta(face, dx, dy)
+				d := h.poseDelta(face, dx, dy, turned)
 				for _, c := range d.Leave {
 					if !old[c] || next[c] {
 						t.Fatalf("wrong leave %d,%d,%d: %v", face, dx, dy, c)
@@ -177,7 +201,7 @@ func TestSwimHullDeltas(t *testing.T) {
 					delete(old, c)
 				}
 				for _, c := range d.Enter {
-					p := CellOffset{c.X + int16(dx), c.Y + int16(dy)}
+					p := CellOffset{c.X + int16(origin), c.Y + int16(dy)}
 					if old[p] || !next[p] {
 						t.Fatalf("wrong enter %d,%d,%d: %v", face, dx, dy, c)
 					}

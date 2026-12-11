@@ -192,7 +192,7 @@ git push origin v0.1.1
 
 带后缀的版本（如 `v0.2.0-beta.1`）会发布为预发行版。发布使用 GitHub 自动提供的令牌，无需另配个人令牌。日常推送 master 不自动发布。修复工作流后请从 Run workflow 创建一次新运行；旧运行的 Re-run jobs 仍会使用旧版工作流。
 
-本地浏览器和发布验证需先运行 `npm ci` 和 `npx playwright install chromium`；测试默认使用 Playwright 自带的 Chromium。可单独运行 `node --test tests/release-cleanup.test.cjs` 验证热更新后的测试进程清理。Linux 需要 `pwsh`，Windows 统一验证入口使用 Windows PowerShell。CI 会固定当前工作流的构建、验证工具，再切换发行标签代码；旧标签的旧验证脚本不会绕过新版检查。
+首次本地验证前运行 `npm ci` 安装测试依赖。运行浏览器或发布验证时，还需用 `npx playwright install chromium` 安装测试用的 Chromium。可单独运行 `node --test tests/release-cleanup.test.cjs` 验证热更新后的测试进程清理。Linux 需要 `pwsh`，Windows 统一验证入口使用 Windows PowerShell。CI 会固定当前工作流的构建、验证工具，再切换发行标签代码；旧标签的旧验证脚本不会绕过新版检查。
 
 本地验证提供三个独立入口：
 

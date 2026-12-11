@@ -144,6 +144,7 @@ type pairWorkspace struct {
 	unit                                 MotionUnit
 	pose                                 FishState
 	members                              [2]*FishState
+	slots                                [2]uint16
 	cells                                []CharCell
 	body                                 []*CharCell
 	coords                               []CellOffset
@@ -153,7 +154,7 @@ type pairWorkspace struct {
 	trait                                string
 }
 
-func (s *stepWorkspace) pairUnit(r *BreedingRecord, m, f *FishState) *pairWorkspace {
+func (s *stepWorkspace) pairUnit(r *BreedingRecord, a, b uint16) *pairWorkspace {
 	if s.pairCache == nil {
 		s.pairCache = map[string]*pairWorkspace{}
 	}
@@ -162,7 +163,8 @@ func (s *stepWorkspace) pairUnit(r *BreedingRecord, m, f *FishState) *pairWorksp
 		p = &pairWorkspace{wanderSeed: HashStringSeed(":", HashString(r.ID)), trait: Personality(r.ID)}
 		s.pairCache[r.ID] = p
 	}
-	a, b := s.slots[m.ID], s.slots[f.ID]
+	m, f := s.fish[a], s.fish[b]
+	p.slots = [2]uint16{a, b}
 	ha, hb := s.swimmers.Hull[a], s.swimmers.Hull[b]
 	rx, ry := DeltaX(f.X, m.X), f.Y-m.Y
 	if p.first != ha || p.second != hb || p.relX != rx || p.relY != ry || p.faceA != m.Facing || p.faceB != f.Facing {
@@ -204,7 +206,7 @@ func (s *stepWorkspace) pairUnit(r *BreedingRecord, m, f *FishState) *pairWorksp
 	p.unit = MotionUnit{ID: r.ID, Cells: p.body, Fish: &p.pose, Members: p.members[:], Offsets: [2]BreedingPose{{-p.minX, -p.minY, m.Facing}, {rx - p.minX, ry - p.minY, f.Facing}}, Record: r}
 	return p
 }
-func (p *pairWorkspace) idle(w *AmbientWorld, now int64, c *LifeContext) (dx, dy int) {
+func (p *pairWorkspace) idle(w *AmbientWorld, now int64, weather Weather) (dx, dy int) {
 	f := &p.pose
 	phase := floorDiv(now-f.Created, WanderPeriod)
 	dx, dy = WanderDirection(p.wanderSeed, now-f.Created)
@@ -219,12 +221,12 @@ func (p *pairWorkspace) idle(w *AmbientWorld, now int64, c *LifeContext) (dx, dy
 		dy = feedingSign(floorAt(&w.Depths, f.X+float64(b.MinX+b.MaxX)/2) - 10 - (f.Y + float64(b.MinY+b.MaxY)/2))
 	}
 	if phase%3 == 0 {
-		if c.Weather.Type == "current" {
-			dx = c.Weather.Direction
+		if weather.Type == "current" {
+			dx = weather.Direction
 		}
-		if c.Weather.Type == "light" {
+		if weather.Type == "light" {
 			b := p.hull.Bounds
-			dy = feedingSign(LightDepth(c.Weather) - (f.Y + float64(b.MinY+b.MaxY)/2))
+			dy = feedingSign(LightDepth(weather) - (f.Y + float64(b.MinY+b.MaxY)/2))
 		}
 	}
 	return
@@ -823,7 +825,7 @@ func (w *AmbientWorld) fastSwimming(now int64, dt float64, captured map[string]b
 		if mc == 0 || fc == 0 {
 			return false
 		}
-		p := s.pairUnit(r, m, f)
+		p := s.pairUnit(r, mc, fc)
 		p.pose.LastFed = now
 		pairs = append(pairs, p)
 		s.paired[mc], s.paired[fc] = true, true
@@ -845,13 +847,15 @@ func (w *AmbientWorld) fastSwimming(now int64, dt float64, captured map[string]b
 		o.scenery[k] = v.scene.ID
 	}
 	var c *LifeContext
-	needContext := false
+	var weather Weather
 	if w.Ambient {
 		elapsed := now - w.Life.At
-		needContext = elapsed >= 1000 || elapsed < 0 || len(pairs) > 0 || now < s.healthyUntil
-		if needContext {
+		if elapsed >= 1000 || elapsed < 0 || now < s.healthyUntil {
 			c = s.lifeContext(w, now, scenery)
+			weather = c.Weather
 			UpdateLife(w, now, c)
+		} else if len(pairs) > 0 {
+			weather = WeatherAt(w, now)
 		}
 	}
 	for _, cell := range s.foods {
@@ -894,7 +898,7 @@ func (w *AmbientWorld) fastSwimming(now int64, dt float64, captured map[string]b
 	day := ShanghaiDay(now)
 	movePair := func(pair *pairWorkspace) {
 		u := &pair.unit
-		a, b := s.slots[u.Members[0].ID], s.slots[u.Members[1].ID]
+		a, b := pair.slots[0], pair.slots[1]
 		if captured[u.Members[0].ID] || captured[u.Members[1].ID] {
 			return
 		}
@@ -909,7 +913,7 @@ func (w *AmbientWorld) fastSwimming(now int64, dt float64, captured map[string]b
 			return IllnessOf(w.Population, u.Members[0].ID) != nil || IllnessOf(w.Population, u.Members[1].ID) != nil
 		}, w.RulesV2)
 		if !found {
-			dx, dy = pair.idle(w, now, c)
+			dx, dy = pair.idle(w, now, weather)
 		}
 		h := pair.hull
 		// One reserved row belongs to the currently moving pair. Its hull and

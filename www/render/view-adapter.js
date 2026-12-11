@@ -236,12 +236,19 @@ function buildSnapshot(worldData, viewState, extras, statics) {
   });
 }
 
+const poseVersions = new WeakMap();
+export function fishPoseVersion(runs, palette) {
+  const version = poseVersions.get(runs);
+  return version?.palette === palette ? version : undefined;
+}
+
 /** Reuse static world structures only with an explicit revision; callers must bump it on every world change. */
 export class ViewSnapshotCache {
   invalidate() { this.world = this.revision = this.characters = this.statics = undefined; }
 
   refreshPoses(worldData) {
     if (this.world !== worldData || !this.statics) return;
+    poseVersions.set(this.statics.fishRuns, { palette: this.statics.fishGlyphPalette });
     for (const run of this.statics.fishRuns) {
       const fish = worldData.fishes[run.id];
       if (!fish) continue;
@@ -255,6 +262,7 @@ export class ViewSnapshotCache {
     const characters = extras.characters ?? viewState.characters ?? worldData.chars;
     if (revision == null || !this.statics || this.world !== worldData || this.revision !== revision || this.characters !== characters) {
       this.statics = staticView(worldData, values(characters));
+      if (revision != null) poseVersions.set(this.statics.fishRuns, { palette: this.statics.fishGlyphPalette });
       this.world = worldData; this.revision = revision; this.characters = characters;
     }
     return buildSnapshot(worldData, viewState, extras, this.statics);

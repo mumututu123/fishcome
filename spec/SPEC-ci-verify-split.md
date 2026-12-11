@@ -115,7 +115,7 @@ launcher/
 
 tests/
 ├── browser-webgl2.cjs                  # 改造：支持 --mode=functional（保留全功能断言与独立采样窗口）+ TIDE_TEST_LAUNCHER 复用 + 输出 GL_RENDERER
-├── browser-frame-rate.cjs              # 改造：software3dCI 用 800x600 视口 + 真滑块 #frameRateSlider 选 6fps，保留 2D/3D×WebGL2/CPU 后台恢复
+├── browser-frame-rate.cjs              # 软件 WebGL2 立体海景用 800×600 视口和真实滑块选 6 fps，保留四种组合的后台恢复
 ├── browser-migrate-native.cjs          # 改造：支持 TIDE_TEST_LAUNCHER 复用 + 移除覆盖 GOCACHE 的冷编译逻辑
 ├── browser-creator-beads.cjs           # 改造：默认使用 Playwright Chromium（支持 TIDE_TEST_MODULES / TIDE_TEST_BROWSER），接入 PR/全量回归
 ├── browser-smoke.cjs                   # 改造：新增 TIDE_REQUIRE_FIREFOX=1 强制断言 Firefox passed（不得静默 not installed）
@@ -139,14 +139,14 @@ README.md / spec/SPEC-route-b-prime.md / tasks/test-coverage-map.md  # 同步文
      - 静态 2D 3 组 `[dpr, scale]`（`[1.5, 1]`、`[1.5, .4]`、`[2, .4]`）循环（`:533-558`）：功能模式设 `totalFrames = 4, warmup = 1`（产出 3 个有效样本），统一用 `summarize()` 计算百分位（淘汰硬编码 `samples[24]`/`samples[47]`）；保留 `noError(r.gl)` 与确定性 `maxDrawCalls <= 8` 断言；仅跳过 `staticP50BudgetMs`/`staticP95BudgetMs` 墙钟断言。
      - 3D 1080p 插值循环（`:630-655`）：功能模式设 `totalFrames = 4, warmup = 1`，保留 `noError(r.gl)`、`r.scene3d?.terrainBuildCount === 1`，仅跳过墙钟断言。
      - 动态历史回放循环（`:660-733`，`dpr = 1.5` 与 `2`）：功能模式设 `steadyTotal = 4, steadyWarmup = 1`（3 个有效插值帧）与 `liveTotal = 3`（3 个连续版本重建步），完整保留全部 6 项确定性断言（`swims.size > 0`、`oldPose !== newPose`、每步 `previousStatics !== snapshot.fishGlyphPalette`、`liveSwimmers.some(c => c > 0)`、`fishCount === 5006`、`noError(r.gl)`）。
-   - 两种模式均输出每个渲染阶段实际的 `GL_RENDERER`（标明是否 SwiftShader 软件渲染）、`submitMs`、`finishWaitMs` 与观测帧率，绝不将 `submitMs` 混称为真实屏幕帧时。
+   - 两种模式都记录实际渲染器、提交耗时（`submitMs`）和观测帧率。每帧提交后同步读回一个像素，再开始测下一帧。`finishWaitMs` 包含等待绘制结果和读回的耗时，`gpuCompletedMs` 计到读回返回为止。屏幕合成和显示耗时另计。
    - 完整保留 `verifyApp(browser)` 与全部 9 项独立功能子测试。
 
 2. **`tests/browser-frame-rate.cjs`（Windows 软绘去抖）**：
-   - 在 `software3dCI`（`Boolean(process.env.CI) && relief`）条件下：
+   - 检测到软件 WebGL2 且启用立体海景时：
      - 将页面视口设为 `800×600`（减少 53% 软绘像素填充，不影响控件布局验证——桌面与手机控件校验在 `2fps` 独立执行）；
      - 新增辅助函数 `setRateBySlider(page, fps)`：点击 `#frameRateButton` 展开面板，通过操作**真实滑块 `#frameRateSlider`** 设定 `6`（不新增任何产品快捷档位、不绕过真实 UI 点击），核对 `#frameRateValue` 读数为 `6` 后按 `Escape` 收起；
-     - `measure(page, 6, { software3dCI: true })` 采用 `2000ms` 采样窗口（6fps 理论产出 ~12 帧，确保安全满足 `frames.length >= 4`、`minCadence = 2.5`、`maxCadence = 6 * 38 / 30 = 7.6`、`anyInterpolated === true`）；
+     - 在两秒内采集实际绘制的帧，核对每秒 2.5 至 7.6 帧。让目标鱼在两个相邻鱼位之间往返，至少一帧须画在两点之间。30 和 60 帧档还须在同一个结算步内画出两个逐渐接近终点的中间位置。
      - 完整保留 `webgl2 2D`、`webgl2 3D`、`cpu 2D`、`cpu 3D` 四种组合的后台标签页切换与恢复测试。
 
 3. **`tests/browser-fish-capacity.cjs`**：
@@ -162,6 +162,8 @@ README.md / spec/SPEC-route-b-prime.md / tasks/test-coverage-map.md  # 同步文
 ---
 
 ### 2. Go 测试分级契约（15 处精准规则，全部保留原函数名）
+
+5,006 条鱼的全量模拟和历史回放分别记录每一步的耗时，再计算中位数和 P99。Windows 上逐步采样使用高精度中断时钟，避免系统时钟的刻度左右 1.5 毫秒门槛的判定。
 
 | 测试函数（`file:line`） | `-short` 行为（保留确定性断言） | 全量（非 `-short`）行为 |
 | --- | --- | --- |
@@ -192,7 +194,7 @@ README.md / spec/SPEC-route-b-prime.md / tasks/test-coverage-map.md  # 同步文
   - 分页调用 GitHub PR Files API，**强制校验三项前提**：① `head.sha == github.event.pull_request.head.sha` 且 `base.sha == github.event.pull_request.base.sha`；② `pull_request.changed_files <= 3000`；③ 实际拉回的文件数 `== pull_request.changed_files`；任何接口报错或前提不满足均输出 `mode=code`。
   - 仅当**全部变更文件路径**均命中**明确纯文档白名单**（`README.md`、`验证记录.md`、`游戏简介.md`、`热更新设计.md`、`稀有异象设计.md`、`鱼来世界开发规格.md`、`SPEC-sea-frame-rate.md`、`spec/*.md`、`tasks/plan.md`、`tasks/todo.md` — **显式排除 `tasks/test-coverage-map.md`、`tasks/baseline-*.json` 及一切代码/配置/测试文件**）且**无删除/重命名 `README.md` 或 `验证记录.md`**（`build.ps1:127-128` 依赖）时，才输出 `mode=pure_docs`；否则一律输出 `mode=code`。
   - `mode=pure_docs` 时仍校验磁盘上 `README.md` 与 `验证记录.md` 存在且非空。
-- **`release-selection`（`if: needs.changes.outputs.mode == 'code'`）**：运行 `./tests/release-workflow.ps1`。
+- **`release-selection`（`if: needs.changes.outputs.mode == 'code'`）** 运行发版选择测试，并独立解析工作流和组合动作配置、核对浏览器测试清单。
 - **`verify`（`matrix.target: [windows, linux]`，`if: needs.changes.outputs.mode == 'code'`，`timeout-minutes: 20`）**：
   - 单次浅克隆（`fetch-depth: 1`）；仅 Windows 在运行 `hot-update-legacy-windows.cjs` 前按需 `git fetch --no-tags --depth=1 origin 7d6e2916dcec49d37824004592b777eaec55cdb5`。
   - 先跑 `npm test`、`node --test tests/release-cleanup.test.cjs`、Go `-short`（Linux `CGO_ENABLED=1 go test -race -short -timeout 10m ./...` / Windows `go test -short -timeout 10m ./...`）与 `scripts/packaging`，再执行打包验收（`build.ps1` + `test-release.ps1` + 3 组热更新）；

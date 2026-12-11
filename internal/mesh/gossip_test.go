@@ -453,7 +453,7 @@ func TestGossipHavePullsFromOtherAdvertiserIfFirstDisconnects(t *testing.T) {
 	eventually(t, 500*time.Millisecond, func() bool { return c.LastSequence() == 1 })
 }
 
-func TestGossipResetSequenceClearsStaleHistoryOnLowerLeaderSeq(t *testing.T) {
+func TestGossipResetStreamClearsStaleHistoryOnLowerLeaderSeq(t *testing.T) {
 	var delivered []string
 	var mu sync.Mutex
 	n := NewNode(Config{
@@ -473,7 +473,7 @@ func TestGossipResetSequenceClearsStaleHistoryOnLowerLeaderSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 	// New leader takes over from sequence 0; stale seq 1/2 must not replay or shadow it.
-	n.ResetSequence(0)
+	n.ResetStream("new", 0)
 	if n.LastSequence() != 0 {
 		t.Fatalf("LastSequence after backwards reset = %d, want 0", n.LastSequence())
 	}
@@ -489,7 +489,7 @@ func TestGossipResetSequenceClearsStaleHistoryOnLowerLeaderSeq(t *testing.T) {
 	}
 }
 
-func TestGossipResetSequenceForgetsEvictedDeltaIDsForPull(t *testing.T) {
+func TestGossipResetSequenceReplaysBufferedStepsAfterEarlierSnapshot(t *testing.T) {
 	var delivered []uint64
 	var mu sync.Mutex
 	leader := NewNode(Config{ID: "a-leader", Online: true, HeartbeatInterval: time.Hour})
@@ -513,22 +513,26 @@ func TestGossipResetSequenceForgetsEvictedDeltaIDsForPull(t *testing.T) {
 	}
 	eventually(t, time.Second, func() bool { return follower.LastSequence() == 1 })
 
-	// Applying a seq=0 snapshot resets sequence backward and evicts step-1.
+	// Applying a seq=0 snapshot replays step-1 even if no later step arrives.
 	follower.ResetSequence(0)
-	if follower.LastSequence() != 0 {
-		t.Fatalf("LastSequence = %d, want 0", follower.LastSequence())
+	if follower.LastSequence() != 1 {
+		t.Fatalf("LastSequence = %d, want 1", follower.LastSequence())
 	}
 
-	// Leader now broadcasts seq=2; follower must pull step-1 (same ID) and advance through seq=2.
+	// New live steps continue after the replay.
 	if err := leader.BroadcastDelta("step-2", 2, []byte("two")); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Second, func() bool { return follower.LastSequence() == 2 })
+	eventually(t, time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(delivered) == 3 && follower.LastSequence() == 2
+	})
 	mu.Lock()
 	got := append([]uint64(nil), delivered...)
 	mu.Unlock()
 	if len(got) < 3 || got[len(got)-2] != 1 || got[len(got)-1] != 2 {
-		t.Fatalf("expected pull recovery of seq 1 then 2, got %v", got)
+		t.Fatalf("expected replay of seq 1 followed by live seq 2, got %v", got)
 	}
 }
 
@@ -558,7 +562,7 @@ func TestGossipResetStreamEvictsBufferedDeltasOnSameSequenceLeaderChange(t *test
 	// A new leader installs a snapshot at the EXACT same seq=1. ResetStream must
 	// evict the prior leader's buffered seq=3 so the new leader's seq=2 cannot
 	// flush stale-old3 into the new stream.
-	n.ResetStream(1)
+	n.ResetStream("new", 1)
 	if len(n.History(3, 3)) != 0 {
 		t.Fatalf("stale buffered seq=3 survived ResetStream")
 	}
@@ -580,17 +584,24 @@ func TestGossipResetStreamEvictsBufferedDeltasOnSameSequenceLeaderChange(t *test
 func TestGossipValidateDeltaRejectsStaleLeaderFromPoisoningStream(t *testing.T) {
 	var delivered []string
 	var mu sync.Mutex
-	activeLeader := "new"
-	oldLeader := NewNode(Config{ID: "old-leader", Online: true, HeartbeatInterval: time.Hour})
+	rejected := make(chan struct{}, 1)
+	oldLeader := NewNode(Config{ID: "old-leader", HeartbeatInterval: time.Hour})
 	defer oldLeader.Close()
 	newLeader := NewNode(Config{ID: "new-leader", Online: true, HeartbeatInterval: time.Hour})
 	defer newLeader.Close()
 	follower := NewNode(Config{
 		ID:                "follower",
-		Online:            true,
+		Online:            false,
 		HeartbeatInterval: time.Hour,
-		ValidateDelta: func(d Delta) bool {
-			return strings.HasPrefix(string(d.Payload), activeLeader+":")
+		ValidateDelta: func(d Delta, _ string) bool {
+			if strings.HasPrefix(string(d.Payload), "new:") {
+				return true
+			}
+			select {
+			case rejected <- struct{}{}:
+			default:
+			}
+			return false
 		},
 		OnDelta: func(d Delta) {
 			mu.Lock()
@@ -603,14 +614,19 @@ func TestGossipValidateDeltaRejectsStaleLeaderFromPoisoningStream(t *testing.T) 
 	connectNodes(t, newLeader, follower)
 
 	// Switch follower to new leader at seq=1.
-	follower.ResetStream(1)
+	eventually(t, time.Second, func() bool { return follower.Leader() == "new-leader" })
+	follower.ResetStream("new-leader", 1)
 
 	// Stale old leader sends delayed seq=3; ValidateDelta must reject it before
 	// it can occupy history[3] or advance lastSeq when new leader sends seq=2.
 	if err := oldLeader.BroadcastDelta("stale-3", 3, []byte("old:stale3")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(40 * time.Millisecond)
+	select {
+	case <-rejected:
+	case <-time.After(time.Second):
+		t.Fatal("stale frame did not reach admission")
+	}
 	if len(follower.History(3, 3)) != 0 {
 		t.Fatal("stale leader delta entered follower history")
 	}
@@ -623,12 +639,135 @@ func TestGossipValidateDeltaRejectsStaleLeaderFromPoisoningStream(t *testing.T) 
 	if err := newLeader.BroadcastDelta("new-3", 3, []byte("new:step3")); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Second, func() bool { return follower.LastSequence() == 3 })
+	eventually(t, time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(delivered) == 2 && follower.LastSequence() == 3
+	})
 	mu.Lock()
 	got := append([]string(nil), delivered...)
 	mu.Unlock()
 	want := []string{"2:new:step2", "3:new:step3"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("delivered = %v, want %v", got, want)
+	}
+}
+
+func TestStreamResetDuringDeltaAdmission(t *testing.T) {
+	var n *Node
+	resetDone := make(chan struct{})
+	reset := func() {
+		n.ResetStream("new", 1)
+		close(resetDone)
+	}
+	n = NewNode(Config{ID: "follower", HeartbeatInterval: time.Hour, ValidateDelta: func(d Delta, _ string) bool {
+		if d.ID == "old-2" {
+			// The election changes just after this frame passes validation.
+			// Force the reset to finish first if the admission boundary permits it.
+			if n.deliveryMu.TryLock() {
+				n.deliveryMu.Unlock()
+				reset()
+			} else {
+				go reset()
+			}
+		}
+		return true
+	}})
+	defer n.Close()
+	n.ResetStream("old", 1)
+	for _, id := range []string{"old-2", "new-2"} {
+		wire, err := encodeDelta(id, 2, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := decodeDelta(wire)
+		n.acceptDelta(d, wire, &peer{})
+		<-resetDone
+	}
+	history := n.History(2, 2)
+	if len(history) != 1 || history[0].ID != "new-2" {
+		t.Fatalf("the first step after handoff must belong to the new leader, got %v", history)
+	}
+}
+
+func TestConfirmedRollbackRechecksAnAmbiguousTail(t *testing.T) {
+	for _, tc := range []struct {
+		current   uint64
+		advertise bool
+	}{{1, false}, {2, false}, {1, true}, {2, true}} {
+		t.Run(fmt.Sprintf("current-%d/advertise-%t", tc.current, tc.advertise), func(t *testing.T) {
+			var delivered []string
+			requests := 0
+			n := NewNode(Config{ID: "node", HeartbeatInterval: time.Hour,
+				OnDelta:  func(d Delta) { delivered = append(delivered, d.ID) },
+				OnResync: func(_, _ uint64) { requests++ }})
+			defer n.Close()
+			n.ResetStream("a", 3)
+			n.AwaitSnapshot("a", 3)
+			if tc.advertise {
+				wire, err := encodeDelta("in-flight-step-2", 2, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n.receiveHave(&peer{}, wire)
+			} else if err := n.BroadcastDelta("in-flight-step-2", 2, nil); err != nil {
+				t.Fatal(err)
+			}
+			n.ResetStream("a", 1)
+			if n.LastSequence() != 1 || len(delivered) != 0 || len(n.History(2, 2)) != 0 {
+				t.Fatal("a lower confirmed baseline inherited an ambiguous step")
+			}
+			if pending, _, _ := n.NeedsResync(); !pending || requests != 1 {
+				t.Fatal("discarded step 2 may have followed the snapshot; request the publisher's current baseline")
+			}
+			n.ResetStream("a", tc.current)
+			if pending, _, _ := n.NeedsResync(); pending || n.LastSequence() != tc.current || requests != 1 {
+				t.Fatal("a quiet stream must settle whether step 2 was old or current")
+			}
+		})
+	}
+}
+
+func TestSnapshotRetryStopsOnAQuietConnectionAfterBaseline(t *testing.T) {
+	now := time.Unix(1000, 0)
+	requests := 0
+	n := NewNode(Config{ID: "node", Now: func() time.Time { return now }, HeartbeatInterval: time.Hour,
+		OnResync: func(_, _ uint64) { requests++ }})
+	defer n.Close()
+	n.ResetStream("leader", 1)
+	n.AwaitSnapshot("leader", 1)
+	n.retryPull()
+	if requests != 0 {
+		t.Fatal("retry fired immediately")
+	}
+	now = now.Add(LeaseTTL)
+	n.retryPull()
+	n.retryPull()
+	if requests != 1 {
+		t.Fatalf("expected one retry, got %d", requests)
+	}
+	n.ResetStream("leader", 1)
+	now = now.Add(LeaseTTL)
+	n.retryPull()
+	if requests != 1 {
+		t.Fatalf("retry continued after installation: %d", requests)
+	}
+}
+
+func TestRejectedStepIsNotReplayedByNextSnapshot(t *testing.T) {
+	var delivered []string
+	n := NewNode(Config{ID: "node", OnDelta: func(d Delta) { delivered = append(delivered, d.ID) }})
+	defer n.Close()
+	n.ResetStream("leader", 1)
+	if err := n.BroadcastDelta("wrong-base", 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	n.AwaitSnapshot("leader", 1)
+	n.ResetStream("leader", 1)
+	if err := n.BroadcastDelta("correct-base", 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(delivered, []string{"wrong-base", "correct-base"}) {
+		t.Fatalf("fresh snapshot must not replay the rejected tail: %v", delivered)
 	}
 }
