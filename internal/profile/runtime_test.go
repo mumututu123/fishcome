@@ -651,7 +651,7 @@ func TestRuntimeMeshOverflowRequestsFullResync(t *testing.T) {
 		t.Fatal("inbox did not remain saturated")
 	}
 	follower.meshResync.mu.Lock()
-	pending := follower.meshResync.pending
+	pending := follower.meshResync.pending != 0
 	follower.meshResync.mu.Unlock()
 	if !pending {
 		follower.mu.Unlock()
@@ -822,7 +822,7 @@ func TestRuntimeLeaderOverflowRecoversFollowerCommand(t *testing.T) {
 	waiting = time.Now().Add(time.Second)
 	for time.Now().Before(waiting) {
 		leader.meshResync.mu.Lock()
-		pending := leader.meshResync.pending
+		pending := leader.meshResync.pending != 0
 		leader.meshResync.mu.Unlock()
 		if pending {
 			break
@@ -830,7 +830,7 @@ func TestRuntimeLeaderOverflowRecoversFollowerCommand(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	leader.meshResync.mu.Lock()
-	pending := leader.meshResync.pending
+	pending := leader.meshResync.pending != 0
 	leader.meshResync.mu.Unlock()
 	leader.mu.Unlock()
 	if !pending {

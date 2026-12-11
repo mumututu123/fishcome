@@ -1067,32 +1067,40 @@ func (r *Runtime) Close() error {
 }
 
 type meshMessage struct {
-	d                  mesh.Delta
-	step, resync, join bool
+	d          mesh.Delta
+	step, join bool
+	resync     meshResyncCause
 }
+
+type meshResyncCause uint8
+
+const (
+	meshRetry         meshResyncCause = iota + 1
+	meshInboxOverflow                 // Lost input must be recovered even if a snapshot just arrived.
+)
 
 // The callback runs under mesh.Node's delivery lock. Never acquire
 // Runtime.mu here: a retained wake is independent of the bounded inbox.
 type meshResyncSignal struct {
 	mu      sync.Mutex
-	pending bool
+	pending meshResyncCause
 	wake    chan struct{}
 }
 
-func (s *meshResyncSignal) signal() {
+func (s *meshResyncSignal) signal(cause meshResyncCause) {
 	s.mu.Lock()
-	s.pending = true
+	s.pending = max(s.pending, cause)
 	s.mu.Unlock()
 	select {
 	case s.wake <- struct{}{}:
 	default:
 	}
 }
-func (s *meshResyncSignal) take() bool {
+func (s *meshResyncSignal) take() meshResyncCause {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pending := s.pending
-	s.pending = false
+	s.pending = 0
 	return pending
 }
 
@@ -1119,7 +1127,7 @@ func (r *Runtime) enableMeshLocked(addr string) {
 		case inbox <- m:
 		case <-ctx.Done():
 		default:
-			resync.signal()
+			resync.signal(meshInboxOverflow)
 		}
 	}
 	advertisedAddr := addr
@@ -1135,7 +1143,7 @@ func (r *Runtime) enableMeshLocked(addr string) {
 		return mesh.DialUpgrade(ctx, address)
 	}, ValidateDelta: func(d mesh.Delta, leader string) bool {
 		return leader != localID && validLeaderStep(d, leader)
-	}, OnPeer: func() { enqueue(meshMessage{join: true}) }, OnDelta: func(d mesh.Delta) { enqueue(meshMessage{d: d, step: true}) }, OnSync: func(d mesh.Delta) { enqueue(meshMessage{d: d}) }, OnResync: func(_, _ uint64) { resync.signal() }})
+	}, OnPeer: func() { enqueue(meshMessage{join: true}) }, OnDelta: func(d mesh.Delta) { enqueue(meshMessage{d: d, step: true}) }, OnSync: func(d mesh.Delta) { enqueue(meshMessage{d: d}) }, OnResync: func(_, _ uint64) { resync.signal(meshRetry) }})
 	go func() {
 		defer close(done)
 		handle := func(m meshMessage) {
@@ -1160,8 +1168,8 @@ func (r *Runtime) enableMeshLocked(addr string) {
 				for n := len(inbox); n > 0; n-- {
 					handle(<-inbox)
 				}
-				if resync.take() {
-					handle(meshMessage{resync: true})
+				if cause := resync.take(); cause != 0 {
+					handle(meshMessage{resync: cause})
 				}
 			}
 		}
@@ -1483,32 +1491,49 @@ func (r *Runtime) ApplyRemoteMerge(other *sim.AmbientWorld, archives *sim.Archiv
 	return r.mergeRemote(other, archives)
 }
 func (r *Runtime) mergeRemote(other *sim.AmbientWorld, archives *sim.ArchiveState) error {
+	change, err := r.mergeBranch(other, archives)
+	if err != nil {
+		return err
+	}
+	if err = r.persistBranch(change); err != nil {
+		return err
+	}
+	r.publish(true, nil)
+	return nil
+}
+
+type branchChanges struct {
+	checkpoint bool
+	recovered  bool
+}
+
+func (r *Runtime) mergeBranch(other *sim.AmbientWorld, archives *sim.ArchiveState) (branchChanges, error) {
 	if archives != nil {
 		for id, m := range archives.Chunks {
 			if m == nil {
-				return errors.New("invalid remote archive manifest")
+				return branchChanges{}, errors.New("invalid remote archive manifest")
 			}
 			gz, err := r.Profile.Store.GetArchiveRaw(id)
 			if err != nil {
-				return err
+				return branchChanges{}, err
 			}
 			if _, err = fishcrypto.VerifyArchiveGzip(gz, id, m.RawSize); err != nil {
-				return err
+				return branchChanges{}, err
 			}
 		}
 	}
 	before, err := json.Marshal(r.Archives)
 	if err != nil {
-		return err
+		return branchChanges{}, err
 	}
 	if err := sim.MergeWorld(r.World, other, sim.MergeOptions{Now: r.now, Archives: r.Archives, OtherArchives: archives}); err != nil {
-		return err
+		return branchChanges{}, err
 	}
 	recovered := false
 	if r.PriorCheckpoint != nil {
 		recovered, err = sim.RecoverPriorWorld(r.World, r.PriorCheckpoint, r.Histories, r.now, r.Archives)
 		if err != nil {
-			return err
+			return branchChanges{}, err
 		}
 	}
 	if r.Node == nil || r.Node.IsLeader() {
@@ -1516,25 +1541,28 @@ func (r *Runtime) mergeRemote(other *sim.AmbientWorld, archives *sim.ArchiveStat
 	}
 	after, err := json.Marshal(r.Archives)
 	if err != nil {
-		return err
+		return branchChanges{}, err
 	}
 	historiesChanged := sim.ReconcileHistory(r.World, r.Histories)
-	if recovered || historiesChanged || !bytes.Equal(before, after) {
+	return branchChanges{checkpoint: recovered || historiesChanged || !bytes.Equal(before, after), recovered: recovered}, nil
+}
+
+func (r *Runtime) persistBranch(change branchChanges) error {
+	if change.checkpoint {
 		r.TopologyRev++
 		r.order = sim.FishOrder(r.World)
-		if err = r.checkpoint(); err != nil {
+		if err := r.checkpoint(); err != nil {
 			return err
 		}
-		if recovered {
-			if err = ClearPriorWorld(r.Profile.Dir); err != nil {
+		if change.recovered {
+			if err := ClearPriorWorld(r.Profile.Dir); err != nil {
 				return err
 			}
 			r.PriorCheckpoint = nil
 		}
-	} else if _, err = r.persist(true, true); err != nil {
+	} else if _, err := r.persist(true, true); err != nil {
 		return err
 	}
-	r.publish(true, nil)
 	return nil
 }
 func (r *Runtime) rememberNeighbors() bool {
@@ -1582,9 +1610,13 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		}
 		return r.broadcastSnapshot("join")
 	}
-	if m.resync {
+	if m.resync != 0 {
+		pending, _, seq := r.Node.NeedsResync()
+		if m.resync == meshRetry && !pending && r.snapshotConfirm == nil {
+			return nil // The queued reply satisfied the heartbeat before this wake ran.
+		}
 		if r.Node.IsLeader() {
-			if pending, _, seq := r.Node.NeedsResync(); pending {
+			if pending {
 				r.Node.ResetSequence(seq)
 			}
 			// Also ask followers to send their current snapshot so any follower
@@ -1600,6 +1632,7 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		if len(m.d.Payload) < 168 || leader == r.nodeID || string(m.d.Payload[4:40]) != leader {
 			return nil
 		}
+		r.observeLeader(leader)
 		if leader != r.streamLeader || r.snapshotConfirm != nil || m.d.Seq <= r.appliedStepSeq {
 			return nil
 		}
@@ -1705,18 +1738,30 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		if saved.Checkpoint == nil {
 			return errors.New("missing mesh world")
 		}
-		// A sender's revision is monotonic within its process, even if an
-		// older launcher reuses step sequences. Ignore superseded snapshots
-		// before merging, saving archives or notifying local subscribers.
-		if h.Kind == "snapshot" && h.From == r.streamLeader && saved.Revision < r.streamRevision {
-			// Even an obsolete low sequence may be the only signal from a
-			// quiet legacy leader. Reconcile against its current world.
-			if b.Seq < r.appliedStepSeq && h.From == r.Node.Leader() {
-				r.confirmLowerSnapshot(h.From, b, saved.Revision)
-			}
+		authority := h.Kind == "snapshot"
+		if authority && !r.admitSnapshot(h.From, b, saved.Revision) {
 			return nil
 		}
 		remote := saved.Checkpoint.World
+		if err = r.hydrateSnapshotArchives(saved.Checkpoint, b.Chunks); err != nil {
+			return err
+		}
+		if authority {
+			if c := r.snapshotConfirm; c != nil && b.ReplyTo == nil {
+				ok, err := r.legacySnapshotMatches(&saved)
+				if err != nil || !ok {
+					return err
+				}
+			}
+			if !snapshotCovers(remote, r.World) {
+				return r.requestBranchMerge(h.From)
+			}
+			if r.snapshotConfirm == nil && b.Seq == r.appliedStepSeq && saved.Revision == r.streamRevision {
+				// Replaying the installed baseline must preserve subsequent local
+				// events, including signed nicknames received outside the step stream.
+				return nil
+			}
+		}
 		if len(b.Chunks) > 0 {
 			manifests := snapshotArchiveManifests(saved.Checkpoint.Archives, saved.Histories)
 			for id, gz := range b.Chunks {
@@ -1741,10 +1786,8 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 				}
 			}
 		}
-		if err = r.hydrateArchives(saved.Checkpoint); err != nil {
-			return err
-		}
-		if err = r.mergeRemote(remote, saved.Checkpoint.Archives); err != nil {
+		change, err := r.mergeBranch(remote, saved.Checkpoint.Archives)
+		if err != nil {
 			return err
 		}
 		before, err := json.Marshal(r.Histories)
@@ -1762,47 +1805,29 @@ func (r *Runtime) receiveMesh(m meshMessage) error {
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(before, after) || chats != len(r.World.Chats) {
-			r.TopologyRev++
-			r.order = sim.FishOrder(r.World)
-			if err = r.checkpoint(); err != nil {
-				return err
-			}
-			r.publish(true, nil)
+		// Recovery and history reconciliation can reveal another retained branch.
+		// Select the final world before writing it or notifying any subscriber.
+		complete := authority && snapshotCovers(remote, r.World)
+		if complete {
+			r.World = remote
 		}
-		needJoin := false
-		if h.Kind == "snapshot" && h.From == r.Node.Leader() && !r.Node.IsLeader() {
-			// Merge verifies signed records and retains local branches. Only
-			// adopt a leader baseline if it includes all merged roots/ops/chats.
-			complete := true
-			for id := range r.World.Roots {
-				if _, ok := remote.Roots[id]; !ok {
-					complete = false
-				}
-			}
-			for id := range r.World.Ops {
-				if remote.Ops[id] == nil {
-					complete = false
-				}
-			}
-			for id := range r.World.Chats {
-				if remote.Chats[id] == nil {
-					complete = false
-				}
-			}
-			if !complete {
-				needJoin = true
-			} else if err = r.installLeaderSnapshot(h.From, b, &saved); err != nil {
-				return err
-			}
+		change.checkpoint = change.checkpoint || complete || !bytes.Equal(before, after) || chats != len(r.World.Chats)
+		if err = r.persistBranch(change); err != nil {
+			return err
+		}
+		if complete {
+			r.lastLeader, r.streamLeader, r.snapshotConfirm = h.From, h.From, nil
+			r.appliedStepSeq, r.streamRevision = b.Seq, saved.Revision
+			r.Node.ResetStream(h.From, b.Seq)
+		}
+		r.publish(true, nil)
+		if authority && !complete {
+			return r.requestBranchMerge(h.From)
 		}
 		if h.Actor != "" {
 			if err = r.completeReferral(h.Actor); err != nil {
 				return err
 			}
-		}
-		if needJoin {
-			return r.broadcastSnapshot("join")
 		}
 		if r.Node.IsLeader() && h.Kind == "join" {
 			return r.broadcastSnapshot("snapshot")
@@ -1844,6 +1869,10 @@ type coldRecords struct {
 }
 
 func (r *Runtime) hydrateArchives(cp *sim.Checkpoint) error {
+	return r.hydrateSnapshotArchives(cp, nil)
+}
+
+func (r *Runtime) hydrateSnapshotArchives(cp *sim.Checkpoint, chunks map[string][]byte) error {
 	if cp == nil || cp.Archives == nil || len(cp.Archives.Chunks) == 0 {
 		return nil
 	}
@@ -1859,9 +1888,13 @@ func (r *Runtime) hydrateArchives(cp *sim.Checkpoint) error {
 	fragments := map[string][]fragmentPart{}
 	roots := maps.Clone(cp.World.Roots)
 	for id, m := range cp.Archives.Chunks {
-		gz, err := r.Profile.Store.GetArchiveRaw(id)
-		if err != nil {
-			return err
+		gz, supplied := chunks[id]
+		if !supplied {
+			var err error
+			gz, err = r.Profile.Store.GetArchiveRaw(id)
+			if err != nil {
+				return err
+			}
 		}
 		raw, err := fishcrypto.VerifyArchiveGzip(gz, id, m.RawSize)
 		if err != nil {

@@ -39,20 +39,7 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	}})
 	defer peer.Close()
 	follower.EnableMesh("node-b-addr")
-	connect := func(t *testing.T) net.Conn {
-		t.Helper()
-		left, right := net.Pipe()
-		attached := make(chan error, 1)
-		go func() { attached <- peer.Attach(context.Background(), mesh.NewConn(left)) }()
-		if err := follower.Node.Attach(context.Background(), mesh.NewConn(right)); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-attached; err != nil {
-			t.Fatal(err)
-		}
-		return left
-	}
-	link := connect(t)
+	link := attachSnapshotPeer(t, follower.Node, peer)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) && follower.Node.Leader() != leader.nodeID {
 		time.Sleep(10 * time.Millisecond)
@@ -103,14 +90,10 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	ordinary := ""
 	install := func(seq uint64, data []byte, replyTo *string) {
 		t.Helper()
-		id := newID()
-		raw, err := leader.signEnvelope("snapshot", id, meshSnapshot{Data: data, Seq: seq, ReplyTo: replyTo})
+		msg := signedSnapshot(t, leader, meshSnapshot{Data: data, Seq: seq, ReplyTo: replyTo})
 		follower.mu.Lock()
 		defer follower.mu.Unlock()
-		if err == nil {
-			err = follower.receiveMesh(meshMessage{d: mesh.Delta{ID: id, Payload: raw}})
-		}
-		if err != nil {
+		if err := follower.receiveMesh(msg); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -150,7 +133,9 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 		history := follower.Node.History(2, 2)
 		return len(history) == 1 && history[0].ID == id
 	})
-	install(1, zipped, nil)
+	install(1, zipped, &ordinary)
+	initialToken := takeSnapshotRequest(t, requests)
+	install(1, zipped, &initialToken)
 	if len(follower.Node.History(3, 3)) != 0 {
 		t.Fatal("ResetStream did not evict stale seq=3 when Advance had already updated lastLeader")
 	}
@@ -162,19 +147,7 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	waitRegressionMesh(t, caughtUp)
 	// A lower snapshot from the same process could be delayed, or the
 	// node could have been re-elected. Ask the sender even if no steps follow.
-	encodeSnapshot := func(s runtimeSave) []byte {
-		t.Helper()
-		raw, err := json.Marshal(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := sim.EncodeMeshDeltaGzip(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	current := encodeSnapshot(leader.save())
+	current := encodeSnapshotSave(t, leader.save())
 	// Sequence and topology revision can advance independently. Model an older
 	// clock at the same sender revision, so revision alone cannot settle these
 	// confirmations. A legacy branch merge must then advance beyond this revision.
@@ -183,37 +156,33 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 		t.Fatal(err)
 	}
 	older.Revision = leader.TopologyRev
-	ambiguous := encodeSnapshot(older)
+	older.Checkpoint.World.Participants[leader.Identity.Actor] = "earlier nickname"
+	ambiguous := encodeSnapshotSave(t, older)
 	for _, confirmedSeq := range []uint64{3, 1} {
 		install(3, current, &ordinary) // Sequence 3 is known only from a snapshot.
 		for len(requests) > 0 {
 			<-requests
 		}
-		install(1, ambiguous, &ordinary)
+		rejected := signedSnapshot(t, leader, meshSnapshot{Data: ambiguous, Seq: 1, ReplyTo: &ordinary})
+		requireNoSnapshotEffects(t, follower, leader.Identity.Actor, rejected)
 		if len(follower.Node.History(2, 2)) != 0 {
 			t.Fatal("a possible new term must not replay the old term's step 2")
 		}
-		takeRequest := func() string {
-			t.Helper()
-			select {
-			case token := <-requests:
-				return token
-			case <-time.After(5 * time.Second):
-				t.Fatal("no snapshot request while confirmation was pending")
-				return ""
-			}
-		}
-		token := takeRequest()
+		token := takeSnapshotRequest(t, requests)
 		install(1, ambiguous, &ordinary) // A different, already in-flight ordinary snapshot.
 		otherRequest := "other-request"
 		install(1, ambiguous, &otherRequest)
+		// An unrelated reply at the already-applied sequence is not an
+		// answer to our pending confirmation either.
+		requireNoSnapshotEffects(t, follower, leader.Identity.Actor,
+			signedSnapshot(t, leader, meshSnapshot{Data: current, Seq: 3, ReplyTo: &otherRequest}))
 		follower.mu.Lock()
 		retained := follower.appliedStepSeq == 3 && follower.World.Tick == leader.World.Tick
 		follower.mu.Unlock()
 		if !retained {
 			t.Fatal("a snapshot unrelated to our request rewound the live world")
 		}
-		if token == "" || (confirmedSeq == 3 && takeRequest() != token) {
+		if token == "" || (confirmedSeq == 3 && takeSnapshotRequest(t, requests) != token) {
 			t.Fatal("a lost reply must be retried with the same confirmation token")
 		}
 		wantTick, reply := leader.World.Tick, current
@@ -281,9 +250,9 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 	stale.Revision = older.Revision
 	// Isolate the revision check: both payloads contain the complete merged
 	// world, but only the one with a newer revision confirms our join.
-	install(1, encodeSnapshot(stale), nil)
+	install(1, encodeSnapshotSave(t, stale), nil)
 	assertLegacyPending()
-	payload := encodeSnapshot(merged)
+	payload := encodeSnapshotSave(t, merged)
 	install(1, payload, nil)
 	follower.mu.Lock()
 	baseline, tick, waiting := follower.appliedStepSeq, follower.World.Tick, follower.snapshotConfirm != nil
@@ -303,10 +272,9 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 			t.Fatal(err)
 		}
 	}
-	deliver := func(t *testing.T, snapshot meshSnapshot) {
+	waitForInbox := func(t *testing.T) {
 		t.Helper()
-		send(t, "snapshot", snapshot)
-		// A signed nickname on the same pipe proves the preceding snapshot has
+		// A signed nickname on the same pipe proves the preceding message has
 		// passed the inbox, even when the receiver correctly ignores it.
 		nick := newID()[:12]
 		send(t, "nick", nick)
@@ -315,6 +283,11 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 			defer follower.mu.Unlock()
 			return follower.World.Participants[leader.Identity.Actor] == nick
 		})
+	}
+	deliver := func(t *testing.T, snapshot meshSnapshot) {
+		t.Helper()
+		send(t, "snapshot", snapshot)
+		waitForInbox(t)
 	}
 	t.Run("late high snapshot after legacy rollback", func(t *testing.T) {
 		deliver(t, meshSnapshot{Data: current, Seq: 3})
@@ -326,7 +299,7 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 		}
 	})
 	t.Run("same publisher after disconnection", func(t *testing.T) {
-		deliver(t, meshSnapshot{Data: payload, Seq: 3, ReplyTo: &ordinary})
+		install(3, payload, &ordinary)
 		if got := follower.Node.LastSequence(); got != 3 {
 			t.Fatalf("baseline before disconnect = %d, want 3", got)
 		}
@@ -337,8 +310,47 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 		if err := follower.Advance(now, false, 0); err != nil {
 			t.Fatal(err)
 		}
-		connect(t)
+		attachSnapshotPeer(t, follower.Node, peer)
 		waitRegressionMesh(t, func() bool { return follower.Node.Leader() == leader.nodeID })
+		advanceAndSend := func(seq uint64) {
+			t.Helper()
+			leader.World.Step(leader.World.Tick + 500)
+			raw, err := leader.persist(false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seq == 4 {
+				follower.mu.Lock()
+				saved := *follower.World
+				err := sim.ApplyStepDelta(&saved, raw)
+				follower.mu.Unlock()
+				if err != nil {
+					t.Fatalf("first step must also fit the prior connection's world: %v", err)
+				}
+			}
+			zip, err := sim.EncodeMeshDeltaGzip(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := newID()
+			wire, err := leader.signedStep(id, seq, zip)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.BroadcastDelta(id, seq, wire); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A valid contiguous step reaches the inbox before Advance observes
+		// the returning leader. The previous connection's baseline is stale.
+		advanceAndSend(4)
+		waitForInbox(t)
+		follower.mu.Lock()
+		beforeSeq, beforeTick, pending := follower.appliedStepSeq, follower.World.Tick, follower.snapshotConfirm != nil
+		follower.mu.Unlock()
+		if beforeSeq != 3 || beforeTick != tick || !pending {
+			t.Fatalf("step before reconnect confirmation: got seq=%d tick=%d pending=%t, want seq=3 tick=%d pending=true", beforeSeq, beforeTick, pending, tick)
+		}
 		// Same sender, revision and world. Neither a new connection nor the
 		// packet's valid signature establishes that its lower sequence is current.
 		deliver(t, meshSnapshot{Data: payload, Seq: 1, ReplyTo: &ordinary})
@@ -357,28 +369,12 @@ func TestRuntimeLeaderHandoffResetsStreamAfterAdvanceUpdatesLastLeader(t *testin
 				t.Fatal("returning publisher did not receive a fresh confirmation request")
 			}
 		}
-		send(t, "snapshot", meshSnapshot{Data: payload, Seq: 3, ReplyTo: &requestToken})
-		leader.World.Step(tick + 500)
-		raw, err := leader.persist(false, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		zip, err := sim.EncodeMeshDeltaGzip(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := newID()
-		wire, err := leader.signedStep(id, 4, zip)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := peer.BroadcastDelta(id, 4, wire); err != nil {
-			t.Fatal(err)
-		}
+		send(t, "snapshot", meshSnapshot{Data: encodeSnapshotSave(t, leader.save()), Seq: 4, ReplyTo: &requestToken})
+		advanceAndSend(5)
 		waitRegressionMesh(t, func() bool {
 			follower.mu.Lock()
 			defer follower.mu.Unlock()
-			return follower.appliedStepSeq == 4 && follower.World.Tick == tick+500
+			return follower.appliedStepSeq == 5 && follower.World.Tick == tick+1000
 		})
 	})
 }
