@@ -2,14 +2,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { withNativeLaunchers, place, observePoses, pause, chromium } = require('./native-browser.cjs');
-const { controlSwim, hasInterpolatedHit, checkSwimPixels } = require('./frame-rate-probe.cjs');
+const { controlSwim, inspectSwim, checkSwimPixels } = require('./frame-rate-probe.cjs');
 
 // Observe actual presentations, not requestAnimationFrame callbacks that can
 // fire even when the renderer skips a frame.
-function observeDraws(SeaRenderHost, targetFishId) {
+function observeDraws(SeaRenderHost, targetFishId, stepMs) {
   const draw = SeaRenderHost.prototype.draw;
   globalThis.drawSamples = [];
   SeaRenderHost.prototype.draw = function (world, ...args) {
+    const now = args[0] ?? performance.now();
     const previous = this.lastFrame, result = draw.apply(this, [world, ...args]);
     if (this.lastFrame && this.lastFrame !== previous) {
       let offset;
@@ -34,7 +35,10 @@ function observeDraws(SeaRenderHost, targetFishId) {
           }
         }
       }
-      drawSamples.push({ ...this.lastFrame, offset });
+      const fish = world.data.fishes[targetFishId];
+      const pose = fish && { x: fish.x, y: fish.y, direction: this.swims?.get(targetFishId),
+        phase: (now - this.swimStart) / stepMs };
+      drawSamples.push({ ...this.lastFrame, offset, pose });
     }
     return result;
   };
@@ -73,12 +77,9 @@ async function setRateBySlider(page, fps) {
   await page.locator('#frameRatePanel').waitFor({ state: 'hidden' });
 }
 async function measure(page, fps, motion, { softwareWebgl3d = false } = {}) {
-  motion.steps.clear();
-  motion.active = fps !== 2;
   await page.evaluate(() => drawSamples.length = 0);
   await pause(softwareWebgl3d ? 2000 : 2500);
   const frames = await page.evaluate(() => drawSamples);
-  motion.active = false;
   assert(frames.length >= 4, 'actual frame samples');
   const measured = (frames.length - 1) * 1000 / (frames.at(-1).at - frames[0].at);
   if (fps === 2) {
@@ -90,10 +91,21 @@ async function measure(page, fps, motion, { softwareWebgl3d = false } = {}) {
   const minCadence = softwareWebgl3d ? 2.5 : fps * 26 / 30;
   const maxCadence = softwareWebgl3d ? fps * 38 / 30 : fps * 34 / 30;
   assert(measured >= minCadence && measured <= maxCadence, `${fps} fps actual cadence ${measured}: ${JSON.stringify(frames.map(f => [f.tick, f.at]))}`);
-  assert(frames.every(f => f.firstFishScreen != null), `${fps} fps frames must contain fish hit coordinates`);
-  assert(motion.steps.size >= 2, `${fps} fps measurement needs two native pose ticks for the target fish`);
-  assert(hasInterpolatedHit(frames, motion.steps, softwareWebgl3d),
-    `${fps} fps target fish hit coordinates must move toward the confirmed position`);
+  const framesWithoutFishHits = frames.filter(f => !f.firstFishScreen).length;
+  // Keep the rate measurement fixed. A busy GPU can yield endpoint-only frames
+  // in that interval. Wait for input phases, never for a hit assertion to pass.
+  let samples = frames;
+  let report = inspectSwim(samples, motion, softwareWebgl3d);
+  const deadline = performance.now() + 5000;
+  while (!report.ready && !report.failure && performance.now() < deadline) {
+    await pause(160);
+    samples = await page.evaluate(() => drawSamples);
+    report = inspectSwim(samples, motion, softwareWebgl3d);
+  }
+  if (framesWithoutFishHits || report.failure || !report.ready) {
+    const recent = samples.slice(-8).map(({ tick, pose, offset }) => ({ tick, pose, offset }));
+    assert.fail(`${fps} fps target motion: ${JSON.stringify({ anchor: motion.anchor, framesWithoutFishHits, ...report, recent })}`);
+  }
   return measured.toFixed(1);
 }
 
@@ -161,7 +173,7 @@ withNativeLaunchers(async ({ launch }) => {
       const motion = await controlSwim(page, fish.id);
       await page.route('**/render/index.js', async route => {
         const response = await route.fetch();
-        await route.fulfill({ response, body: await response.text() + '\n(' + observeDraws.toString() + `)(SeaRenderHost, ${JSON.stringify(fish.id)});` });
+        await route.fulfill({ response, body: await response.text() + '\n(' + observeDraws.toString() + `)(SeaRenderHost, ${JSON.stringify(fish.id)}, WORLD_STEP);` });
       });
       await page.goto(node.base + '/welcome.html');
       await page.evaluate(() => { localStorage.removeItem('tide.frameRate'); localStorage.removeItem('tide.scene3d'); });
@@ -176,6 +188,17 @@ withNativeLaunchers(async ({ launch }) => {
       await centerOnFish(page, fish.id);
       const defaultFps = await measure(page, 2, motion);
       if (backend === 'webgl2' && !relief) await checkControls(page);
+      // Pin the next socket poses before centering or operating the slider.
+      // The live fish can otherwise swim outside the centered viewport.
+      motion.anchor = await page.evaluate(id => {
+        const { x, y } = tide.world.data.fishes[id];
+        return { x, y, tick: tide.world.data.tick };
+      }, fish.id);
+      await page.waitForFunction(anchor => {
+        const sample = drawSamples.at(-1), pose = sample?.pose;
+        return sample?.tick > anchor.tick && pose?.y === anchor.y &&
+          ((pose.direction === 3 && pose.x === anchor.x) || (pose.direction === 5 && pose.x === anchor.x + 1));
+      }, motion.anchor);
       await centerOnFish(page, fish.id);
       let rates;
       if (softwareWebgl3d) {
@@ -190,6 +213,7 @@ withNativeLaunchers(async ({ launch }) => {
         await centerOnFish(page, fish.id);
         await rate(page, 60); rates.push(await measure(page, 60, motion));
       }
+      motion.anchor = null;
       if (backend === 'webgl2' && !relief) {
         await page.reload(); await page.waitForFunction(() => window.tide && drawSamples.length);
         await page.locator('#frameRateButton').click();
