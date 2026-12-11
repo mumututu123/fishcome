@@ -545,6 +545,11 @@ func TestEventsStayOpenDuringSlowDownload(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	})
+	// This test times event delivery while the response writer is blocked.
+	// Build the real ZIP template before starting the streaming deadline.
+	if _, err := app.getPackageTemplate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	const id = "01234567-89ab-cdef-0123-456789abcdef"
 	registered, err := srv.Client().Post(srv.URL+"/local/register", "application/json", strings.NewReader(`{"token":"test-token","node":"`+id+`","nick":"test"}`))
 	if err != nil {

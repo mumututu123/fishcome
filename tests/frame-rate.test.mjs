@@ -117,15 +117,29 @@ test('切回时绘制线程先接上页面已有的鱼位，已同步的低帧�
   assert.deepEqual(draws, [3000, 3000], '后台保持同步时，切回一帧后应继续遵守每秒一帧');
 });
 
-test('浏览器验收只把两个鱼位之间实际画出的点算作插值', () => {
-  for (const dx of [-1, 1]) {
-    const steps = new Map([[500, dx]]);
-    const frames = (...remaining) => remaining.map(r => ({ tick: 500, offset: { x: -dx * r, y: 0 } }));
-    assert.equal(probe.paintedSwim(frames(.75, .25), steps, false), true);
-    assert.equal(probe.paintedSwim(frames(.5, .5, .5), steps, false), false);
-    assert.equal(probe.paintedSwim(frames(.25, .75), steps, false), false);
-    assert.equal(probe.paintedSwim(frames(1, 0, -.5, 2), steps, true), false);
-    assert.equal(probe.paintedSwim(frames(.5), steps, true), true);
+test('帧率窗口只有端点时继续观测输入相位，有中间帧时立即校验目标坐标', () => {
+  const motion = { anchor: { x: 20, y: 5 }, steps: new Map([[500, 1], [1000, -1]]) };
+  const frame = (tick, phase) => {
+    const dx = motion.steps.get(tick);
+    return { tick, pose: { x: dx > 0 ? 21 : 20, y: 5, direction: 4 + dx, phase }, offset: { x: -dx * (1 - phase), y: 0 } };
+  };
+  const endpoints = [frame(500, 0), frame(1000, 1)];
+  const check = (samples, low = true) => probe.inspectSwim(samples, motion, low);
+  assert.equal(check(endpoints).ready, false);
+  const active = [...endpoints, frame(1000, .25)];
+  assert.equal(check(active).ready, true);
+  assert.equal(check(active, false).ready, false);
+  assert.equal(check([...active, frame(1000, .75)], false).ready, true);
+  assert.equal(check([...active, frame(1000, .25)], false).ready, false);
+  for (const tick of [500, 1000]) {
+    const target = frame(tick, .5);
+    assert.equal(check([...endpoints, target]).failure, undefined);
+    for (const offset of [undefined, { x: 0, y: 0 }, { x: -target.offset.x, y: 0 }, { x: target.offset.x, y: 1 }]) {
+      assert.equal(check([...endpoints, { ...target, offset }, target]).failure.tick, tick);
+    }
+    for (const pose of [{ ...target.pose, x: 40 }, { ...target.pose, direction: 4 }]) {
+      assert.equal(check([...endpoints, { ...target, pose }]).ready, false);
+    }
   }
 });
 

@@ -3,19 +3,29 @@ package profile
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
 	"fishcome/internal/sim"
 )
 
-func (r *Runtime) observeLeader(leader string) {
+func (r *Runtime) changeLeader(leader string) bool {
 	if leader == r.lastLeader {
-		return
+		return false
 	}
-	// End our publishing term, but keep a follower's applied baseline across
-	// a disconnect. A returning sender still has to confirm a lower sequence.
+	// Keep the installed world until the next publisher confirms its baseline.
 	if r.streamLeader == r.nodeID {
 		r.streamLeader = ""
 	}
 	r.lastLeader, r.snapshotConfirm = leader, nil
+	return true
+}
+
+func (r *Runtime) observeLeader(leader string) {
+	if !r.changeLeader(leader) {
+		return
+	}
 	if leader == r.nodeID {
 		_ = r.broadcastSnapshot("snapshot")
 	} else if leader != "" {
@@ -44,31 +54,48 @@ type meshSnapshot struct {
 
 // A legacy leader answers a join with its merged world and a newer revision.
 type snapshotConfirmation struct {
+	leader   string
 	token    string
-	revision uint64
+	revision uint64 // Sender-local lower bound for a tokenless join response.
 	legacy   bool
+	needJoin bool
 }
 
-func (c *snapshotConfirmation) matches(b meshSnapshot, revision uint64, merged, incoming *sim.AmbientWorld) (bool, error) {
-	if c == nil {
-		return false, nil
-	}
-	if b.ReplyTo != nil {
-		return *b.ReplyTo == c.token, nil
-	}
-	if !c.legacy || revision <= c.revision || incoming.Tick != merged.Tick {
-		return false, nil
-	}
-	// A tokenless reply may reset sequence only when it already represents
-	// the entire retained world. Even a delayed packet cannot undo a step.
-	// Each merge bumps the local food index even when all food records match.
-	comparable := *merged
-	comparable.FoodRevision = incoming.FoodRevision
-	want, err := json.Marshal(&comparable)
+// A tokenless reply must already contain the result of merging our retained
+// world. Evaluate this on a detached checkpoint, before any writes or events.
+func (r *Runtime) legacySnapshotMatches(saved *runtimeSave) (bool, error) {
+	raw, err := json.Marshal(r.save())
 	if err != nil {
 		return false, err
 	}
-	got, err := json.Marshal(incoming)
+	var retained runtimeSave
+	if err = decodeRuntimeSave(raw, &retained); err != nil {
+		return false, err
+	}
+	if err = r.hydrateArchives(retained.Checkpoint); err != nil {
+		return false, err
+	}
+	merged, incoming := retained.Checkpoint.World, saved.Checkpoint.World
+	if err = sim.MergeWorld(merged, incoming, sim.MergeOptions{Now: r.now, Archives: retained.Checkpoint.Archives, OtherArchives: saved.Checkpoint.Archives}); err != nil {
+		return false, err
+	}
+	if incoming.Tick != merged.Tick {
+		return false, nil
+	}
+	// Merge increments the local food index even for identical food records.
+	merged.FoodRevision = incoming.FoodRevision
+	// Branches append cells in different orders. Compare their records by ID,
+	// preserving the publisher's actual cell order for subsequent step deltas.
+	comparable := *incoming
+	comparable.Cells = slices.Clone(incoming.Cells)
+	byID := func(a, b *sim.CharCell) int { return strings.Compare(a.ID, b.ID) }
+	slices.SortFunc(merged.Cells, byID)
+	slices.SortFunc(comparable.Cells, byID)
+	want, err := json.Marshal(merged)
+	if err != nil {
+		return false, err
+	}
+	got, err := json.Marshal(&comparable)
 	return bytes.Equal(want, got), err
 }
 
@@ -76,18 +103,33 @@ type snapshotRequest struct {
 	Confirm string `json:"confirm"`
 }
 
+func (r *Runtime) beginSnapshotRecovery(leader string) *snapshotConfirmation {
+	if c := r.snapshotConfirm; c != nil && c.leader == leader {
+		return c
+	}
+	c := &snapshotConfirmation{leader: leader, token: newID()}
+	if r.streamLeader == leader {
+		c.revision = r.streamRevision
+	}
+	r.snapshotConfirm = c
+	return c
+}
+
 func (r *Runtime) requestSnapshot(leader string) error {
 	if leader == "" || leader == r.nodeID {
 		return nil
 	}
+	r.changeLeader(leader)
+	c := r.beginSnapshotRecovery(leader)
 	r.Node.ExpectSnapshot(leader)
-	if c := r.snapshotConfirm; c != nil && r.streamLeader == leader {
-		if c.legacy {
-			return r.broadcastSnapshot("join")
-		}
-		return r.broadcast("resync", snapshotRequest{Confirm: c.token})
+	if c.legacy {
+		return r.broadcastSnapshot("join")
 	}
-	return r.broadcast("resync", "follower")
+	var joinErr error
+	if c.needJoin {
+		joinErr = r.broadcastSnapshot("join")
+	}
+	return errors.Join(joinErr, r.broadcast("resync", snapshotRequest{Confirm: c.token}))
 }
 
 func (r *Runtime) broadcastSnapshot(kind string) error {
@@ -121,38 +163,66 @@ func (r *Runtime) sendSnapshot(kind, replyTo string) error {
 	return r.broadcast(kind, meshSnapshot{Data: zipped, Seq: seq, Chunks: chunks, ReplyTo: &replyTo})
 }
 
-func (r *Runtime) confirmLowerSnapshot(leader string, b meshSnapshot, revision uint64) {
-	if r.snapshotConfirm != nil {
-		return
+// admitSnapshot checks sender, term and sequence before archive writes, branch
+// merges, WAL appends or publications. Only a matching response ends recovery.
+func (r *Runtime) admitSnapshot(leader string, b meshSnapshot, revision uint64) bool {
+	if leader != r.Node.Leader() || leader == r.nodeID {
+		return false
 	}
-	r.snapshotConfirm = &snapshotConfirmation{
-		token: newID(), revision: max(revision, r.streamRevision), legacy: b.ReplyTo == nil,
+	r.observeLeader(leader)
+	c := r.snapshotConfirm
+	sameStream := r.streamLeader == leader
+	currentRevision := !sameStream || revision >= r.streamRevision
+	if b.ReplyTo != nil && *b.ReplyTo != "" {
+		// Directed replies are broadcast. An unrelated reply cannot even start
+		// recovery, regardless of how old its sequence looks.
+		return c != nil && c.leader == leader && c.token == *b.ReplyTo && currentRevision
 	}
-	r.Node.AwaitSnapshot(leader, r.appliedStepSeq)
-	r.meshResync.signal()
+	if c == nil {
+		if !sameStream || b.Seq >= r.appliedStepSeq {
+			return sameStream && currentRevision
+		}
+		// A lower ordinary sequence can be the only notice of a quiet restart.
+		c = r.beginSnapshotRecovery(leader)
+		r.Node.AwaitSnapshot(leader, r.appliedStepSeq)
+		r.meshResync.signal(meshRetry)
+	}
+	if b.ReplyTo != nil {
+		return false // Modern ordinary broadcasts cannot confirm a pending request.
+	}
+	if !c.legacy {
+		c.legacy = true
+		c.revision = max(c.revision, revision)
+		r.meshResync.signal(meshRetry)
+		return false
+	}
+	return currentRevision && revision > c.revision
 }
 
-func (r *Runtime) installLeaderSnapshot(leader string, b meshSnapshot, saved *runtimeSave) error {
-	remote := saved.Checkpoint.World
-	if leader == r.streamLeader && b.Seq < r.appliedStepSeq {
-		confirmed, err := r.snapshotConfirm.matches(b, saved.Revision, r.World, remote)
-		if err != nil {
-			return err
-		}
-		if !confirmed {
-			r.confirmLowerSnapshot(leader, b, saved.Revision)
-			return nil
+func (r *Runtime) requestBranchMerge(leader string) error {
+	c := r.beginSnapshotRecovery(leader)
+	if c.needJoin {
+		return nil // The mesh heartbeat owns retries until a complete reply arrives.
+	}
+	c.needJoin = true
+	return r.requestSnapshot(leader)
+}
+
+func snapshotCovers(incoming, retained *sim.AmbientWorld) bool {
+	for id := range retained.Roots {
+		if _, ok := incoming.Roots[id]; !ok {
+			return false
 		}
 	}
-	r.World = remote
-	r.order = sim.FishOrder(remote)
-	r.TopologyRev++
-	if err := r.checkpoint(); err != nil {
-		return err
+	for id := range retained.Ops {
+		if incoming.Ops[id] == nil && incoming.ArchivedOps[id] == nil {
+			return false
+		}
 	}
-	r.lastLeader, r.streamLeader, r.snapshotConfirm = leader, leader, nil
-	r.appliedStepSeq, r.streamRevision = b.Seq, saved.Revision
-	r.Node.ResetStream(leader, b.Seq)
-	r.publish(true, nil)
-	return nil
+	for id := range retained.Chats {
+		if incoming.Chats[id] == nil && !incoming.ArchivedChats[id] {
+			return false
+		}
+	}
+	return true
 }
